@@ -6,6 +6,30 @@ keeper profiles and the scripts that build them. Flame itself is not included: i
 
 The build is Windows-only and produces 32-bit (x86) modules, as Dungeon Keeper II 1.7 requires.
 
+## How AAO works
+
+- **Where it runs.** Flame is loaded into `DKII-DX.exe` through `patch.dll` and replaces functions of the 1.7
+  executable with its own C++. AAO's patch makes Flame run the computer player's tick (`00500C20`) through AAO's code in
+  `src`. A computer Keeper given an AAO profile in the Skirmish lobby reads that profile's file at the start of every
+  match. Every other Keeper, the campaign and multiplayer run the original code.
+- **The original AI is the base.** The AAO Keeper is the original computer player: its room planning, digging, worker
+  tasks, attacks and creature management are the game's own. The functions AAO changes are rebuilt in C++ from the
+  original machine code (`src\native_ai_reconstruction.cpp`). The `[reconstruction]` section of a profile selects, for
+  each function, whether the rebuilt one or the original machine code runs.
+- **Improvements are settings.** A rebuilt function keeps the original algorithm, including its known quirks, and
+  makes the same decisions as the original while its settings are `"native"`. AAO's improvements are branches of these
+  functions that a setting switches on. `src\behavior_config.h` is the schema of every setting; the shipped profiles
+  in `config` describe each one in its comment. `config\AAO_Behavior.native-equivalent.toml` sets all of them to their
+  original values, which makes the Keeper the original computer player.
+- **Checked against the original.** `tests\native_ai_equivalence.cpp` (`aao_recon_test`, built with
+  `-TestDiagnostics`) runs each rebuilt function and the original machine code on generated game states and compares
+  their results and every memory write. It also checks the rules of AAO's branches on their own scenes.
+- **Configuration checker.** `aao_config_check.exe` uses the game module's own parser. The launcher runs it before every
+  save and keeps the file unchanged when it refuses.
+- **Launcher.** `config-manager` holds the Configuration & Launcher (C++20, Win32, Direct3D 9, Dear ImGui). Its English
+  texts are in `config-manager\lang\en.json`; `TRANSLATING.txt` beside it explains how to translate them without
+  rebuilding the program.
+
 ## What you need
 
 - Windows 10 or 11, PowerShell 7 (`pwsh`) and Git.
