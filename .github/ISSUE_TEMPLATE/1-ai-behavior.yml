@@ -1,0 +1,78 @@
+name: AI Behavior Report
+description: A computer Keeper made a strange, weak or wrong decision.
+title: "[AI] "
+labels: ["ai-behavior", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping make the computer Keepers smarter! Tell us what the Keeper did and what you think it should have done. Plain words are perfect.
+
+  - type: input
+    id: version
+    attributes:
+      label: AAO version
+      description: Shown in the launcher's title bar and in the name of the archive you downloaded.
+      placeholder: "0.9.1"
+    validations:
+      required: true
+
+  - type: input
+    id: map
+    attributes:
+      label: Map
+      description: The Skirmish map you played.
+      placeholder: "Furnace"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: profile
+    attributes:
+      label: Keeper profile
+      description: The profile of the computer Keeper that behaved strangely.
+      options:
+        - AAO - Normal
+        - AAO - Easy
+        - My Keeper
+        - An original computer personality
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How were you playing?
+      options:
+        - I played against the computer
+        - I watched the computer play itself (Testing mode, AI vs AI)
+    validations:
+      required: false
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: What did the Keeper do?
+      description: Roughly when in the match did it happen, and did it happen once or keep happening?
+      placeholder: "After about 20 minutes the Keeper stopped mining and its Imps stood around the Heart."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect it to do?
+      placeholder: "It should have kept mining the gold next to its Treasury."
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots or logs (optional)
+      description: |
+        Drag and drop files here. A screenshot of the moment helps a lot.
+        If Testing mode was on, the logs are in the `AAO\logs\sessions` folder of your game. Zip the log of that match and attach it.
+    validations:
+      required: false

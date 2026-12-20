@@ -66,12 +66,14 @@ If you already use Flame or another mod, back up your game folder first.
 
 ## Feedback and bug reports
 
-Found a bug, a strange decision or have an idea? Please **[open an issue](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/issues)**. These details help a lot:
+Found a bug, a strange decision or have an idea? Please **[open an issue](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/issues/new/choose)** and pick what fits:
 
-- the AAO version, the map and the Keeper profiles;
-- what happened and what you expected;
-- how to make it happen again;
-- a screenshot or a log, if you have one. In Testing mode the logs are in `AAO\logs\sessions`.
+- **AI Behavior Report**: a computer Keeper did something strange or weak;
+- **Crash / Technical Issue**: the game or the launcher crashes, will not start or does not work;
+- **Feature Request**: an idea for the Keepers, the profiles or the launcher;
+- **Question / Support**: help with installing or using AAO.
+
+A short form asks for the details that help, such as the AAO version and the map. Screenshots are always welcome; in Testing mode the logs are in `AAO\logs\sessions`.
 
 ## For developers
 

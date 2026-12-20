@@ -1,0 +1,90 @@
+name: Crash / Technical Issue
+description: The game or the launcher crashes, will not start, or something does not work.
+title: "[Crash] "
+labels: ["bug", "technical", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Sorry about the trouble! A few details help us find the cause. If you are not sure about an answer, just skip it.
+
+  - type: input
+    id: version
+    attributes:
+      label: AAO version
+      description: Shown in the launcher's title bar and in the name of the archive you downloaded.
+      placeholder: "0.9.1"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong?
+      options:
+        - The game does not start
+        - The game crashed during play
+        - The launcher does not open or does not work
+        - Display, resolution or sound problem
+        - Something else
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: If an error message appeared, please copy its text or add a screenshot below.
+      placeholder: "I selected Launch game, the screen went black and the game closed."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen again? (optional)
+      placeholder: |
+        1. Start a Skirmish on Furnace with two AAO - Normal opponents
+        2. Play for about 30 minutes
+        3. The game closes
+    validations:
+      required: false
+
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Dungeon Keeper II edition
+      description: AAO is made for Dungeon Keeper II 1.7, the English GOG edition.
+      options:
+        - GOG, version 1.7
+        - Another edition
+        - Not sure
+    validations:
+      required: false
+
+  - type: input
+    id: setup
+    attributes:
+      label: Windows version and game resolution (optional)
+      placeholder: "Windows 10, full screen 1920 x 1440"
+    validations:
+      required: false
+
+  - type: input
+    id: other-mods
+    attributes:
+      label: Other mods (optional)
+      description: Any other mods or patches in the same game folder.
+      placeholder: "None"
+    validations:
+      required: false
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: Screenshots or logs (optional)
+      description: |
+        Drag and drop files here.
+        If Testing mode was on, the logs are in the `AAO\logs\sessions` folder of your game. Zip the newest log and attach it.
+    validations:
+      required: false

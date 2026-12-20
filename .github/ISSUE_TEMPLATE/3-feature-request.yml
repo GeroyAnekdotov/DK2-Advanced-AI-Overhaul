@@ -1,0 +1,45 @@
+name: Feature Request
+description: Suggest an idea for the computer Keepers, the profiles or the launcher.
+title: "[Idea] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea? We'd love to hear it.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: What is it about?
+      options:
+        - How the computer Keepers play
+        - Keeper profiles
+        - The launcher and its settings
+        - Something else
+    validations:
+      required: false
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      placeholder: "The computer Keeper could cast Possession to scout an enemy dungeon before attacking it."
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why would it help? (optional)
+      description: What problem would it solve, or what would make the game more fun?
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else? (optional)
+      description: Screenshots, examples from matches, or how a skilled player would do it.
+    validations:
+      required: false
