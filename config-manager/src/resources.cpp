@@ -15,7 +15,8 @@ namespace aaocm {
     namespace fs = std::filesystem;
 
     namespace {
-        // AAO's own pictures by the name the interface asks for: config-manager/art, made by make_icons.py.
+        // AAO's own pictures by the name the interface asks for: config-manager/art, made by make_icons.py. Only AAO's
+        // branding: a picture of the game (a gem seam, the Maiden of the Nest, ...) is an original or the item's name.
         struct Art {
             std::string_view name;
             std::wstring_view file;
@@ -26,11 +27,6 @@ namespace aaocm {
             {"@AAO_LAUNCH", L"aao_launch_64.png"},      // Launch game
             {"@AAO_EASY", L"aao_easy_64.png"},          // AAO - Easy
             {"@AAO_MYKEEPER", L"aao_mykeeper_64.png"},  // My Keeper
-            {"@ITEM_GEMS", L"item_gems.png"},
-            {"@ITEM_MANA_VAULT", L"item_mana_vault.png"},
-            {"@ITEM_MAGIC", L"item_magic.png"},
-            {"@ITEM_NEUTRAL_LEVEL", L"item_neutral_level.png"},
-            {"@CREATURE_MAIDEN", L"creature_maiden.png"},
         };
     }
 

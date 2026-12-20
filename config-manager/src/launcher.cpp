@@ -280,6 +280,7 @@ namespace aaocm {
         if (options.display != "FULLSCREEN") plan.arguments.push_back("-window-size=" + flameWindowSize(options.windowSize));
         if (!options.menuResolution.empty()) plan.arguments.push_back("-menu-res=" + options.menuResolution);
         if (!options.resolution.empty()) plan.arguments.push_back("-game-res=" + options.resolution);
+        if (disablesGogPatch(install, options)) plan.arguments.push_back("-gog:enabled=false");
         plan.arguments.insert(plan.arguments.end(),
                               {"-nomovies", "-software", "-32biteverything", "-disablegamma", "-c", "flame\\config.toml"});
         if (!options.sound) plan.arguments.push_back("-nosound");
@@ -551,6 +552,19 @@ namespace aaocm {
             if (line.rfind("windowed = ", 0) == 0) windowed = line.substr(11, 4) == "true";
         }
         return windowed;
+    }
+
+    bool gogCompatibleResolution(const std::string &size) {
+        static const std::vector<std::string> sizes = {"640x480", "800x600", "1024x768", "1280x1024", "1600x1200"};
+        return std::find(sizes.begin(), sizes.end(), size) != sizes.end();
+    }
+
+    bool disablesGogPatch(const Install &install, const LaunchOptions &options) {
+        // In a window Flame turns the GOG patch off itself (flame_main.cpp). Without a known resolution (no option and
+        // no game-res: the game's own registry setting, one of its native modes) nothing is added.
+        if (startsWindowed(install, options)) return false;
+        const std::string size = options.resolution.empty() ? flameSetting(install, "game-res") : options.resolution;
+        return !size.empty() && !gogCompatibleResolution(size);
     }
 
     std::string gameDisplaySetting(const Install &install) {

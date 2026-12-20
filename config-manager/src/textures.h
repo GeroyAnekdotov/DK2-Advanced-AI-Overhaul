@@ -6,9 +6,9 @@
 // installation. Without the archive (the manager started outside a game folder) every picture is absent and the
 // interface draws its own plain glyphs instead.
 //
-// The manager's own pictures ("@" names, embedded in the program) are shown as they are, except those with a local
-// original (local_art.h): the DK2 World Editor's icons and the neutral creatures' level marker, embedded in the
-// program or read from the user's computer when they are there.
+// "@" names are AAO's own pictures (the application and profile chips, read from the launcher's resource folder) or
+// the original pictures of local_art.h: the DK2 World Editor's icons and the neutral creatures' level marker, shipped
+// in the resource folder or read from the user's computer. An original that is not available is drawn as its name.
 
 #include "local_art.h"
 #include "wad.h"

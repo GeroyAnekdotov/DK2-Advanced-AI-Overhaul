@@ -384,6 +384,67 @@ namespace {
                   newInstallationWindow(1024, 720) == "800x600" &&
                   newInstallationWindow(800, 560) == "640x480",
               "a new installation's window fits the screen");
+
+        // 0.9.1: Flame's GOG compatibility choice, which its own launcher makes and the AAO start (-skip-launcher)
+        // skips: -gog:enabled=false for this run in full screen at a gameplay resolution the GOG patch does not support.
+        {
+            for (const char *size : {"640x480", "800x600", "1024x768", "1280x1024", "1600x1200"})
+                check(gogCompatibleResolution(size), std::string("a GOG resolution: ") + size);
+            for (const char *size : {"3840x2160", "1920x1080", "2560x1440", "1440x1080", "1280x960", "400x300", ""})
+                check(!gogCompatibleResolution(size), std::string("not a GOG resolution: ") + size);
+            const fs::path game = executableDir() / L"test-gog";
+            std::error_code error;
+            fs::remove_all(game, error);
+            fs::create_directories(game / L"flame", error);
+            Install gog;
+            gog.dir = gog.game = game;
+            const auto writeFlame = [&](const std::string &text) {
+                std::ofstream(game / L"flame" / L"config.toml", std::ios::binary | std::ios::trunc) << text;
+            };
+            const auto disabled = [&](const std::string &display, const std::string &resolution) {
+                LaunchOptions options;
+                options.display = display;
+                options.resolution = resolution;
+                const LaunchPlan plan = launchPlan(gog, options, false);
+                const bool argument =
+                    std::find(plan.arguments.begin(), plan.arguments.end(), "-gog:enabled=false") != plan.arguments.end();
+                check(argument == disablesGogPatch(gog, options), "the start adds -gog:enabled=false exactly when needed");
+                return argument;
+            };
+            const std::string before = "[flame]\r\nwindowed = true\r\ngame-res = \"1440x1080\"\r\n[gog]\r\nenabled = true\r\n";
+            writeFlame(before);
+            check(disabled("FULLSCREEN", "3840x2160") && disabled("FULLSCREEN", "1920x1080"),
+                  "full screen at 4K or 1920x1080: the GOG patch is off for this run");
+            check(!disabled("FULLSCREEN", "1600x1200") && !disabled("FULLSCREEN", "1024x768") &&
+                      !disabled("FULLSCREEN", "640x480"),
+                  "full screen at a GOG resolution: unchanged");
+            check(!disabled("WINDOWED", "3840x2160") && !disabled("GAME", "3840x2160") && !disabled("GAME", ""),
+                  "a window (chosen, or flame\\config.toml's): unchanged");
+            check(disabled("FULLSCREEN", ""), "full screen at flame\\config.toml's game-res 1440x1080: off");
+            {
+                LaunchOptions full;
+                full.display = "FULLSCREEN";
+                full.resolution = "3840x2160";
+                const LaunchPlan plan = launchPlan(gog, full, false);
+                check(plan.arguments == Args{"-skip-launcher", "-windowed=false", "-game-res=3840x2160", "-gog:enabled=false",
+                                             "-nomovies", "-software", "-32biteverything", "-disablegamma", "-c",
+                                             "flame\\config.toml"},
+                      "full screen 4K: the game's arguments");
+            }
+            writeFlame("[flame]\r\nwindowed = false\r\ngame-res = \"3840x2160\"\r\n");
+            check(disabled("GAME", "") && disabled("GAME", "2560x1440") && !disabled("GAME", "1280x1024") &&
+                      !disabled("WINDOWED", ""),
+                  "flame\\config.toml's full screen: its game-res or the chosen resolution decides");
+            writeFlame("[flame]\r\nwindowed = false\r\n");
+            check(!disabled("GAME", "") && !disabled("FULLSCREEN", ""),
+                  "no known resolution (the game's registry setting): unchanged");
+            writeFlame("[other]\r\ngame-res = \"3840x2160\"\r\n");
+            check(!disabled("FULLSCREEN", ""), "only [flame] game-res counts");
+            writeFlame(before);
+            disabled("FULLSCREEN", "3840x2160");
+            check(readAll(game / L"flame" / L"config.toml") == before, "the start plan leaves flame\\config.toml unchanged");
+            fs::remove_all(game, error);
+        }
     }
 
     void testDocument(const std::string &bytes, const std::string &name) {
@@ -707,21 +768,30 @@ namespace {
             for (int item = 1; item < 64; ++item) look(itemIconName(space, item));
         for (const auto &page : pages()) look(page.icon);
         for (const auto &name : missing) check(false, "picture missing from the archive: " + name);
-        // Every own picture is a file of config-manager/art, shipped in the resource folder's art (0.9.0: no longer
-        // built into the program).
+        // Every own picture without an original is AAO's branding, a file of config-manager/art shipped in the
+        // resource folder's art (0.9.0: no longer built into the program). A picture with an original has no picture of
+        // AAO in its place: without the original the item's name is drawn.
         const fs::path art = fs::path(__FILE__).parent_path().parent_path() / L"art";
         for (const auto &name : own) {
             const fs::path file = artFile("@" + name);
+            if (hasLocalOriginal("@" + name)) {
+                check(file.empty(), "no AAO picture in place of the original " + name);
+                continue;
+            }
             check(!file.empty() && fs::exists(file) && fs::exists(art / file.filename()),
                   "the resource folder ships the picture " + name);
         }
+        for (const char *removed : {"item_gems.png", "item_mana_vault.png", "item_magic.png", "item_neutral_level.png",
+                                    "creature_maiden.png"})
+            check(!fs::exists(art / removed), std::string("no fallback picture in config-manager/art: ") + removed);
         for (int objective = 1; objective <= 6; ++objective)
             check(!itemIconName(ItemSpace::Objectives, objective).empty(), "every expansion goal has a picture");
         check(itemDisplayName(ItemSpace::Creatures, 34) == "Elite Warlock", "elite names");
         check(itemDisplayName(ItemSpace::Spells, 10) == "Heal", "spell names");
-        // The own pictures with a local original keep their own one as the fallback.
+        // The goals and the Maiden: an original, else their name (no picture of AAO's own since the 0.9.0 cleanup).
         for (const char *name : {"@ITEM_GEMS", "@ITEM_MANA_VAULT", "@ITEM_MAGIC", "@ITEM_NEUTRAL_LEVEL", "@CREATURE_MAIDEN"})
-            check(hasLocalOriginal(name) && own.count(std::string(name).substr(1)), std::string("local original and fallback: ") + name);
+            check(hasLocalOriginal(name) && own.count(std::string(name).substr(1)) && artFile(name).empty(),
+                  std::string("local original, else the name: ") + name);
         check(!hasLocalOriginal("@AAO_APP") && !hasLocalOriginal("@AAO_LAUNCH") && !hasLocalOriginal("@AAO_EASY") &&
                   !hasLocalOriginal("GUI\\Rooms\\portal.png"),
               "the AAO icons and the game's pictures have no local original");
@@ -1018,6 +1088,18 @@ static int writeLaunchCases(const fs::path &file) {
     full.display = "FULLSCREEN";
     full.localProfile = "EASY"; // remembered, not applied
     cases.push_back({"normal play, full screen", full, false});
+    // 0.9.1: full screen at a resolution the GOG patch does not support (-gog:enabled=false), and at one it does; the
+    // game's own display setting with 4K (flame\config.toml of the build decides; the test copies it beside the cases).
+    LaunchOptions full4k;
+    full4k.display = "FULLSCREEN";
+    full4k.resolution = "3840x2160";
+    cases.push_back({"normal play, full screen 3840x2160", full4k, false});
+    LaunchOptions fullGog = full4k;
+    fullGog.resolution = "1600x1200";
+    cases.push_back({"normal play, full screen 1600x1200", fullGog, false});
+    LaunchOptions game4k;
+    game4k.resolution = "3840x2160";
+    cases.push_back({"normal play, the game's display, 3840x2160", game4k, false});
     // Every window size (0.9.0), so that Play-DK2-AAO.cmd accepts exactly the choices the manager offers.
     static std::vector<std::string> sizeNames;
     for (const auto &size : windowSizes()) sizeNames.push_back("normal play, window size " + size);

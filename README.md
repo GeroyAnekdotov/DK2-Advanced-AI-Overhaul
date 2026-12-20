@@ -6,7 +6,7 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 
 ## Download
 
-**[⬇ Download Advanced AI Overhaul 0.9.0](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.0/DK2_Advanced_AI_Overhaul_0.9.0.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
+**[⬇ Download Advanced AI Overhaul 0.9.1](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.1/DK2_Advanced_AI_Overhaul_0.9.1.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
 
 ![The AAO launcher: settings of the AAO - Normal profile](images/launcher.png)
 
@@ -36,7 +36,7 @@ Testing mode lets you watch the computer play against itself (AI vs AI) with the
 
 ## Installation
 
-1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.0/DK2_Advanced_AI_Overhaul_0.9.0.zip) `DK2_Advanced_AI_Overhaul_0.9.0.zip`.
+1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.1/DK2_Advanced_AI_Overhaul_0.9.1.zip) `DK2_Advanced_AI_Overhaul_0.9.1.zip`.
 2. Extract the whole archive into your Dungeon Keeper II folder, where `DKII-DX.exe` is, keeping its folders. Allow it to replace `patch.dll`.
 3. Start `Advanced_AI_Overhaul.exe` and select **Launch game**.
 4. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
@@ -59,6 +59,7 @@ If you already use Flame or another mod, back up your game folder first.
 - In AAO - Normal and AAO - Easy the computer does not place traps and doors by itself, and does not cast Sight of Evil, which used up much of its mana. Both can be switched back on in the launcher.
 - My Keeper's "Original" values are the Master Keeper's. A map that gives its computer players other values may play differently.
 - The game's menus only work reliably at 640 × 480, so the launcher offers no larger menu size. The gameplay resolution is up to you.
+- The recommended maximum full screen resolution is **1920 × 1440** (4:3), the highest we tested that shows the whole interface. Above it the bottom of the in-game panel is partly cut off. 4K (3840 × 2160) starts, but is not stable: the game can crash during play in Flame's software renderer, whose texture cache runs out. This happens with Flame alone as well.
 - GOG Galaxy's Verify / Repair restores the game's own `patch.dll`, which turns AAO off until you extract the archive again.
 - Some plans in progress are not stored in saved games. After loading, the Keeper simply starts them again.
 - AAO has been tested on a limited set of Skirmish maps, so results on other maps may differ.

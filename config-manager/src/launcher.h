@@ -64,6 +64,14 @@ namespace aaocm {
     std::string flameWindowSize(const std::string &choice);
     // True when the game will start in a window: WINDOWED, or GAME with flame\config.toml's windowed = true.
     bool startsWindowed(const Install &install, const LaunchOptions &options);
+    // The gameplay resolutions the GOG patch inside Flame supports in full screen (Flame's own launcher, welcome_window.cpp,
+    // gameRes_autoConfigureDk2Options): 640x480, 800x600, 1024x768, 1280x1024, 1600x1200.
+    bool gogCompatibleResolution(const std::string &size);
+    // 0.9.1: true when this start needs Flame's -gog:enabled=false: full screen at a known gameplay resolution (the
+    // option, else flame\config.toml's game-res) that the GOG patch does not support. Flame's own launcher makes the same
+    // choice; the AAO start skips it (-skip-launcher), so the argument applies it for this run only. Flame never writes
+    // a command-line value back to flame\config.toml.
+    bool disablesGogPatch(const Install &install, const LaunchOptions &options);
     // True when Testing mode applies the Local Keeper profile (Testing mode and AI vs AI on).
     bool appliesLocalProfile(const LaunchOptions &options);
 

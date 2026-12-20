@@ -11,8 +11,7 @@
 //   Launcher                a playable build of the project, the launcher's package and its work folder
 // the first that exists is used. Inside it:
 //   art\    AAO's own pictures, drawn by config-manager/art/make_icons.py: the application, Launch game and profile
-//           chips, and the pictures shown where no original is found (gems, Mana Vaults, magic items, neutral
-//           creatures, the Maiden of the Nest)
+//           chips
 //   icons\  the approved original pictures (local_art.h): sixteen cells of the DK2 World Editor's icon sheets and the
 //           neutral creatures' level marker, framed by the program with the installed game's tile
 //   lang\   the language files (lang.h): en.json and any translation, and TRANSLATING.txt
@@ -25,7 +24,7 @@
 namespace aaocm {
     // The resource folder, or empty when neither exists.
     std::filesystem::path launcherResources();
-    // The file of AAO's own picture `name` ("@AAO_APP", "@ITEM_GEMS", ...) in art\, or empty for another name.
+    // The file of AAO's own picture `name` ("@AAO_APP", "@AAO_EASY", ...) in art\, or empty for another name.
     std::filesystem::path artFile(const std::string &name);
     // The file of the approved original `name` ("@ITEM_GEMS", "@SPELL_HEAL", ...) in icons\ (local_art.h), or empty.
     std::filesystem::path iconFile(const std::string &name);

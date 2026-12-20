@@ -12,9 +12,9 @@
 namespace aaocm {
     // The item's name in the launcher's language (lang.h, name.*), or its configuration name when it has none.
     std::string itemDisplayName(ItemSpace space, int item);
-    // The picture's entry in EngineTextures.WAD, or an "@" name where the archive has none: the manager's own picture
-    // (gems, Mana Vaults, magic items, neutral creatures, the Maiden Of The Nest) or a local original only (the keeper
-    // spells, local_art.h).
+    // The picture's entry in EngineTextures.WAD, or an "@" name where the archive has none: an original picture
+    // (local_art.h: gems, Mana Vaults, magic items, neutral creatures, the Maiden of the Nest, the keeper spells), shown
+    // as the item's name when it is not available.
     std::string itemIconName(ItemSpace space, int item);
     bool isEliteCreature(int type);
     bool isHero(int type);

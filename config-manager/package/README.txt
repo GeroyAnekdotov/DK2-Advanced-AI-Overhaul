@@ -19,7 +19,7 @@ options: in the AAO folder in the release layout, else beside the program. Nothi
 administrator rights are needed.
 
 Its pictures and texts are files of its resource folder, AAO\Launcher in the release layout and Launcher beside the
-program otherwise: art (AAO's own pictures), icons (the original icons described under Pictures) and lang (the
+program otherwise: art (AAO's own icons), icons (the original icons described under Pictures) and lang (the
 language files). None of them is required: a missing picture shows the item's name, a missing language file the
 English texts built into the program.
 
@@ -97,7 +97,7 @@ The game has no picture of gem seams, Mana Vaults, magic items, the Maiden of th
 the launcher ships sixteen small icons of the Dungeon Keeper II World Editor, and for neutral creatures a level marker,
 in Launcher\icons: no editor and no extra folder is needed. A file of your own goes first: the editor's Graphics
 folder in the game folder ("DK2 Editor\Graphics" or "Graphics") or beside it, and Icons\AAO_Neutral_Creature.png in
-the AAO folder. These files are never changed.
+the AAO folder. These files are never changed. Without any of them an item is shown by its name.
 
 Language
 --------

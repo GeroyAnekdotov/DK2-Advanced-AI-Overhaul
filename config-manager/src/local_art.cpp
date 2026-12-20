@@ -25,7 +25,7 @@ namespace aaocm {
         };
 
         struct Original {
-            std::string_view picture;  // the "@" name it is shown as (the manager's own picture it replaces, if any)
+            std::string_view picture;  // the "@" name it is shown as
             std::string_view label;    // what it shows, for the About dialog: the key ui.pictures.original.<label>
             std::wstring_view file;
             unsigned sheetWidth, sheetHeight;  // the verified sheet; 0: any square picture of 64 to 4096 px

@@ -1,6 +1,6 @@
 # Building Advanced AI Overhaul from source
 
-This snapshot holds the source of Advanced AI Overhaul 0.9.0: the AI code that is compiled into Flame's
+This snapshot holds the source of Advanced AI Overhaul 0.9.1: the AI code that is compiled into Flame's
 `Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the three
 keeper profiles and the scripts that build them. Flame itself is not included: it is fetched from its author's repository and patched.
 
@@ -38,7 +38,7 @@ The build is Windows-only and produces 32-bit (x86) modules, as Dungeon Keeper I
 - Python 3.12 with Capstone 5 (`pip install capstone`), CMake 3.31 and Ninja. Flame's build uses Python and Capstone
   to prepare its references to the game executable.
 - For the original icons of the launcher (optional): the Graphics folder of the Dungeon Keeper II World Editor, and a
-  picture of the neutral creatures' level marker. Without them the launcher shows AAO's own pictures; see
+  picture of the neutral creatures' level marker. Without them the launcher shows the items' names; see
   [Pictures](#pictures).
 
 ## Folder layout
@@ -51,7 +51,7 @@ The build scripts expect this layout. Paths are relative to the snapshot folder.
   config\              the shipped profiles: AAO_Behavior.toml (AAO - Normal), AAO_Behavior_Easy.toml (AAO - Easy),
                        AAO_Behavior_MyKeeper.toml (My Keeper), AAO_Behavior.native-equivalent.toml (every setting at
                        its original value)
-  config-manager\      the Configuration & Launcher: src (the program), art (its pictures, drawn by make_icons.py),
+  config-manager\      the Configuration & Launcher: src (the program), art (AAO's icons, drawn by make_icons.py),
                        lang (en.json, the English texts, and TRANSLATING.txt), texts (the generator of the English texts
                        built into the program, src\ui_texts.inc, from lang\en.json)
   tests\               the C++ test drivers; Flame's CMake file names them (they are built only on request)
@@ -135,9 +135,10 @@ Bullfrog Productions and Electronic Arts; they are not part of this snapshot.
 - `-MarkerFolder <folder>`: a folder with `AAO_Neutral_Creature.png`.
 
 `Build-Flame.ps1` calls it with its defaults: `DK2_Original\DK2 Editor\Graphics` beside the snapshot folder and
-`tools\local\art`. Without these files the launcher is built without the originals and shows AAO's own pictures in
-their place; everything else works the same. The pictures of rooms, creatures and heroes are always read from the
-installed game's own files at run time.
+`tools\local\art`. Without these files the launcher is built without the originals and shows the items' names in
+their place; everything else works the same. `config-manager\art` holds only AAO's own icons (the application, Launch
+game and profile chips). The pictures of rooms, creatures and heroes are always read from the installed game's own
+files at run time.
 
 ## The profiles
 

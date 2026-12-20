@@ -52,7 +52,7 @@ namespace aaocm {
             {"black_knight", "GUI\\Creatures\\Evil\\black_knight.png"},
             {"dark_angel", "GUI\\Creatures\\Evil\\dark_angel.png"},
             {"rogue", "GUI\\Creatures\\Evil\\rogue.png"},
-            // The manager's own pictogram (config-manager/art/make_icons.py) where no original is found (local_art.h).
+            // The game's archive has no picture of the Maiden: the World Editor's original (local_art.h), else her name.
             {"maiden_of_the_nest", "@CREATURE_MAIDEN"},
             {"knight", "GUI\\Creatures\\Good\\knight.png"},
             {"dwarf", "GUI\\Creatures\\Good\\dwarf.png"},
@@ -84,9 +84,8 @@ namespace aaocm {
             {"create_gold", "@SPELL_CREATE_GOLD"},
         };
 
-        // The game's archive has no picture of a gem seam, a Mana Vault or a magic item; the manager draws its own
-        // (config-manager/art/make_icons.py, original artwork embedded in the program, "@" names). The neutral
-        // creatures' picture is a level marker with the number 1.
+        // The game's archive has no picture of a gem seam, a Mana Vault, a magic item or the neutral creatures' level
+        // marker: their originals (local_art.h, "@" names), else the goal's name.
         constexpr Named objectives[] = {
             {"portal", "GUI\\Rooms\\portal.png"},
             {"infinite_gold", "@ITEM_GEMS"},

@@ -1,17 +1,24 @@
-# Advanced AI Overhaul 0.9.0
+# Advanced AI Overhaul 0.9.1
 
-The first public release! AAO makes the computer Keepers in Dungeon Keeper II smarter. They run their dungeons better, grab the important parts of the map, train a real army and attack like they mean it, all within the game's own rules.
+A small fix for the launcher.
 
-## What's inside
+## Fixed
 
-- **Three Keeper profiles** for the Skirmish lobby: AAO - Normal for the full experience, AAO - Easy for a familiar-looking dungeon, and My Keeper, an opponent you build yourself from the original Master Keeper.
-- **Smarter play** in economy, dungeon building, expansion, creature care, training, research and attacks, including a proper retreat from lost battles.
-- **The launcher**, `Advanced_AI_Overhaul.exe`: it starts the game and lets you change more than 450 settings per profile without touching a config file.
-- **Testing mode** for watching AI vs AI matches with the Observer view and writing AI logs.
+- **Full screen at resolutions the GOG patch does not support.** When you started the game in full screen from `Advanced_AI_Overhaul.exe` at a resolution the GOG compatibility patch does not support (anything except 640x480, 800x600, 1024x768, 1280x1024 and 1600x1200), the game could quietly fall back to another resolution. The launcher now does what Flame's own launcher does: it turns the GOG patch off for that start only, so the game starts at the resolution you chose. Your `flame\config.toml` is not changed, and windowed mode and the GOG resolutions work exactly as before.
+- The launcher no longer ships its own stand-in pictures for gem seams, magic items, Mana Vaults, neutral creatures and the Maiden of the Nest. The original game icons are used as before; an item without one is shown by its name.
 
-## Installation
+Nothing changed in the computer Keepers' behaviour or in the profiles.
 
-Extract the archive into your Dungeon Keeper II 1.7 (GOG) folder, start `Advanced_AI_Overhaul.exe` and select Launch game. Then choose an AAO profile for your computer opponents in Skirmish. You need the Microsoft DirectX 9.0c runtime (`d3dx9_43.dll`). The [README](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul#readme) has the details and the known limitations.
+## Recommended resolution: 1920x1440 at most
+
+- **1920x1440 (4:3) is the highest full screen resolution we tested that shows the whole interface.** Above it, the bottom of the in-game panel is partly cut off.
+- **4K (3840x2160) starts, but is not stable.** During play, especially when you move the camera or open the options menu, the game can crash in Flame's software renderer: its texture cache runs out at very large resolutions. The same crash happens with Flame alone, without AAO.
+
+The launcher still lets you pick any resolution; for now we recommend 1920x1440 or lower.
+
+## Updating
+
+Extract the archive over your existing installation and open `Advanced_AI_Overhaul.exe` once; your settings are kept. A new installation works as described in the [README](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul#readme).
 
 ## Feedback
 
@@ -19,7 +26,7 @@ Please report bugs and ideas on the [Issues](https://github.com/GeroyAnekdotov/D
 
 ## Download
 
-- `DK2_Advanced_AI_Overhaul_0.9.0.zip`
-- SHA-256: `A3C55F3FEBB2DD6B9F7A9DC8AF8C8FB08179D7A41D3461A21A8C138B8F555F4E`
+- `DK2_Advanced_AI_Overhaul_0.9.1.zip`
+- SHA-256: `361DB1F2DFCD0C17A55DE13FDD11F511B829FA23749DDEEAFA8449ECC2312227`
 
 Created and maintained by GeroyAnekdotov. Built on Flame by DiaLight.

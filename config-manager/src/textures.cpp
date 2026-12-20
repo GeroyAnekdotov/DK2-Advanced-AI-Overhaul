@@ -116,10 +116,10 @@ namespace aaocm {
         const auto found = cache_.find(name);
         if (found != cache_.end()) return found->second;
         Picture picture;
-        // "@NAME": an original (local_art.h: the user's file, else the shipped one), else the manager's own picture of
-        // the resource folder's art (the application and profile chips, the goals and the creature the game has no
-        // picture for); any other name: a picture of the game's archive. A picture that cannot be read is empty, and the
-        // interface draws the item's name instead (widgets.h).
+        // "@NAME": an original (local_art.h: the user's file, else the shipped one), else AAO's own picture of the
+        // resource folder's art (the application and profile chips only); any other name: a picture of the game's
+        // archive. A picture that cannot be read, or an original that is not available, is empty, and the interface
+        // draws the item's name instead (widgets.h).
         const auto local = local_.find(name);
         const size_t join = name.find('|');
         if (local != local_.end()) {

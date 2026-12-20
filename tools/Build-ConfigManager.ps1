@@ -59,9 +59,9 @@ foreach ($required in $cmake, $ninja, $setup, (Join-Path $source 'CMakeLists.txt
     if (-not (Test-Path -PathType Leaf -LiteralPath $required)) { throw "Required file missing: $required" }
 }
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
-# AAO's own pictures the launcher reads from its resource folder (config-manager\src\resources.cpp names the same).
-$launcherArt = 'aao_app_256.png', 'aao_app_64.png', 'aao_launch_64.png', 'aao_easy_64.png', 'aao_mykeeper_64.png',
-    'item_gems.png', 'item_mana_vault.png', 'item_magic.png', 'item_neutral_level.png', 'creature_maiden.png'
+# AAO's own pictures the launcher reads from its resource folder (config-manager\src\resources.cpp names the same):
+# its branding only. The pictures of the game's items are the originals of the icons folder, or the item's name.
+$launcherArt = 'aao_app_256.png', 'aao_app_64.png', 'aao_launch_64.png', 'aao_easy_64.png', 'aao_mykeeper_64.png'
 foreach ($name in $launcherArt) {
     if (-not (Test-Path -PathType Leaf -LiteralPath (Join-Path $source "art/$name"))) { throw "Picture missing: config-manager\art\$name" }
 }

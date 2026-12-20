@@ -2,7 +2,7 @@
 // Copyright (c) 2026 GeroyAnekdotov.
 #pragma once
 
-// Original Dungeon Keeper II pictures the manager shows in place of some of its own pictures:
+// Original Dungeon Keeper II pictures of items the game's EngineTextures.WAD has no picture of:
 //   * the Graphics folder of the DK2 World Editor, a separate download that is not part of the game installation:
 //     TerrainIcons.bmp (gem seams, Mana Vaults), ObjectIcons.bmp (magic items), CreatureIcons.bmp (the Maiden of the
 //     Nest, the one creature the game's EngineTextures.WAD has no picture of);
@@ -11,9 +11,9 @@
 // The launcher ships exactly these sources as files of its resource folder (resources.h, icons\<name>.png): the
 // sixteen 64 px cells of the editor's sheets named below and the marker, made at build time from the developer's local
 // files (tools\Build-ConfigManager.ps1; none of them is a file of the source tree). A file the user has in one of the
-// folders below still goes first; without a shipped source and without a file, the manager shows its own original
-// picture (config-manager/art, "@" names), and the keeper spells, which have none,
-// their names. The frame is always the installed game's.
+// folders below still goes first; without a shipped source and without a file, the manager shows the item's name
+// (until 0.9.0 it drew pictures of its own for the five goals and the Maiden). The frame is always the installed
+// game's.
 //
 // Which picture is which was verified against the game, not assumed from the order of the sheets
 // (docs/CONFIG_MANAGER.md, "Pictures"; tests/check_editor_icons.py repeats every check against the user's files). The
@@ -90,7 +90,7 @@ namespace aaocm {
 
     // The local original of `name`, a 64 px tile, from the first of `folders` holding a usable file. `frame` is the
     // game's blank room tile (GUI\Rooms\tba.png, 64 px); without it only a picture that comes framed (the Maiden) is
-    // made. False, and `image` empty, when there is none: the caller shows its own picture. `file` names the file read.
+    // made. False, and `image` empty, when there is none: the caller shows the item's name. `file` names the file read.
     bool localOriginal(const std::string &name, const std::vector<fs::path> &folders, const Image &frame, Image &image,
                        fs::path *file = nullptr);
 }
