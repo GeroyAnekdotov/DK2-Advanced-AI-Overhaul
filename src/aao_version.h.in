@@ -1,0 +1,6 @@
+// Created and maintained by GeroyAnekdotov.
+// Copyright (c) 2026 GeroyAnekdotov.
+#pragma once
+
+#define AAO_VERSION "@AAO_VERSION@"
+#define AAO_FLAME_SOURCE "@GIT_SHA1@"

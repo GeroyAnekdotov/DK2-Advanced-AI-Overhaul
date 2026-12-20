@@ -1,0 +1,2489 @@
+# AAO - Easy (AAO_Behavior_Easy.toml): the configuration of the AAO - Easy keeper profile.
+#
+# AAO - Easy has supplied values of its own. Its main differences from AAO - Normal (AAO_Behavior.toml):
+#   - it expels no creature but the Fly: [creatures.expel] always = ["firefly"], every [creatures.expel.if_rooms_exist]
+#     rule empty, every [creatures.expel.maximum] "native" (no maximum);
+#   - it builds its rooms in the original Dungeon Keeper II order (the Master Keeper order), the Guard Room last;
+#   - every room is 25 tiles (5 x 5), the Guard Room 9 tiles (3 x 3);
+#   - it takes one action per game turn, as the original computer player does;
+#   - it does not prefer the Combat Pit for training, and does not keep researchers studying before further training.
+# The two profiles are independent: a change to one never changes the other.
+#
+# Dungeon Keeper II - Advanced AI Overhaul: AAO keeper profile configuration
+# Advanced AI Overhaul (AAO) is a free, non-commercial fan modification for Dungeon Keeper II.
+# Created and maintained by GeroyAnekdotov.
+# Copyright © 2026 GeroyAnekdotov.
+#
+# This file sets how an AAO computer keeper plays. The AAO keeper is the original Dungeon Keeper II computer player
+# (Master Keeper) with the changes this file names. Every entry controls one part of that computer player.
+#
+# HOW TO EDIT
+#   The easiest way is the AAO Configuration & Launcher (Advanced_AI_Overhaul.exe): it shows every setting with its
+#   description, checks every value and keeps a backup of the previous file. The file can also be edited in a text
+#   editor; the game reads it at the start of every Skirmish match, so a change applies from the next match.
+#
+# VALUES
+#   - A whole number, true or false, a quoted choice ("never"), or a list of names on one line: ["treasury", "lair"].
+#     [] is an empty list.
+#   - "native" (or a missing line) keeps the original computer player's own value or behaviour. "Original" below names
+#     that value: the Master Keeper's. Some maps load their own computer player values, which "native" then keeps.
+#   - true turns a setting on, false turns it off.
+#   - Times are in game ticks (game turns); a faster game speed runs more ticks per second.
+#   - A mistake anywhere in the file (an unknown name, a value out of range, a repeated entry, wrong syntax) makes the
+#     game ignore the whole file: the keeper then plays as the original computer player. The launcher refuses to save
+#     such a file.
+#
+# NAMES USED IN LISTS
+#   Rooms: treasury, lair, hatchery, library, training_room, workshop, prison, torture_chamber, temple, graveyard,
+#     casino, combat_pit, guard_room.
+#   Creatures: the names the launcher shows, in lower case with underscores (bile_demon, dark_elf, elite_warlock, ...).
+#   Keeper spells: sight_of_evil, possession, call_to_arms, create_imp, summon_horny, thunderbolt, turncoat, tremor,
+#     inferno, heal, chicken, create_gold.
+#
+# WHERE IT APPLIES
+#   Only in Skirmish, and only for computer keepers that play this profile (chosen in the Skirmish lobby, or as the
+#   Local Keeper profile of an AI vs AI match). The campaign, My Pet Dungeon, multiplayer and the original computer
+#   personalities are not changed.
+#
+# AAO_Behavior.default.toml (or AAO_Behavior_Easy.default.toml) beside this file holds the values this version ships
+# with; the launcher's "AAO default" restores them.
+
+
+# ======================================================================================================================
+# [profile]
+# Values of the original computer player's profile that AAO sets for the keeper at the start of a match.
+# ======================================================================================================================
+[profile]
+
+# Search for gold below. Search for new gold deposits when funds fall below this amount. 0 disables routine searches,
+#   but the Keeper may still dig for room costs.
+# Values: 0 to 65535 gold. "native" = original: 9000 gold.
+gold_search_threshold = "native"
+
+# Maximum Imps. Limits the number of Imps the Keeper creates. More Imps cost more mana. Set to 0 to stop creating Imps.
+# Values: 0 to 255 Imps. "native" = original: 20 Imps.
+max_imps = "native"
+
+# Tiles per Imp. Controls how much claimed land is needed for each Imp. Lower values allow more Imps, up to the maximum.
+# Values: 1 to 255 tiles. "native" = original: 15 tiles.
+tiles_per_imp = "native"
+
+# Default room size. Sets the size of rooms left at Original.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: 25 tiles.
+room_area_default = "native"
+
+# Trap and door placement chance. Chance of placing a trap or door when the Keeper considers placing one. 0 disables
+#   placement but not Workshop production.
+# Values: 0 to 100 %. "native" = original: 99 %.
+trap_and_door_usage = 0
+
+# Prisoner treatment. Choose what the Keeper does with hostile prisoners taken from the Prison. Torture may convert
+#   prisoners. The Combat Pit and Temple use them up.
+# Values: 0 = Torture, 1 = Leave in Prison, 2 = Combat Pit, 3 = Temple. "native" = original: Torture.
+prisoner_action = "native"
+
+# Actions per tick. Sets how many actions the Keeper can perform in one game tick. Higher values allow more building and
+#   creature moves, but do not speed up digging, training or research.
+# Values: 1 to 16 actions. "native" = original: 1 action.
+actions_per_tick = "native"
+
+# Mark enemies for capture. Sets the percentage of enemy creatures marked for capture when the Keeper detects threats.
+#   The mark's exact effect in combat has not been verified.
+# Values: 0 to 100 %. "native" = original: 5 %.
+imprison_percentage = "native"
+
+
+# ======================================================================================================================
+# [economy]
+# Gold mining: which gold the keeper marks for digging, how far and how much, and what it does when mining stalls.
+# ======================================================================================================================
+[economy]
+
+# Abandon blocked gold routes. Give up gold routes that fail to reach the deposit. Off: use the original routing
+#   behaviour, which may stall.
+# Values: true or false. "native" = original: Off.
+failed_gold_route_handling = true
+
+# Reachable gold only. Mark gold only if adjacent ground or a planned task gives Imps access. This is a local check; a
+#   disconnected cave can still be marked.
+# Values: true or false. "native" = original: Off.
+gold_seam_access_check = true
+
+# Release stalled gold marks after. Clear stalled mining marks and look for gold again if the Keeper needs money. Only
+#   clears marks when mining and marking have made no progress for this long.
+# Values: 120 to 100000 ticks. "native" = original: never.
+gold_stall_release_ticks = 600
+
+# Retry failed deposits after. Give other deposits priority for this long after a failed mining attempt. If all known
+#   deposits have failed, the nearest may be retried earlier.
+# Values: 240 to 1000000 ticks. "native" = original: do not remember failed deposits.
+failed_deposit_retry_ticks = 6000
+
+# Pause mining for room expansion. Choose which room expansion requests remove existing gold dig marks. An empty list
+#   never pauses mining for these requests.
+# Values: a list of room names. "native" = original: Treasury, Lair, Hatchery, Library, Training Room, Guard Room and 7
+#   more.
+capacity_request_gold_untag = ["treasury"]
+
+# Keep mining Gems. Mark nearby Gems again when their dig marks have been removed. Unsafe or paused deposits still
+#   follow the mining safety rules.
+# Values: true or false. "native" = original: Off.
+remark_infinite_gold = true
+
+# Mine gold as needed. Mark only enough finite gold to meet the gold target and pay for the next planned room. Off: mark
+#   the whole mining area. Gems are not limited.
+# Values: true or false. "native" = original: Off.
+gold_marks_by_demand = true
+
+# Mine multiple deposits. Start searching for more gold while fewer than this many gold tiles are marked. Higher values
+#   allow more deposits to be mined together.
+# Values: 1 to 100 tiles. "native" = original: when no gold is marked.
+gold_mark_batch_tiles = 6
+
+# Prefer large deposits. Give larger gold deposits more weight when choosing where to mine. 0 favours the nearest
+#   deposit. Higher values favour larger deposits.
+# Values: 0 to 400 %. "native" = original: nearest deposit first.
+deposit_size_weight = 100
+
+# Mining radius. Sets how far around each deposit gold is marked. Higher values join nearby deposits into one mining
+#   area.
+# Values: 3 to 8 tiles. "native" = original: 3 tiles.
+mining_area_radius = 5
+
+# Mining tiles per action. Sets how many tiles the Keeper checks per action when marking a deposit. Higher values mark
+#   the area faster.
+# Values: 1 to 16 tiles. "native" = original: 1 tile.
+seam_tiles_per_action = 8
+
+# Dig to hidden gold. Dig through up to this many earth tiles to reach blocked gold. Requires Reachable gold only. 0
+#   disables connecting digs.
+# Values: 0 to 8 tiles. "native" = original: none.
+connecting_earth_tiles = 3
+
+# Mark tunnels ahead. Mark this many tunnel tiles at once so several Imps can dig together. Applies to non-attack
+#   routes.
+# Values: 1 to 8 tiles. "native" = original: 1 tile.
+route_dig_ahead = "native"
+
+
+# ======================================================================================================================
+# [economy.local_treasury]
+# Local Treasuries: small Treasuries built near distant gold or Gems, so that Imps carry gold a shorter way.
+# ======================================================================================================================
+[economy.local_treasury]
+
+# Build local Treasuries. Build small Treasuries near distant gold deposits.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Minimum haul distance. Build a local Treasury when the walk to the nearest Treasury exceeds this distance. Lower
+#   values build more local Treasuries.
+# Values: 5 to 120 tiles. "native" = original: 25 tiles. Needs [economy.local_treasury] enabled.
+min_distance = 25
+
+# Maximum local Treasury size. Limits the size of each new local Treasury.
+# Values: 1 to 25 tiles. "native" = original: 9 tiles. Needs [economy.local_treasury] enabled.
+max_tiles = 6
+
+# Minimum local Treasury size. Wait until this many claimed tiles are available near the deposit.
+# Values: 1 to 25 tiles. "native" = original: 4 tiles. Needs [economy.local_treasury] enabled.
+min_tiles = 2
+
+# Minimum deposit size. Build a local Treasury only if at least this many gold tiles remain nearby. Gems always qualify.
+# Values: 1 to 100 gold tiles. "native" = original: 4 gold tiles. Needs [economy.local_treasury] enabled.
+min_deposit_tiles = 5
+
+# Build first Treasury near Gems. Place the first normal Treasury beside accessible Gems within this distance of the
+#   Dungeon Heart. Uses the regular Treasury size. Requires Heart-centred rooms, independent of local Treasuries.
+# Values: 1 to 100 tiles. "native" = original: not used.
+near_heart_distance = 15
+
+# Local Treasuries before expansion. Build available local Treasuries before pursuing expansion goals. A running route
+#   can pause, unless fighters are already dealing with an obstacle.
+# Values: true or false. "native" = original: Off. Needs [economy.local_treasury] enabled.
+before_objectives = true
+
+
+# ======================================================================================================================
+# [economy.infinite_gold_cover]
+# Mining safety: keeps Imps from mining where hostile creatures or traps can reach them.
+# ======================================================================================================================
+[economy.infinite_gold_cover]
+
+# Avoid mining under fire. Do not mark gold or Gems in range of hostile creatures.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Mining safety margin. Add this distance to hostile creatures' attack range when choosing safe mining tiles. Higher
+#   values keep Imps farther from danger.
+# Values: 0 to 3 tiles. "native" = original: 1 tile. Needs [economy.infinite_gold_cover] enabled.
+range_margin_tiles = 3
+
+# Remember enemy firing positions. Keep recently seen firing positions marked as dangerous for this long. 0 uses only
+#   current enemy positions.
+# Values: 0 to 20000 ticks. "native" = original: 1800 ticks. Needs [economy.infinite_gold_cover] enabled.
+memory_ticks = 1800
+
+
+# ======================================================================================================================
+# [economy.mining_relief]
+# Pausing distant Gem mining when the keeper has enough gold and Imps are needed elsewhere.
+# ======================================================================================================================
+[economy.mining_relief]
+
+# Pause distant Gem mining. Pause distant Gems when the Keeper has enough gold and Imps are needed elsewhere. Mining
+#   resumes when gold runs low or other work is finished.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Nearby Treasury distance. Gems with available Treasury space within this distance keep being mined.
+# Values: 4 to 255 tiles. "native" = original: 24 tiles. Needs [economy.mining_relief] enabled.
+haul_distance_tiles = 24
+
+# Gold reserve before pausing. Only pause distant Gem mining when the Keeper has at least this much gold.
+# Values: 0 to 1000000 gold. "native" = original: 20000 gold. Needs [economy.mining_relief] enabled.
+reserve_gold = 20000
+
+# Resume mining below. Resume paused mining when gold falls below this amount. Keep this value below the pause reserve.
+# Values: 0 to 1000000 gold. "native" = original: 10000 gold. Needs [economy.mining_relief] enabled.
+resume_gold = 10000
+
+# Mining pause check interval. Sets how often the Keeper checks whether to pause or resume Gem mining.
+# Values: 30 to 100000 ticks. "native" = original: 120 ticks. Needs [economy.mining_relief] enabled.
+check_interval_ticks = 120
+
+
+# ======================================================================================================================
+# [rooms.size]
+# Room sizes, in tiles. 25 is a 5 x 5 room. The launcher offers 9 to 100 tiles, the largest size verified as safe; the
+# game accepts up to 120 from a file edited by hand, at your own risk.
+# ======================================================================================================================
+[rooms.size]
+
+# Treasury. Target size of a new Treasury.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+treasury = 25
+
+# Lair. Target size of a new Lair.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+lair = 25
+
+# Hatchery. Target size of a new Hatchery.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+hatchery = 25
+
+# Library. Target size of a new Library.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+library = 25
+
+# Training Room. Target size of a new Training Room.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+training_room = 25
+
+# Workshop. Target size of a new Workshop.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+workshop = 25
+
+# Prison. Target size of a new Prison.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+prison = 25
+
+# Torture Chamber. Target size of a new Torture Chamber.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+torture_chamber = 25
+
+# Temple. Target size of a new Temple.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+temple = 25
+
+# Graveyard. Target size of a new Graveyard.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+graveyard = 25
+
+# Casino. Target size of a new Casino.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+casino = 25
+
+# Combat Pit. Target size of a new Combat Pit.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+combat_pit = 25
+
+# Guard Room. Target size of a new Guard Room. Also applies to requested Guard Rooms. Placement is set under Defence.
+# Values: 9 to 120 tiles (100 is the largest size verified as safe). "native" = original: default size, 25 tiles.
+guard_room = 9
+
+
+# ======================================================================================================================
+# [rooms.priority]
+# The order in which the keeper builds its rooms, and its answer to creatures that ask for a room or for more room
+# space.
+# ======================================================================================================================
+[rooms.priority]
+
+# Room order. The order in which the Keeper builds its rooms. Existing and unavailable rooms are skipped. Rooms not in
+#   the list follow the original order. A Guard Room is built only when [rooms.construction] guard_room is true.
+# Values: an ordered list of room names; at least one. "native" = original: Treasury, Lair, Hatchery, Library, Training
+#   Room, Workshop and 6 more.
+order = ["treasury", "lair", "hatchery", "library", "training_room", "workshop", "prison", "torture_chamber", "temple", "graveyard", "casino", "combat_pit", "guard_room"]
+
+# Basic rooms first. Build the selected rooms before responding to other room requests from creatures. An empty list
+#   removes this restriction.
+# Values: a list of room names: treasury, lair, hatchery, library, training_room, workshop, prison, torture_chamber,
+#   temple, graveyard, casino, combat_pit. "native" = original: none.
+basic_rooms = ["treasury", "lair", "hatchery", "training_room", "library", "workshop"]
+
+# Build on creature request. Choose which rooms the Keeper may build when creatures request them. An empty list ignores
+#   all such requests.
+# Values: a list of room names. "native" = original: Treasury, Lair, Hatchery, Library, Training Room, Guard Room and 7
+#   more.
+allowed_creature_requests = ["combat_pit", "treasury", "lair", "hatchery", "library", "training_room", "workshop", "prison", "torture_chamber", "temple", "graveyard", "casino"]
+
+# Expand on creature request. Choose which rooms the Keeper may expand when creatures request more space. An empty list
+#   ignores all such requests.
+# Values: a list of room names. "native" = original: Treasury, Lair, Hatchery, Library, Training Room, Guard Room and 7
+#   more.
+allowed_expansion_requests = ["lair", "hatchery", "library", "workshop", "casino", "graveyard", "treasury", "combat_pit", "training_room", "prison", "torture_chamber", "temple"]
+
+
+# ======================================================================================================================
+# [rooms.construction]
+# Which rooms the keeper may build at all.
+# ======================================================================================================================
+[rooms.construction]
+
+# Build Guard Rooms. Allow Guard Rooms to be built in room order or on request. Off: cancel new Guard Room plans;
+#   existing rooms remain.
+# Values: true or false. "native" = original: On.
+guard_room = true
+
+
+# ======================================================================================================================
+# [rooms.captured]
+# What the keeper does with enemy and neutral rooms it captures.
+# ======================================================================================================================
+[rooms.captured]
+
+# Sell captured rooms. Sell rooms captured from hostile Keepers or heroes instead of keeping them.
+# Values: true or false. "native" = original: Off.
+sell_enemy = true
+
+# Sell neutral rooms. Sell captured neutral rooms, including rooms left by defeated Keepers.
+# Values: true or false. "native" = original: Off.
+sell_neutral = true
+
+# Captured room check interval. Sets how often the Keeper looks for newly captured rooms to sell.
+# Values: 10 to 10000 ticks. "native" = original: 30 ticks.
+check_interval_ticks = 30
+
+# Keep Treasuries near Gems. Keep captured Treasuries near Gems even when captured rooms are set to be sold. Uses the
+#   local Treasury distance.
+# Values: true or false. "native" = original: On.
+keep_gold_treasury = true
+
+
+# ======================================================================================================================
+# [construction]
+# How much gold a room needs before its construction starts, and whether unaffordable tiles are built anyway.
+# ======================================================================================================================
+[construction]
+
+# Gold needed to start a room. Percentage of the total room cost needed before building starts. 100% requires the full
+#   price. Lower values start sooner; free tiles may make this an advantage.
+# Values: 1 to 100 %. "native" = original: 100 %.
+initial_tiles_percent = 50
+
+# Free room tiles. Allow the Keeper to build room tiles it cannot afford. Off: wait for gold before finishing.
+#   Unfinished plans are not remembered after loading a save.
+# Values: true or false. "native" = original: On.
+free_room_tiles = true
+
+
+# ======================================================================================================================
+# [rooms.placement]
+# Where new rooms are placed: around the Dungeon Heart, on full-size sites, and how far the keeper digs to reach a site.
+# ======================================================================================================================
+[rooms.placement]
+
+# Heart-centred rooms. Prefer room sites close to the Dungeon Heart. Use distant sites when needed. Off: use the
+#   original site search.
+# Values: true or false. "native" = original: Off.
+heart_centred = true
+
+# Use buildable room sites. Avoid room sites containing tiles that cannot be built on. Skip or replan blocked tiles if a
+#   site becomes unusable.
+# Values: true or false. "native" = original: Off.
+validate_plots = true
+
+# Replan stalled rooms after. Choose another site or skip blocked tiles when room work stalls for this long. Waiting for
+#   gold does not count.
+# Values: 120 to 100000 ticks. "native" = original: no time limit. Needs [rooms.placement] validate_plots.
+plot_stall_ticks = 900
+
+# Maximum connecting passage. If nearby room sites are unavailable, dig a passage up to this length to a new site.
+#   Requires Heart-centred rooms and AAO route planning.
+# Values: 1 to 60 tiles. "native" = original: nearby sites only.
+extended_connection_tiles = 12
+
+# Open walls around the Heart. Allow a passage through the Keeper's own reinforced Heart walls if no other site can be
+#   reached.
+# Values: true or false. "native" = original: Off.
+open_heart_ring = true
+
+# Cross unguarded hero land. Allow room access passages across hero land without nearby hostile fighters. Rooms
+#   themselves are built only after the land is captured.
+# Values: true or false. "native" = original: Off.
+passage_hero_land = true
+
+# Prefer full-size rooms. Search for a room of the chosen size before accepting a smaller one. Undersized rooms are a
+#   last resort and can be expanded later.
+# Values: true or false. "native" = original: Off.
+full_size_sites = true
+
+# Far room search distance. Search this far for a full-size room site before accepting a smaller one. Requires Prefer
+#   full-size rooms.
+# Values: 16 to 255 tiles. "native" = original: no distant search. Needs [rooms.placement] full_size_sites.
+far_connection_tiles = 96
+
+# Neutral room claim time limit. Stop waiting for an unreachable neutral room and build a replacement after this long.
+#   That room type will not be pursued again as a free room during the match.
+# Values: 240 to 100000 ticks. "native" = original: no time limit.
+neutral_room_claim_ticks = 2400
+
+# Sell devices blocking rooms. Sell the Keeper's own doors and traps that block planned room tiles. Other players'
+#   devices are not sold.
+# Values: true or false. "native" = original: Off.
+clear_own_devices = true
+
+
+# ======================================================================================================================
+# [rooms.upkeep]
+# Repair of damaged rooms and growth of rooms smaller than their chosen size.
+# ======================================================================================================================
+[rooms.upkeep]
+
+# Repair damaged rooms. Rebuild room tiles lost to enemies when it is safe to do so. Tiles sold by the Keeper are not
+#   restored.
+# Values: true or false. "native" = original: Off.
+restore_damaged = true
+
+# Expand undersized rooms. Grow small rooms to their chosen size when there is space. Includes starting rooms and
+#   partially built rooms. Never shrinks rooms or expands local Treasuries.
+# Values: true or false. "native" = original: Off.
+expand_undersized = true
+
+# Room upkeep check interval. Sets how often the Keeper checks for damaged or undersized rooms.
+# Values: 30 to 100000 ticks. "native" = original: 240 ticks.
+check_interval_ticks = 240
+
+# Repair delay. Wait this long after the last room tile was lost before rebuilding.
+# Values: 0 to 100000 ticks. "native" = original: 600 ticks. Needs [rooms.upkeep] restore_damaged.
+quiet_ticks = 600
+
+# Room repair safety distance. Pause room repair and expansion while hostile fighters are this close.
+# Values: 1 to 32 tiles. "native" = original: 8 tiles.
+safe_distance_tiles = 8
+
+# Required rooms before expansion. Build the selected rooms before expanding undersized rooms. Only automatic expansion
+#   waits: repairs, unfinished rooms and creature requests do not. A room the Keeper cannot build yet, or that is not in
+#   its building order, does not hold expansion back. Training Room or Combat Pit is met by either room. An empty list
+#   keeps the current behaviour.
+# Values: a list of room names: treasury, lair, hatchery, library, training_room, workshop, prison, torture_chamber,
+#   temple, graveyard, casino, combat_pit, training_room_or_combat_pit. "native" = original: none. Needs [rooms.upkeep]
+#   expand_undersized.
+required_rooms = ["treasury", "training_room_or_combat_pit"]
+
+# Wait for a Combat Pit when available. For Training Room or Combat Pit, wait for a Combat Pit while the Keeper can
+#   build one. Off: a Training Room or a Combat Pit is enough. On: a Training Room is enough only while no Combat Pit
+#   can be built. The building order is not changed.
+# Values: true or false. "native" = original: Off. Needs [rooms.upkeep] expand_undersized.
+prefer_combat_pit = false
+
+# Maximum wait for required rooms. Stop waiting for a required room that has not been built after this long. Counted
+#   from the check that first found the room missing. Afterwards undersized rooms are expanded even without it.
+# Values: 60 to 1000000 ticks. "native" = original: 2400 ticks. Needs [rooms.upkeep] expand_undersized.
+required_rooms_wait_ticks = 2400
+
+
+# ======================================================================================================================
+# [expansion]
+# Strategic expansion: the goals the keeper pursues beyond its dungeon (Portals, Gems, gold, Mana Vaults, neutral
+# creatures, magic items), how far it looks for them and how often.
+# ======================================================================================================================
+[expansion]
+
+# Expansion goals. Choose which types of goals the Keeper pursues. Removing Gold also disables the normal gold search.
+#   Original uses the native Portal and gold rules.
+# Values: an ordered list of goal names: portal, infinite_gold, finite_gold, mana_vault, neutral_creature, magic_item;
+#   at least one. "native" = original: set by the game.
+objectives = ["portal", "infinite_gold", "neutral_creature", "magic_item", "finite_gold", "mana_vault"]
+
+# Expansion check interval. Sets how often the Keeper checks expansion goals. Room planning continues between checks.
+# Values: 30 to 100000 ticks. "native" = original: 300 ticks.
+check_interval_ticks = 300
+
+# Portal search distance. Pursue neutral Portals within this distance of the nearest owned room.
+# Values: 1 to 255 tiles. "native" = original: 60 tiles.
+portal_max_distance = 60
+
+# Gem search distance. Pursue Gems within this distance of the nearest owned room.
+# Values: 1 to 255 tiles. "native" = original: 50 tiles.
+infinite_gold_max_distance = 50
+
+# Gem deposits to mine. Connect up to this many Gem deposits. All: pursue every deposit in range.
+# Values: 1 to 64, or "all". "native" = original: All.
+infinite_gold_deposits = "all"
+
+# Mana Vault search distance. Claim unowned Mana Vaults within this distance of the nearest owned room.
+# Values: 1 to 255 tiles. "native" = original: 50 tiles.
+mana_vault_max_distance = 50
+
+# Neutral creature search distance. Claim land towards neutral creatures within this distance of the nearest owned room.
+#   Capture their Prison to free imprisoned neutral creatures.
+# Values: 1 to 255 tiles. "native" = original: 60 tiles.
+neutral_creature_max_distance = 60
+
+# Magic item search distance. Collect unclaimed magic items within this distance of the nearest owned room. Requires a
+#   Library.
+# Values: 1 to 255 tiles. "native" = original: 50 tiles.
+magic_item_max_distance = 50
+
+# Retry failed goals after. Wait this long before retrying a failed expansion goal.
+# Values: 60 to 1000000 ticks. "native" = original: 2400 ticks.
+retry_ticks = 2400
+
+# Route progress limit. Give up a route that makes no progress for this long. Expansion and attack routes. Digging,
+#   bridging and walking forward count as progress.
+# Values: 60 to 1000000 ticks. "native" = original: 1200 ticks.
+stall_ticks = 1200
+
+# Pause expansion for building after. Pause a long expansion route so the Keeper can plan and build rooms. The route
+#   resumes afterwards.
+# Values: 120 to 100000 ticks. "native" = original: finish each route first.
+yield_ticks = 600
+
+# Finish wall digging first. Finish digging the current hostile wall before pausing a route for building. May delay the
+#   pause by up to one more building interval.
+# Values: true or false. "native" = original: Off. Needs [expansion] yield_ticks.
+yield_after_wall = true
+
+# Rooms before more Portals. Require the listed rooms before claiming additional Portals. Unavailable rooms are skipped.
+#   Other expansion goals are not blocked.
+# Values: true or false. "native" = original: Off.
+staged_portals = true
+
+
+# ======================================================================================================================
+# [expansion.priority]
+# The rank of each expansion goal, 1 first. The attack has a rank among them: goals ranked before it are pursued first
+# when they are available.
+# ======================================================================================================================
+[expansion.priority]
+
+# Portal priority. Sets the priority of Portals. 1 is highest.
+# Values: 1 to 7 rank. "native" = original: order in the goal list.
+portal = 1
+
+# Gem priority. Sets the priority of Gems. 1 is highest.
+# Values: 1 to 7 rank. "native" = original: order in the goal list.
+infinite_gold = 2
+
+# Neutral creature priority. Sets the priority of recruiting neutral creatures. 1 is highest.
+# Values: 1 to 7 rank. "native" = original: order in the goal list.
+neutral_creature = 3
+
+# Gold priority. Sets the priority of finite gold. 1 is highest.
+# Values: 1 to 7 rank. "native" = original: order in the goal list.
+finite_gold = 4
+
+# Mana Vault priority. Sets the priority of Mana Vaults. 1 is highest.
+# Values: 1 to 7 rank. "native" = original: order in the goal list.
+mana_vault = 4
+
+# Magic item priority. Sets the priority of collecting magic items. 1 is highest.
+# Values: 1 to 7 rank. "native" = original: order in the goal list.
+magic_item = 3
+
+# Attack priority. Pursue higher-priority available goals before planning an attack. 1 puts attacks first. Goals that
+#   cannot yet be pursued do not block attacks.
+# Values: 1 to 7 rank. "native" = original: attacks first.
+attack = 4
+
+
+# ======================================================================================================================
+# [expansion.requirements]
+# What the keeper needs before it pursues any expansion goal: rooms and an army. The sections below can set other values
+# for one kind of goal.
+# ======================================================================================================================
+[expansion.requirements]
+
+# All of these rooms. Build all available rooms in this list before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: no requirements.
+required_rooms = "native"
+
+# One of these rooms. Build at least one room from this group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: no requirements.
+required_rooms2 = "native"
+
+# And one of these rooms. Also build at least one room from this second group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: no requirements.
+required_rooms3 = "native"
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing this goal. Workers, captives and
+#   unconscious creatures do not count.
+# Values: 0 to 100 creatures. "native" = original: no requirements.
+minimum_creatures = "native"
+
+# Minimum average level. Require the strongest required fighters to reach this average level. If the minimum fighter
+#   count is 0, all eligible fighters are counted.
+# Values: 0 to 10 level. "native" = original: no requirements.
+minimum_average_level = "native"
+
+
+# ======================================================================================================================
+# [expansion.requirements.portal]
+# Requirements for taking a neutral Portal.
+# ======================================================================================================================
+[expansion.requirements.portal]
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing this goal. Workers, captives and
+#   unconscious creatures do not count.
+# Values: 0 to 100 creatures. "native" = original: no requirements.
+minimum_creatures = "native"
+
+# Minimum average level. Require the strongest required fighters to reach this average level. If the minimum fighter
+#   count is 0, all eligible fighters are counted.
+# Values: 0 to 10 level. "native" = original: no requirements.
+minimum_average_level = "native"
+
+# Earliest start. Wait this long from the start of the match before pursuing this goal.
+# Values: 0 to 10000000 ticks. "native" = original: from match start.
+available_after_ticks = "native"
+
+# Allow guarded targets. Allow this goal to be pursued when enemies guard it. Off: only unguarded targets are pursued.
+# Values: true or false. "native" = original: yes.
+take_guarded = "native"
+
+# Minimum fighters if guarded. Override the general guarded-goal fighter count for this goal.
+# Values: 0 to 100 creatures. "native" = original: use general guarded-goal settings.
+guarded_minimum_creatures = "native"
+
+# Minimum level if guarded. Override the general guarded-goal average level for this goal.
+# Values: 0 to 10 level. "native" = original: use general guarded-goal settings.
+guarded_minimum_average_level = "native"
+
+
+# ======================================================================================================================
+# [expansion.requirements.infinite_gold]
+# Requirements for reaching a Gem seam.
+# ======================================================================================================================
+[expansion.requirements.infinite_gold]
+
+# All of these rooms. Build all available rooms in this list before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. Build at least one room from this group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms2 = "native"
+
+# And one of these rooms. Also build at least one room from this second group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms3 = "native"
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing this goal. Workers, captives and
+#   unconscious creatures do not count.
+# Values: 0 to 100 creatures. "native" = original: use general goal settings.
+minimum_creatures = "native"
+
+# Minimum average level. Require the strongest required fighters to reach this average level. If the minimum fighter
+#   count is 0, all eligible fighters are counted.
+# Values: 0 to 10 level. "native" = original: use general goal settings.
+minimum_average_level = "native"
+
+# Earliest start. Wait this long from the start of the match before pursuing this goal.
+# Values: 0 to 10000000 ticks. "native" = original: from match start.
+available_after_ticks = "native"
+
+# Allow guarded targets. Allow this goal to be pursued when enemies guard it. Off: only unguarded targets are pursued.
+# Values: true or false. "native" = original: yes.
+take_guarded = "native"
+
+# Minimum fighters if guarded. Override the general guarded-goal fighter count for this goal.
+# Values: 0 to 100 creatures. "native" = original: use general guarded-goal settings.
+guarded_minimum_creatures = "native"
+
+# Minimum level if guarded. Override the general guarded-goal average level for this goal.
+# Values: 0 to 10 level. "native" = original: use general guarded-goal settings.
+guarded_minimum_average_level = "native"
+
+
+# ======================================================================================================================
+# [expansion.requirements.mana_vault]
+# Requirements for taking a Mana Vault.
+# ======================================================================================================================
+[expansion.requirements.mana_vault]
+
+# All of these rooms. Build all available rooms in this list before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. Build at least one room from this group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms2 = "native"
+
+# And one of these rooms. Also build at least one room from this second group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms3 = "native"
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing this goal. Workers, captives and
+#   unconscious creatures do not count.
+# Values: 0 to 100 creatures. "native" = original: use general goal settings.
+minimum_creatures = "native"
+
+# Minimum average level. Require the strongest required fighters to reach this average level. If the minimum fighter
+#   count is 0, all eligible fighters are counted.
+# Values: 0 to 10 level. "native" = original: use general goal settings.
+minimum_average_level = "native"
+
+# Earliest start. Wait this long from the start of the match before pursuing this goal.
+# Values: 0 to 10000000 ticks. "native" = original: from match start.
+available_after_ticks = "native"
+
+# Allow guarded targets. Allow this goal to be pursued when enemies guard it. Off: only unguarded targets are pursued.
+# Values: true or false. "native" = original: yes.
+take_guarded = "native"
+
+# Minimum fighters if guarded. Override the general guarded-goal fighter count for this goal.
+# Values: 0 to 100 creatures. "native" = original: use general guarded-goal settings.
+guarded_minimum_creatures = "native"
+
+# Minimum level if guarded. Override the general guarded-goal average level for this goal.
+# Values: 0 to 10 level. "native" = original: use general guarded-goal settings.
+guarded_minimum_average_level = "native"
+
+
+# ======================================================================================================================
+# [expansion.requirements.neutral_creature]
+# Requirements for recruiting a neutral creature.
+# ======================================================================================================================
+[expansion.requirements.neutral_creature]
+
+# All of these rooms. Build all available rooms in this list before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. Build at least one room from this group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms2 = "native"
+
+# And one of these rooms. Also build at least one room from this second group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms3 = "native"
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing this goal. Workers, captives and
+#   unconscious creatures do not count.
+# Values: 0 to 100 creatures. "native" = original: use general goal settings.
+minimum_creatures = "native"
+
+# Minimum average level. Require the strongest required fighters to reach this average level. If the minimum fighter
+#   count is 0, all eligible fighters are counted.
+# Values: 0 to 10 level. "native" = original: use general goal settings.
+minimum_average_level = "native"
+
+# Earliest start. Wait this long from the start of the match before pursuing this goal.
+# Values: 0 to 10000000 ticks. "native" = original: from match start.
+available_after_ticks = "native"
+
+# Allow guarded targets. Allow this goal to be pursued when enemies guard it. Off: only unguarded targets are pursued.
+# Values: true or false. "native" = original: yes.
+take_guarded = "native"
+
+# Minimum fighters if guarded. Override the general guarded-goal fighter count for this goal.
+# Values: 0 to 100 creatures. "native" = original: use general guarded-goal settings.
+guarded_minimum_creatures = "native"
+
+# Minimum level if guarded. Override the general guarded-goal average level for this goal.
+# Values: 0 to 10 level. "native" = original: use general guarded-goal settings.
+guarded_minimum_average_level = "native"
+
+
+# ======================================================================================================================
+# [expansion.requirements.magic_item]
+# Requirements for collecting a magic item.
+# ======================================================================================================================
+[expansion.requirements.magic_item]
+
+# All of these rooms. Build all available rooms in this list before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. Build at least one room from this group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms2 = "native"
+
+# And one of these rooms. Also build at least one room from this second group before pursuing this goal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: use general goal settings.
+required_rooms3 = "native"
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing this goal. Workers, captives and
+#   unconscious creatures do not count.
+# Values: 0 to 100 creatures. "native" = original: use general goal settings.
+minimum_creatures = "native"
+
+# Minimum average level. Require the strongest required fighters to reach this average level. If the minimum fighter
+#   count is 0, all eligible fighters are counted.
+# Values: 0 to 10 level. "native" = original: use general goal settings.
+minimum_average_level = "native"
+
+# Earliest start. Wait this long from the start of the match before pursuing this goal.
+# Values: 0 to 10000000 ticks. "native" = original: from match start.
+available_after_ticks = "native"
+
+# Allow guarded targets. Allow this goal to be pursued when enemies guard it. Off: only unguarded targets are pursued.
+# Values: true or false. "native" = original: yes.
+take_guarded = "native"
+
+# Minimum fighters if guarded. Override the general guarded-goal fighter count for this goal.
+# Values: 0 to 100 creatures. "native" = original: use general guarded-goal settings.
+guarded_minimum_creatures = "native"
+
+# Minimum level if guarded. Override the general guarded-goal average level for this goal.
+# Values: 0 to 10 level. "native" = original: use general guarded-goal settings.
+guarded_minimum_average_level = "native"
+
+
+# ======================================================================================================================
+# [expansion.portal_requirements.owned_1]
+# Rooms the keeper must have before it takes a second Portal (it owns one).
+# ======================================================================================================================
+[expansion.portal_requirements.owned_1]
+
+# All of these rooms. With one Portal, build all these rooms before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. With one Portal, build at least one of these rooms before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms2 = []
+
+# And one of these rooms. With one Portal, also build at least one room from this group before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms3 = []
+
+
+# ======================================================================================================================
+# [expansion.portal_requirements.owned_2]
+# Rooms the keeper must have before it takes a third Portal (it owns two).
+# ======================================================================================================================
+[expansion.portal_requirements.owned_2]
+
+# All of these rooms. With two Portals, build all these rooms before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. With two Portals, build at least one of these rooms before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms2 = []
+
+# And one of these rooms. With two Portals, also build at least one room from this group before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms3 = []
+
+
+# ======================================================================================================================
+# [expansion.portal_requirements.owned_3]
+# Rooms the keeper must have before it takes a fourth or later Portal (it owns three or more).
+# ======================================================================================================================
+[expansion.portal_requirements.owned_3]
+
+# All of these rooms. With three or more Portals, build all these rooms before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms = []
+
+# One of these rooms. With three or more Portals, build at least one of these rooms before claiming another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms2 = []
+
+# And one of these rooms. With three or more Portals, also build at least one room from this group before claiming
+#   another Portal.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs [expansion] staged_portals.
+required_rooms3 = []
+
+
+# ======================================================================================================================
+# [expansion.guarded_objectives]
+# Goals protected by heroes, neutral creatures, traps or other keepers: the army the keeper needs before it goes for
+# them, and when it gives up.
+# ======================================================================================================================
+[expansion.guarded_objectives]
+
+# Check army strength for guarded goals. Attempt guarded goals only when the Keeper's army meets the requirements. Off:
+#   skip the guarded-goal readiness check.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Guard distance. Sets how far enemies can stand from a goal or its route and still count as guards.
+# Values: 1 to 32 tiles. "native" = original: 12 tiles. Needs [expansion.guarded_objectives] enabled.
+guard_walk_tiles = 12
+
+# Minimum fighters. Require at least this many eligible fighters before pursuing guarded goals.
+# Values: 1 to 100 creatures. "native" = original: 6 creatures. Needs [expansion.guarded_objectives] enabled.
+minimum_creatures = 6
+
+# Minimum average level. Require this average level among the strongest required fighters. Weak newcomers do not lower
+#   readiness. If the required count is 0, all eligible fighters count.
+# Values: 1 to 10 level. "native" = original: 4 level. Needs [expansion.guarded_objectives] enabled.
+minimum_average_level = 3
+
+# Continue guarded operations. Continue an operation while enough fighters remain, even if some are unconscious. Off:
+#   stop when the starting requirements are no longer met.
+# Values: true or false. "native" = original: Off. Needs [expansion.guarded_objectives] enabled.
+keep_ready = true
+
+# Minimum remaining fighters. Continue a started operation while this percentage of the required fighters remains. Lower
+#   values allow operations to continue with more losses. Retreat rules still apply.
+# Values: 1 to 100 % of fighters. "native" = original: meet the full requirements. Needs [expansion.guarded_objectives]
+#   enabled.
+keep_fighters_percent = 50
+
+# Recheck unready goals after. Retry a goal after this delay if the army was not ready.
+# Values: 60 to 100000 ticks. "native" = original: use general retry delay. Needs [expansion.guarded_objectives]
+#   enabled.
+retry_ticks = 300
+
+# All of these rooms. Build all available rooms in this list before pursuing guarded goals.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs
+#   [expansion.guarded_objectives] enabled.
+required_rooms = ["lair", "hatchery"]
+
+# One of these rooms. Build at least one room from this group before pursuing guarded goals.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs
+#   [expansion.guarded_objectives] enabled.
+required_rooms2 = []
+
+# And one of these rooms. Also build at least one room from this second group before pursuing guarded goals.
+# Values: an ordered list of room names: treasury, lair, hatchery, library, training_room, workshop, prison,
+#   torture_chamber, temple, graveyard, casino, combat_pit. "native" = original: none. Needs
+#   [expansion.guarded_objectives] enabled.
+required_rooms3 = []
+
+
+# ======================================================================================================================
+# [expansion.route]
+# Route planning: the cost of each kind of ground when the keeper plans a tunnel to a goal or an enemy. Lower costs make
+# the route prefer that ground.
+# ======================================================================================================================
+[expansion.route]
+
+# Smart route planning. Plan routes using walking, digging, bridges, doors, walls and enemy defences. Off: use the
+#   original straight-line and wall-following routes.
+# Values: true or false. "native" = original: Off.
+planner = true
+
+# Open ground cost. Routing cost of an unowned walkable tile.
+# Values: 1 to 100. "native" = original: 2. Needs [expansion.route] planner.
+open_ground = 2
+
+# Earth cost. Routing cost of digging through earth. Lower values favour digging shortcuts.
+# Values: 1 to 100. "native" = original: 6. Needs [expansion.route] planner.
+earth = 6
+
+# Gold cost. Routing cost of digging through finite gold. Lower costs favour routes through gold.
+# Values: 1 to 100. "native" = original: 5. Needs [expansion.route] planner.
+gold = 5
+
+# Water bridge cost. Routing cost of building a bridge over water.
+# Values: 1 to 200. "native" = original: 8. Needs [expansion.route] planner.
+water_bridge = 8
+
+# Lava bridge cost. Routing cost of building a Stone Bridge over lava.
+# Values: 1 to 200. "native" = original: 14. Needs [expansion.route] planner.
+lava_bridge = 14
+
+# Hero land cost. Routing cost of crossing hero-owned floor. Requires hero door breaching.
+# Values: 1 to 200. "native" = original: 6. Needs [expansion.route] planner.
+hostile_floor = 6
+
+# Hero door cost. Routing cost of breaking through a hero door. Higher values favour going around doors.
+# Values: 1 to 1000. "native" = original: 24. Needs [expansion.route] planner.
+hostile_door = 24
+
+# Hostile wall cost. Routing cost of digging through a destructible enemy wall. Original treats these walls as blocked.
+# Values: 1 to 1000. "native" = original: blocked. Needs [expansion.route] planner.
+hostile_wall = 45
+
+# Guarded ground cost. Add this cost to non-owned tiles near hostile fighters. Higher values favour routes away from
+#   enemy groups.
+# Values: 1 to 200. "native" = original: no extra cost. Needs [expansion.route] planner.
+guarded_tile = 6
+
+# Guarded ground radius. Sets how far around hostile fighters the guarded ground cost applies.
+# Values: 1 to 16 tiles. "native" = original: 4 tiles. Needs [expansion.route] planner.
+guard_reach_tiles = 4
+
+# Route length cost. Add a cost for every tile in a route, including owned land. Higher values favour shorter routes,
+#   even if extra digging is needed.
+# Values: 1 to 100 cost per tile. "native" = original: none. Needs [expansion.route] planner.
+tile_length = 5
+
+# Tunnel bend cost. Add a cost when a dug or bridged route turns. Higher values favour straighter tunnels.
+# Values: 0 to 100. "native" = original: 3. Needs [expansion.route] planner.
+bend = 3
+
+# Parallel tunnel cost. Add a cost to digging beside the Keeper's own floor. Higher values discourage duplicate
+#   corridors.
+# Values: 0 to 100. "native" = original: 4. Needs [expansion.route] planner.
+beside_own_floor = 4
+
+# Prefer doors and open passages. Avoid breaking hostile walls when a suitable open or door route is no more than this
+#   many tiles longer. The detour must not cross more hostile devices.
+# Values: 1 to 64 tiles. "native" = original: use route costs only. Needs [expansion.route] planner.
+passage_detour_tiles = 8
+
+
+# ======================================================================================================================
+# [expansion.door_breach]
+# Breaking through hero doors and other obstacles on a route: how many fighters are sent, how they are reinforced and
+# when the keeper gives up.
+# ======================================================================================================================
+[expansion.door_breach]
+
+# Break through hero defences. Allow routes into hero land and send fighters to break doors. Off: hero land is avoided.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Fighters for unguarded doors. Sets the number of fighters sent to break an undefended door.
+# Values: 1 to 8 creatures. "native" = original: 1 creature. Needs [expansion.door_breach] enabled.
+fighters_undefended = 2
+
+# Fighters for guarded doors. Sets the minimum initial group sent to a defended door.
+# Values: 1 to 8 creatures. "native" = original: 2 creatures. Needs [expansion.door_breach] enabled.
+fighters_defended = 4
+
+# Maximum fighters per obstacle. Limits the number of fighters assigned to a breach, including reinforcements.
+# Values: 1 to 16 creatures. "native" = original: 8 creatures. Needs [expansion.door_breach] enabled.
+fighters_max = 8
+
+# Required strength ratio. Aim for this percentage of the defenders' strength when forming a breach party. Add fighters
+#   up to the party limit; if still too weak, send those available. Also affects retreat decisions.
+# Values: 50 to 1000 %. "native" = original: 125 %. Needs [expansion.door_breach] enabled.
+superiority_percent = 125
+
+# Door defender distance. Count heroes that can walk to the door within this many steps as defenders.
+# Values: 1 to 40 tiles. "native" = original: 12 tiles. Needs [expansion.door_breach] enabled.
+defence_steps = 12
+
+# Minimum fighter health. Only send fighters with at least this percentage of health.
+# Values: 0 to 100 %. "native" = original: 50 %. Needs [expansion.door_breach] enabled.
+minimum_health_percent = 50
+
+# Reinforcement delay. Send another fighter after the obstacle has taken no damage for this long.
+# Values: 60 to 100000 ticks. "native" = original: 480 ticks. Needs [expansion.door_breach] enabled.
+engage_ticks = 480
+
+# Send the full party. Send all fighters planned for the operation as they become available. Off: send only fighters
+#   available when the operation starts.
+# Values: true or false. "native" = original: Off. Needs [expansion.door_breach] enabled.
+full_party = true
+
+# Military wait limit. Wait this long during an attack or defence before using the fighters still available for an
+#   operation.
+# Values: 60 to 100000 ticks. "native" = original: no time limit. Needs [expansion.door_breach] enabled.
+military_wait_ticks = 240
+
+# Drop idle fighters again after. Return idle fighters to the obstacle when it has taken no damage for this long. When
+#   the sight check is enabled, fighters must be in sight of the target before the first drop.
+# Values: 30 to 10000 ticks. "native" = original: never. Needs [expansion.door_breach] enabled.
+idle_redrop_ticks = 120
+
+# Wait for missing fighters only. During military activity, wait only if the breach party cannot be filled. Off:
+#   operations wait after the first attack has been planned.
+# Values: true or false. "native" = original: Off. Needs [expansion.door_breach] enabled.
+military_wait_when_short = true
+
+# Reinforcement attempts. Sets how many times another fighter may be sent if an obstacle takes no damage.
+# Values: 0 to 10. "native" = original: 3. Needs [expansion.door_breach] enabled.
+escalations = 3
+
+# Breach time limit. Limits how long the Keeper attempts to break through one obstacle.
+# Values: 120 to 1000000 ticks. "native" = original: 2880 ticks. Needs [expansion.door_breach] enabled.
+limit_ticks = 2880
+
+# Call to Arms at obstacles. Try Call to Arms beside the obstacle after the last reinforcement fails. Requires the spell
+#   and no existing Call to Arms.
+# Values: "never" = Never, "after_escalation" = After the last reinforcement. "native" = original: Never. Needs
+#   [expansion.door_breach] enabled.
+call_to_arms = "after_escalation"
+
+
+# ======================================================================================================================
+# [expansion.devices]
+# Hostile traps and doors near routes, mining sites and goals: avoiding them, or sending fighters to destroy them.
+# ======================================================================================================================
+[expansion.devices]
+
+# Avoid hostile traps. Plan routes around the range of hostile traps where possible.
+# Values: true or false. "native" = original: Off.
+avoid = true
+
+# Trap range cost. Add a routing cost for tiles covered by hostile traps. Higher values favour safer routes.
+# Values: 0 to 200. "native" = original: 10. Needs [expansion.devices] avoid.
+threatened_tile = 10
+
+# Avoid mining near traps. Do not mark gold or Gems within hostile trap range.
+# Values: true or false. "native" = original: Off.
+suspend_mining = true
+
+# Destroy traps blocking routes. Send fighters to destroy hostile traps that threaten the route. Off: do not clear traps
+#   as part of route work.
+# Values: true or false. "native" = original: Off.
+removal = true
+
+# Trap drop distance. Allow a drop tile this many steps beyond the trap's range. Higher values allow drops farther away;
+#   sight rules still apply.
+# Values: 0 to 8 tiles. "native" = original: 3 tiles. Needs [expansion.devices] removal.
+drop_steps = 3
+
+# Bridge towards traps. Keep building a bridge towards a trap until fighters can be dropped close enough.
+# Values: true or false. "native" = original: Off.
+bridge_to_device = true
+
+# Drop fighters in sight of traps. Dig, bridge or claim closer until fighters can see the target from a legal drop tile.
+#   The drop must also be within the trap’s reach, with a clear line. Off: fighters may be dropped behind obstacles.
+# Values: true or false. "native" = original: Off. Needs [expansion.devices] removal.
+drop_in_sight = true
+
+# Treat Magic Doors as traps. Treat hostile Magic Doors as ranged hazards when planning routes and mining. Hero Magic
+#   Doors can be cleared like traps.
+# Values: true or false. "native" = original: Off.
+attacking_doors = true
+
+# Send a full party against traps. Send all available fighters against traps, preferring fearless creatures against Fear
+#   Traps. Off: use normal breach party limits.
+# Values: true or false. "native" = original: Off.
+device_defence = true
+
+# Protect Gem mining tiles. Check the tiles Imps will stand on while mining Gems for guards and traps.
+# Values: true or false. "native" = original: Off.
+working_positions = true
+
+# Check hazards along planned tunnels. Treat planned tunnels as open when checking which traps will threaten them once
+#   dug.
+# Values: true or false. "native" = original: Off.
+planned_ground = true
+
+
+# ======================================================================================================================
+# [creatures.expel]
+# Creatures the keeper sends away through the Portal.
+# ======================================================================================================================
+[creatures.expel]
+
+# Always expel. Choose creature types the Keeper sends away as soon as they arrive.
+# Values: an ordered list of creature names. "native" = original: none.
+always = ["firefly"]
+
+# Expulsion check interval. Sets how often the Keeper looks for unwanted creatures. Lower values allow unwanted
+#   creatures to be expelled sooner.
+# Values: 10 to 100000 ticks. "native" = original: 30 ticks.
+check_interval_ticks = 30
+
+
+# ======================================================================================================================
+# [creatures.expel.if_rooms_exist]
+# Expel a creature type once the keeper has built every room of its list. An empty list never expels it for this reason.
+# ======================================================================================================================
+[creatures.expel.if_rooms_exist]
+
+# Goblin: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how many
+#   remain.
+# Values: a list of room names. "native" = original: no rule.
+goblin = []
+
+# Troll: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how many
+#   remain.
+# Values: a list of room names. "native" = original: no rule.
+troll = []
+
+# Salamander: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+salamander = []
+
+# Dark Elf: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+dark_elf = []
+
+# Firefly: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+firefly = []
+
+# Skeleton: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+skeleton = []
+
+# Warlock: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+warlock = []
+
+# Bile Demon: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+bile_demon = []
+
+# Mistress: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+mistress = []
+
+# Rogue: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how many
+#   remain.
+# Values: a list of room names. "native" = original: no rule.
+rogue = []
+
+# Vampire: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+vampire = []
+
+# Black Knight: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+black_knight = []
+
+# Dark Angel: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+dark_angel = []
+
+# Maiden of the Nest: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep
+#   sets how many remain.
+# Values: a list of room names. "native" = original: no rule.
+maiden_of_the_nest = []
+
+# Elite Firefly: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_firefly = []
+
+# Elite Goblin: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_goblin = []
+
+# Elite Warlock: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_warlock = []
+
+# Elite Troll: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_troll = []
+
+# Elite Dark Elf: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_dark_elf = []
+
+# Elite Skeleton: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_skeleton = []
+
+# Elite Mistress: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_mistress = []
+
+# Elite Salamander: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep
+#   sets how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_salamander = []
+
+# Elite Rogue: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets how
+#   many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_rogue = []
+
+# Elite Bile Demon: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep
+#   sets how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_bile_demon = []
+
+# Elite Vampire: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep sets
+#   how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_vampire = []
+
+# Elite Black Knight: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep
+#   sets how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_black_knight = []
+
+# Elite Dark Angel: expel after building these rooms. Send this creature type away once all listed rooms exist. Keep
+#   sets how many remain.
+# Values: a list of room names. "native" = original: no rule.
+elite_dark_angel = []
+
+
+# ======================================================================================================================
+# [creatures.expel.keep]
+# The number of creatures of a type the keeper always keeps, whatever the expulsion rules say.
+# ======================================================================================================================
+[creatures.expel.keep]
+
+# Bile Demon: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+bile_demon = "native"
+
+# Mistress: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+mistress = "native"
+
+# Warlock: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+warlock = "native"
+
+# Dark Elf: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+dark_elf = "native"
+
+# Goblin: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+goblin = "native"
+
+# Vampire: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+vampire = "native"
+
+# Skeleton: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+skeleton = "native"
+
+# Troll: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+troll = "native"
+
+# Salamander: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+salamander = "native"
+
+# Firefly: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+firefly = "native"
+
+# Black Knight: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+black_knight = "native"
+
+# Dark Angel: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+dark_angel = "native"
+
+# Rogue: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+rogue = "native"
+
+# Maiden of the Nest: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+maiden_of_the_nest = "native"
+
+# Elite Firefly: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_firefly = "native"
+
+# Elite Goblin: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_goblin = "native"
+
+# Elite Warlock: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_warlock = "native"
+
+# Elite Troll: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_troll = "native"
+
+# Elite Dark Elf: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_dark_elf = "native"
+
+# Elite Skeleton: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_skeleton = "native"
+
+# Elite Mistress: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_mistress = "native"
+
+# Elite Salamander: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_salamander = "native"
+
+# Elite Rogue: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_rogue = "native"
+
+# Elite Bile Demon: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_bile_demon = "native"
+
+# Elite Vampire: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_vampire = "native"
+
+# Elite Black Knight: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_black_knight = "native"
+
+# Elite Dark Angel: keep. Keep this many creatures of this type when the room-based expulsion rule applies.
+# Values: 1 to 200 creatures. "native" = original: none.
+elite_dark_angel = "native"
+
+
+# ======================================================================================================================
+# [creatures.expel.maximum]
+# The largest number of creatures of a type the keeper keeps; the rest are expelled. "native": no maximum.
+# ======================================================================================================================
+[creatures.expel.maximum]
+
+# Bile Demon: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+bile_demon = "native"
+
+# Mistress: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+mistress = "native"
+
+# Warlock: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+warlock = "native"
+
+# Dark Elf: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+dark_elf = "native"
+
+# Goblin: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+goblin = "native"
+
+# Vampire: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+vampire = "native"
+
+# Skeleton: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+skeleton = "native"
+
+# Troll: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+troll = "native"
+
+# Salamander: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+salamander = "native"
+
+# Firefly: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+firefly = "native"
+
+# Black Knight: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+black_knight = "native"
+
+# Dark Angel: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+dark_angel = "native"
+
+# Rogue: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+rogue = "native"
+
+# Maiden of the Nest: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+maiden_of_the_nest = "native"
+
+# Elite Firefly: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_firefly = "native"
+
+# Elite Goblin: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_goblin = "native"
+
+# Elite Warlock: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_warlock = "native"
+
+# Elite Troll: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_troll = "native"
+
+# Elite Dark Elf: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_dark_elf = "native"
+
+# Elite Skeleton: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_skeleton = "native"
+
+# Elite Mistress: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_mistress = "native"
+
+# Elite Salamander: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_salamander = "native"
+
+# Elite Rogue: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_rogue = "native"
+
+# Elite Bile Demon: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_bile_demon = "native"
+
+# Elite Vampire: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_vampire = "native"
+
+# Elite Black Knight: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_black_knight = "native"
+
+# Elite Dark Angel: maximum. Expel any creatures of this type above this number, regardless of rooms.
+# Values: 1 to 200 creatures. "native" = original: no limit.
+elite_dark_angel = "native"
+
+
+# ======================================================================================================================
+# [creatures.rescue]
+# Imps carry unconscious creatures of the keeper home.
+# ======================================================================================================================
+[creatures.rescue]
+
+# Rescue unconscious creatures. Send Imps to carry unconscious friendly creatures home.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Rescue during combat. Allow Imps to rescue unconscious creatures even during battles. Off: wait until the Keeper's
+#   creatures are no longer fighting enemies.
+# Values: true or false. "native" = original: On. Needs [creatures.rescue] enabled.
+during_combat = true
+
+# Imps per rescue. Sets how many Imps can be sent to rescue one creature.
+# Values: 1 to 8 Imps. "native" = original: 1 Imp. Needs [creatures.rescue] enabled.
+imps_per_creature = 1
+
+# Rescue retry delay. Send another Imp if the creature is still waiting after this long.
+# Values: 30 to 10000 ticks. "native" = original: 120 ticks. Needs [creatures.rescue] enabled.
+retry_ticks = 120
+
+# Imps reserved for work. Keep at least this many Imps free for normal work instead of rescue.
+# Values: 0 to 100 Imps. "native" = original: 2 Imps. Needs [creatures.rescue] enabled.
+keep_imps = 2
+
+# Rescue distance. Rescue creatures only within this distance of the Keeper's own land.
+# Values: 0 to 100 tiles. "native" = original: 6 tiles. Needs [creatures.rescue] enabled.
+max_distance_tiles = 6
+
+
+# ======================================================================================================================
+# [creatures.imp_relocation]
+# The hand carries Imps to work that needs them, and releases Imps shut inside a new Combat Pit or Prison.
+# ======================================================================================================================
+[creatures.imp_relocation]
+
+# Carry Imps to work. Move Imps by hand to active room or route tasks when too few are nearby. Avoid Imps carrying gold
+#   or bodies, and unsafe drop tiles.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Imp relocation check interval. Sets how often the Keeper checks whether to move an Imp to work. At most one Imp is
+#   moved per check.
+# Values: 30 to 100000 ticks. "native" = original: 240 ticks. Needs [creatures.imp_relocation] enabled.
+check_interval_ticks = 240
+
+# Imp work area radius. Count Imps within this distance of the task as nearby workers.
+# Values: 3 to 64 tiles. "native" = original: 12 tiles. Needs [creatures.imp_relocation] enabled.
+work_distance_tiles = 12
+
+# Imps needed at work. Aim to have this many Imps near the current room or route task.
+# Values: 1 to 32 Imps. "native" = original: 3 Imps. Needs [creatures.imp_relocation] enabled.
+imps_at_work = 3
+
+
+# ======================================================================================================================
+# [creatures.welfare]
+# Care for hungry and unpaid creatures.
+# ======================================================================================================================
+[creatures.welfare]
+
+# Care for hungry and unpaid creatures. Check whether creatures need food or wages. Enables the welfare settings below.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Let creatures meet their needs. Do not move hungry or unpaid creatures into training or jobs while food or gold is
+#   available.
+# Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
+hold_needy = true
+
+# Carry hungry creatures to food. Move creatures that have been hungry too long to the nearest Hatchery with chickens.
+# Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
+carry_hungry = true
+
+# Carry unpaid creatures to gold. Move creatures waiting too long for wages to the nearest Treasury with gold.
+# Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
+carry_unpaid = true
+
+# Feed or pay angry creatures. Move hungry or unpaid angry creatures to food or gold instead of expelling them.
+# Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
+keep_angry_with_remedy = true
+
+# Creature welfare check interval. Sets how often the Keeper checks for creatures needing help. At most one creature is
+#   carried per check.
+# Values: 15 to 100000 ticks. "native" = original: 60 ticks. Needs [creatures.welfare] enabled.
+check_interval_ticks = 60
+
+# Help creatures after. Wait this long before carrying a hungry or unpaid creature to food or gold. Creatures already
+#   walking there get twice as long.
+# Values: 30 to 100000 ticks. "native" = original: 300 ticks. Needs [creatures.welfare] enabled.
+need_ticks = 300
+
+# Maximum time off work. Stop holding a creature out of training or jobs if its need lasts this long.
+# Values: 60 to 100000 ticks. "native" = original: 2400 ticks. Needs [creatures.welfare] enabled.
+hold_limit_ticks = 2400
+
+
+# ======================================================================================================================
+# [prisoners]
+# Which prisoners the keeper tries to convert first, and healing of prisoners under torture.
+# ======================================================================================================================
+[prisoners]
+
+# Set conversion priorities. Choose which prisoners the Keeper prefers to convert instead of using the original
+#   selection.
+# Values: true or false. "native" = original: Off.
+conversion_priorities = true
+
+# Heal tortured prisoners. Cast Heal on prisoners in the Torture Chamber, starting with the most valuable eligible ones.
+#   Requires Heal to be researched and available.
+# Values: true or false. "native" = original: Off.
+heal_tortured = true
+
+# Heal prisoners below health. Cast Heal only when a prisoner's health is below this percentage. Higher values heal
+#   sooner and may spend more mana.
+# Values: 1 to 99 %. "native" = original: never. Needs [prisoners] heal_tortured.
+heal_below_health_percent = 35
+
+# Lowest priority to heal. Heal prisoners in this conversion category or any higher category. Prisoners marked Never
+#   convert are excluded.
+# Values: "very_high" = Very high, "high" = High, "medium" = Medium, "low" = Low, "minimal" = Minimal, "unlisted" =
+#   Unlisted. "native" = original: Very high. Needs [prisoners] heal_tortured.
+heal_from_category = "high"
+
+# Mana reserve for prisoner healing. Only heal prisoners if at least this much mana will remain after casting.
+# Values: 0 to 1000000 mana. "native" = original: 0 mana. Needs [prisoners] heal_tortured.
+heal_mana_reserve = 3000
+
+# Prisoner healing cooldown. Wait this long before casting Heal on the same prisoner again.
+# Values: 1 to 100000 ticks. "native" = original: no wait. Needs [prisoners] heal_tortured.
+heal_repeat_ticks = 120
+
+
+# ======================================================================================================================
+# [prisoners.heroes]
+# Conversion categories of hero prisoners, from Very high to Never convert. A creature named in no category keeps the
+# original choice.
+# ======================================================================================================================
+[prisoners.heroes]
+
+# Very high. Give these hero prisoners the highest conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+very_high = ["royal_guard", "guard", "knight", "giant"]
+
+# High. Give these hero prisoners high conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+high = ["monk", "wizard"]
+
+# Medium. Give these hero prisoners medium conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+medium = ["elven_archer"]
+
+# Low. Give these hero prisoners low conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+low = ["fairy"]
+
+# Minimal. Give these hero prisoners the lowest listed conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+minimal = []
+
+# Never convert. Do not select these hero prisoners for conversion by torture.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+do_not_convert = ["dwarf", "thief"]
+
+
+# ======================================================================================================================
+# [prisoners.keepers]
+# Conversion categories of prisoners taken from rival keepers, from Very high to Never convert. A creature named in no
+# category keeps the original choice.
+# ======================================================================================================================
+[prisoners.keepers]
+
+# Very high. Give these rival Keepers' prisoners the highest conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+very_high = ["dark_angel", "black_knight"]
+
+# High. Give these rival Keepers' prisoners high conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+high = ["bile_demon", "mistress", "vampire", "warlock"]
+
+# Medium. Give these rival Keepers' prisoners medium conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+medium = ["dark_elf"]
+
+# Low. Give these rival Keepers' prisoners low conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+low = []
+
+# Minimal. Give these rival Keepers’ prisoners the lowest listed conversion priority.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+minimal = ["rogue", "salamander", "goblin", "troll"]
+
+# Never convert. Do not select these rival Keepers' prisoners for conversion by torture.
+# Values: an ordered list of creature and hero names. "native" = original: none. Needs [prisoners]
+#   conversion_priorities.
+do_not_convert = ["firefly"]
+
+
+# ======================================================================================================================
+# [training]
+# Training of fighters, the Combat Pit, and its safety.
+# ======================================================================================================================
+[training]
+
+# Prefer the Combat Pit. Send fighters to the Combat Pit instead of the Training Room when available. Injured fighters
+#   are not sent to the Combat Pit.
+# Values: true or false. "native" = original: Off.
+combat_pit_first = false
+
+# Evacuate fighters below. Health percentage below which a wounded fighter is carried out of the Combat Pit. This
+#   setting does not affect evacuation in real combat.
+# Values: 1 to 90 % HP. "native" = original: half health.
+combat_pit_evacuate_below_percent = 10
+
+# Heal fighters in Combat Pit. Allow the Keeper to cast Heal on creatures during Combat Pit training. Healing in real
+#   combat and of prisoners is not affected.
+# Values: true or false. "native" = original: On.
+combat_pit_heal = false
+
+# Fighter training level. Train fighters until they reach this level. Separate from the minimum level for attacks.
+# Values: 1 to 10 level. "native" = original: attack level.
+train_to_level = 8
+
+
+# ======================================================================================================================
+# [training.research]
+# Researchers: creatures that keep studying in the Library until chosen research is done, instead of training further.
+# ======================================================================================================================
+[training.research]
+
+# Research before further training. Research the selected available spells, spell upgrades and rooms before further
+#   training. Researchers train to the chosen level first.
+# Values: true or false. "native" = original: Off.
+enabled = false
+
+# Researchers. The creature types that prioritise research over further training. Only creatures that can research are
+#   allowed, including heroes hired from a Mercenary Portal. Every listed type follows the same policy.
+# Values: an ordered list of creature names: warlock, vampire, dark_angel, elite_warlock, elite_vampire,
+#   elite_dark_angel, maiden_of_the_nest, wizard, fairy. "native" = original: none. Needs [training.research] enabled.
+creatures = []
+
+# Researcher training level. Train researchers to this level before they research. 1 starts research immediately.
+# Values: 1 to 10 level. "native" = original: 3 level. Needs [training.research] enabled.
+train_to_level = 3
+
+# Required basic spells. Research the selected available spells before further training. The map controls the research
+#   order.
+# Values: a list of keeper spell names. "native" = original: none. Needs [training.research] enabled.
+required_spells = ["heal", "thunderbolt"]
+
+# Required spell upgrades. Research the selected available spell upgrades before further training. Spells without an
+#   upgrade are skipped.
+# Values: a list of keeper spell names. "native" = original: none. Needs [training.research] enabled.
+required_upgraded_spells = []
+
+# Required room research. Research the selected available rooms before further training.
+# Values: a list of room names. "native" = original: none. Needs [training.research] enabled.
+required_rooms = []
+
+# Research stall limit. If no research is completed for this long, researchers return to training until research
+#   progresses again.
+# Values: 240 to 100000 ticks. "native" = original: 4800 ticks. Needs [training.research] enabled.
+stall_ticks = 4800
+
+
+# ======================================================================================================================
+# [tick]
+# Timing of the original computer player's routine work.
+# ======================================================================================================================
+[tick]
+
+# Create Imps during sparring. Keep creating Imps while creatures train in the Combat Pit. Real battles still pause Imp
+#   creation.
+# Values: true or false. "native" = original: Off.
+sparring_is_no_fight = true
+
+# Task time limit. Give up a room, mining or expansion task if it takes too long. Higher values allow longer tasks but
+#   can delay other plans.
+# Values: 100 to 100000 ticks. "native" = original: 1680 ticks.
+task_timeout_ticks = "native"
+
+# Training check chance. Chance each tick to check army readiness and send creatures to training. 0 disables this check,
+#   but other training checks may still run.
+# Values: 0 to 100 %. "native" = original: 50 %.
+training_review_chance_percent = "native"
+
+# Trap and door check chance. Chance each tick to consider placing traps and doors. Requires trap and door use to be
+#   enabled.
+# Values: 0 to 100 %. "native" = original: 10 %.
+defensive_review_chance_percent = "native"
+
+
+# ======================================================================================================================
+# [attack]
+# When the keeper attacks a rival keeper, which target it chooses and how it plans the way there.
+# ======================================================================================================================
+[attack]
+
+# Attack with more than. Attack only when the number of ready fighters exceeds this value. 5 requires at least 6. Higher
+#   values favour larger, later attacks.
+# Values: 0 to 255 creatures. "native" = original: 15 creatures.
+minimum_creatures = 5
+
+# Attack cooldown. Sets the pause between attacks in units of four game ticks. 0 removes the pause.
+# Values: 0 to 255 x4 ticks. "native" = original: set by the game.
+wait_before_attacking_again = "native"
+
+# Minimum attack level. Sets the creature level required by the attack readiness check.
+# Values: 0 to 10 level. "native" = original: 8 level.
+minimum_creature_level = 3
+
+# Count ready fighters only. Count conscious, free fighters at the required level instead of waiting for the whole army
+#   to reach it. Creatures marked for expulsion do not count.
+# Values: true or false. "native" = original: Off.
+count_combat_ready = true
+
+# Smart attack routes. Plan attack tunnels to enemy borders rather than digging a straight tunnel.
+# Values: true or false. "native" = original: Off.
+route_planner = true
+
+# Allow routes through hero land. Allow attack routes to use hero land when this gives the cheapest route. Requires
+#   smart attack routes.
+# Values: true or false. "native" = original: Off. Needs [attack] route_planner.
+route_hero_land = true
+
+# Use open attack routes. Send the army along an open way to the enemy instead of digging another tunnel. With frontline
+#   deployment the way counts as open only when the army can be dropped at a frontline; otherwise a route with bridges
+#   is planned. Requires attack tunnel retry and leading the army by hand.
+# Values: true or false. "native" = original: Off.
+use_open_route = true
+
+# Replan resumed attack tunnels. Use smart routing when continuing a stored attack tunnel.
+# Values: true or false. "native" = original: Off. Needs [attack] route_planner.
+plan_resumed_tunnels = true
+
+# Break through the first tunnel. Continue a stored attack tunnel before digging another. Off: wait until the last
+#   planned tunnel is dug before breaking through.
+# Values: true or false. "native" = original: Off.
+resume_first_tunnel = true
+
+# Retry failed attack tunnels. Return a failed tunnel to the available tunnel count, then retry after a pause. Repeated
+#   failures increase the pause.
+# Values: true or false. "native" = original: Off.
+failed_route_refund = true
+
+# Attack tunnels per enemy. Sets how many attack tunnels to dig for each opponent before reusing them.
+# Values: 1 to 8. "native" = original: 2.
+breach_points = "native"
+
+# Attack target. Choose which enemy room the attack route heads towards.
+# Values: 0 = Dungeon Heart, 1 = Random enemy room, 2 = Weakest enemy room, 3 = Strongest enemy room. "native" =
+#   original: Dungeon Heart.
+target_room = "native"
+
+# Attack starting room. Choose which owned room the attack route starts from.
+# Values: 0 = Room farthest from the Heart, 1 = Random owned room, 2 = Own Dungeon Heart, 3 = Room nearest the target.
+#   "native" = original: Room farthest from the Heart.
+start_room = "native"
+
+# Build all rooms before attacking. Wait until all buildable rooms in the room order exist before planning attacks.
+# Values: true or false. "native" = original: Off.
+after_all_rooms = "native"
+
+# Research all spells before attacking. Wait until no Keeper spells remain to be researched before planning attacks.
+# Values: true or false. "native" = original: Off.
+after_research = "native"
+
+# Attack only previous attackers. Only target players that have attacked this Keeper.
+# Values: true or false. "native" = original: Off.
+only_attackers = "native"
+
+# Required strength against rivals. Attack only if the Keeper's strength reaches this percentage of the rival's
+#   strength. 100% means equal strength; 0 allows any rival.
+# Values: 0 to 65535 %. "native" = original: 20 %.
+threat_superiority = "native"
+
+
+# ======================================================================================================================
+# [attack.army]
+# The army of an attack: who goes, where the hand drops it, reinforcements and Call to Arms.
+# ======================================================================================================================
+[attack.army]
+
+# Lead armies by hand. Carry fighters to the front instead of relying only on Call to Arms.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Minimum deployed fighter level. Only carry fighters at or above this level to the attack front.
+# Values: 1 to 10 level. "native" = original: attack level. Needs [attack.army] enabled.
+minimum_level = 1
+
+# Minimum deployed fighter health. Only send fighters with at least this percentage of health.
+# Values: 0 to 100 %. "native" = original: 50 %. Needs [attack.army] enabled.
+minimum_health_percent = 50
+
+# Minimum attack party size. Wait until at least this many fit fighters are available after reserving defenders.
+# Values: 1 to 100 creatures. "native" = original: more than the attack fighter limit. Needs [attack.army] enabled.
+minimum_fighters = "native"
+
+# Reserve fighters. Keep this many of the weakest fit fighters at home.
+# Values: 0 to 100 creatures. "native" = original: 0 creatures. Needs [attack.army] enabled.
+reserve_fighters = 0
+
+# Gather before Call to Arms. Cast Call to Arms once this percentage of the planned army has reached the front.
+# Values: 1 to 100 %. "native" = original: 70 %. Needs [attack.army] enabled.
+muster_percent = 100
+
+# Maximum gathering time. Cast Call to Arms after this delay even if the full army has not arrived. 0 casts without
+#   waiting.
+# Values: 0 to 10000 ticks. "native" = original: 240 ticks. Needs [attack.army] enabled.
+muster_limit_ticks = 240
+
+# Send reinforcements. Keep bringing fighters to the current frontline during an attack. With or without Call to Arms. A
+#   retreat stops them at once.
+# Values: true or false. "native" = original: On. Needs [attack.army] enabled.
+reinforce = true
+
+# Fighter drop cooldown. Wait this long before lifting the same fighter again after a drop at the front.
+# Values: 60 to 100000 ticks. "native" = original: 300 ticks. Needs [attack.army] enabled.
+redeploy_ticks = 300
+
+# Attack without Call to Arms. Deploy the army by hand even when Call to Arms is unavailable. Requires leading the army
+#   by hand.
+# Values: true or false. "native" = original: Off. Needs [attack.army] enabled.
+without_call_to_arms = true
+
+# Retry idle army drops after. Without Call to Arms, drop an idle fighter at the front again after this delay. Subject
+#   to the operation's contact and retry rules.
+# Values: 30 to 10000 ticks. "native" = original: 120 ticks. Needs [attack.army] without_call_to_arms.
+hand_redeploy_ticks = 120
+
+# Frontline distance. How far behind the front a drop point may lie; nearby fighters walk the rest. The frontline is
+#   chosen among own tiles within this depth of the ground nearest the enemy.
+# Values: 3 to 64 tiles. "native" = original: 12 tiles. Needs [attack.army] enabled.
+front_tiles = 12
+
+# Keep the attack's Call to Arms. Prevent the normal timer from removing the attack's Call to Arms during combat before
+#   this time. With frontline deployment the banner is placed at the first fight. It stays while enemies, doors or traps
+#   near it are still being fought, and moves forward when the army advances. 0 uses the normal timer.
+# Values: 0 to 100000 ticks. "native" = original: 2400 ticks. Needs [attack.army] enabled.
+call_to_arms_hold_ticks = 2400
+
+# Carry survivors home. Return surviving fighters outside owned land to the Lair after combat. Off: they walk home. A
+#   retreat always carries them home.
+# Values: true or false. "native" = original: On. Needs [attack.army] enabled.
+return_after_combat = true
+
+# Survivor collection time limit. Stop collecting survivors after this much time.
+# Values: 60 to 100000 ticks. "native" = original: 600 ticks. Needs [attack.army] return_after_combat.
+return_limit_ticks = 600
+
+# No-contact attack limit. End an attack if no fighter has engaged an enemy for this long. With or without Call to Arms.
+#   Counted from the deployment, not while the army waits for a route or a frontline. A fight, a destroyed door or trap,
+#   or a frontline further forward restarts it.
+# Values: 120 to 100000 ticks. "native" = original: never. Needs [attack.army] enabled.
+contact_limit_ticks = 600
+
+# No-contact retry delay. Avoid deploying against the same enemy from the same area for this long after a failed attack.
+#   A much closer drop point or Call to Arms allows an earlier retry.
+# Values: 60 to 100000 ticks. "native" = original: no wait. Needs [attack.army] contact_limit_ticks.
+contact_retry_ticks = 2400
+
+# Deploy only at a frontline. Drop fighters only on own land or a bridge from which they can reach and fight the enemy.
+#   Applies with and without Call to Arms. The target can be an enemy creature, door or trap, or enemy land. Land across
+#   unbridged water or lava does not count. Until there is a frontline, the army waits, Imps claim ground towards the
+#   enemy and the attack route builds bridges. Off: drop on the ground nearest the front, even far from any enemy.
+# Values: true or false. "native" = original: Off. Needs [attack.army] enabled.
+drop_in_sight = true
+
+
+# ======================================================================================================================
+# [defence]
+# Defence of the keeper's own dungeon: sending defenders, rescuing wounded creatures and the Call to Arms in defence.
+# ======================================================================================================================
+[defence]
+
+# Rescue below health. Carry wounded creatures to a Lair when health falls below this percentage.
+# Values: 0 to 100 %. "native" = original: 10 %.
+retreat_health = 25
+
+# Rescue during fights. Allow the hand to remove wounded creatures from active battles. Off: rescue only creatures
+#   outside combat. Creatures that cannot be lifted (unconscious or captive) are skipped without wasting the Keeper's
+#   action.
+# Values: true or false. "native" = original: On.
+evacuate_wounded_in_combat = true
+
+# Call to Arms enemy strength. Cast Call to Arms in combat only when the enemy's total creature strength exceeds this
+#   value. The original check counts the enemy's creatures across the map.
+# Values: 0 to 65535 strength. "native" = original: 2000 strength.
+call_to_arms_value = "native"
+
+# Call to Arms duration. Sets how long Call to Arms lasts before its timer removes it. Other conditions may remove it
+#   sooner.
+# Values: 0 to 65535 ticks. "native" = original: 240 ticks.
+remove_call_to_arms_after = "native"
+
+# Minimum enemies near Call to Arms. Remove Call to Arms if fewer hostile creatures or Hearts are nearby. 0 disables
+#   this removal condition.
+# Values: 0 to 255 creatures. "native" = original: 1 creature.
+remove_call_to_arms_enemy = "native"
+
+# Call to Arms enemy search radius. Sets the area around Call to Arms used to count nearby enemies.
+# Values: 0 to 255 tiles. "native" = original: 5 tiles.
+remove_call_to_arms_range = "native"
+
+# Minimum creatures for Call to Arms. Remove Call to Arms when the Keeper has fewer than this many non-Imp creatures.
+# Values: 0 to 255 creatures. "native" = original: 10 creatures.
+remove_call_to_arms_own = 3
+
+# Retry Call to Arms removal. Try removing Call to Arms again if it is still active after this delay.
+# Values: 1 to 2000 ticks. "native" = original: do not retry removal.
+call_to_arms_removal_confirm_ticks = 240
+
+# Enemy threat weight. Sets how much enemy strength counts when deciding whether to send defenders. Higher values send
+#   help even when local defenders are stronger.
+# Values: 0 to 65535 %. "native" = original: 125 %.
+threat_superiority = "native"
+
+# Recall outmatched creatures. Carry nearby creatures to the Heart when the Keeper cannot hold an attacked area.
+# Values: true or false. "native" = original: On.
+recall_when_outnumbered = false
+
+# Defend owned land. Allow the hand to drop defenders at threats on the Keeper's own land. Off: use the original game's
+#   faulty ground check.
+# Values: true or false. "native" = original: On.
+response_to_threat_fix = true
+
+# Skip unavailable defenders. Temporarily skip a creature if the hand cannot pick it up. Requires the AAO attack
+#   response.
+# Values: true or false. "native" = original: On.
+blocking_response_to_threat_fix = true
+
+
+# ======================================================================================================================
+# [defence.hero_combat]
+# When the keeper fights heroes: only for useful goals, or to defend its rooms, routes and army.
+# ======================================================================================================================
+[defence.hero_combat]
+
+# Fight heroes only for useful goals. Fight heroes when they threaten rooms, Gems, a route, an operation or the army.
+#   Off: respond to hero attacks everywhere.
+# Values: true or false. "native" = original: Off.
+enabled = true
+
+# Defend rooms and Gems within. Treat heroes within this distance of rooms or Gems as a threat worth fighting.
+# Values: 1 to 16 tiles. "native" = original: 6 tiles. Needs [defence.hero_combat] enabled.
+asset_tiles = 6
+
+# Defend routes and armies within. Treat heroes within this distance of routes or the army as a threat worth fighting.
+# Values: 1 to 16 tiles. "native" = original: 4 tiles. Needs [defence.hero_combat] enabled.
+route_tiles = 4
+
+
+# ======================================================================================================================
+# [operations.retreat]
+# Reassessing a battle after losses, retreating from a failing attack, and recovering before the next one.
+# ======================================================================================================================
+[operations.retreat]
+
+# Retreat from failing attacks. After losses, reassess the battle and carry the fighters home if it is clearly lost.
+#   Covers door breaches, trap removals, guarded goals and full attacks on rival Keepers. The battle compares the
+#   fighters still there and the reinforcements that can arrive together with the enemy there. An attack that is
+#   stronger, or that made progress (enemy losses worth at least its own, a door or trap destroyed, or the frontline
+#   moved forward), goes on. Off: the fighters stay where they are.
+# Values: true or false. "native" = original: Off.
+retreat = true
+
+# Losses before reassessing. Reassess the battle after each loss from this many lost fighters on. Losses alone never
+#   cause a retreat: the reassessment decides.
+# Values: 1 to 16 creatures. "native" = original: 1 creature. Needs [operations.retreat] retreat.
+retreat_after_losses = 3
+
+# Collect retreating fighters for. Stop carrying retreating fighters home after this long. Fighters still in combat are
+#   lifted out too.
+# Values: 60 to 100000 ticks. "native" = original: 480 ticks. Needs [operations.retreat] retreat.
+retreat_limit_ticks = 480
+
+# No attack after a retreat for. Start no new attack for this long after a retreat. Defence goes on. Afterwards the same
+#   Keeper is attacked again only when the army is strong enough for the defence that defeated it. Bridges, tunnels and
+#   claimed ground are kept.
+# Values: 60 to 1000000 ticks. "native" = original: 2880 ticks. Needs [operations.retreat] retreat.
+retreat_hold_ticks = 2880
+
+
+# ======================================================================================================================
+# [defence.guard_room]
+# Where Guard Rooms stand (at the approaches to the dungeon), how many, and the Lair and Hatchery of a distant Guard
+# Room.
+# ======================================================================================================================
+[defence.guard_room]
+
+# Place Guard Rooms at approaches. Build Guard Rooms where enemy routes approach the Keeper's land. If no suitable site
+#   exists, use normal room placement. Off also disables support rooms.
+# Values: true or false. "native" = original: Off.
+strategic_placement = true
+
+# Maximum Guard Rooms. Sets how many Guard Rooms to build, including rooms built on request. Place additional Guard
+#   Rooms at different approaches.
+# Values: 1 to 8. "native" = original: 1.
+maximum = 1
+
+# Guard Room outpost distance. Build support rooms beside Guard Rooms farther than this from the Dungeon Heart.
+# Values: 1 to 255 tiles. "native" = original: 20 tiles. Needs [defence.guard_room] strategic_placement.
+heart_distance = 20
+
+# Outpost Lair size. Sets the size of the Lair beside a distant Guard Room. 0 disables it.
+# Values: 0 to 25 tiles. "native" = original: 9 tiles. Needs [defence.guard_room] strategic_placement.
+support_lair_tiles = 9
+
+# Outpost Hatchery size. Sets the size of the Hatchery beside a distant Guard Room. 0 disables it.
+# Values: 0 to 25 tiles. "native" = original: 9 tiles. Needs [defence.guard_room] strategic_placement.
+support_hatchery_tiles = 9
+
+# Outpost room distance. Sets how close support rooms must be to their Guard Room.
+# Values: 3 to 32 tiles. "native" = original: 8 tiles. Needs [defence.guard_room] strategic_placement.
+support_distance = 8
+
+# Guard Room placement distance. Sets how close a Guard Room must be to the approach it guards.
+# Values: 2 to 20 tiles. "native" = original: 6 tiles. Needs [defence.guard_room] strategic_placement.
+site_distance = 6
+
+# Outpost connecting corridor limit. Limits the length of corridors dug to connect the Guard Room and its support rooms.
+# Values: 1 to 24 tiles. "native" = original: 8 tiles. Needs [defence.guard_room] strategic_placement.
+connection_tiles = 8
+
+# Shared approach value. Give an approach more weight for each additional rival using it. Only the relative scoring
+#   values matter.
+# Values: 0 to 1000. "native" = original: 40. Needs [defence.guard_room] strategic_placement.
+shared_approach_value = 40
+
+# Approach depth penalty. Reduce the score for each tile an approach lies inside owned land.
+# Values: 0 to 100. "native" = original: 3. Needs [defence.guard_room] strategic_placement.
+depth_cost = 3
+
+# Narrow passage value. Increase the score for each tile a passage is narrower than 8 tiles.
+# Values: 0 to 100. "native" = original: 5. Needs [defence.guard_room] strategic_placement.
+narrow_value = 5
+
+# Water or lava crossing value. Give extra weight to approaches just beyond water, lava or a bridge.
+# Values: 0 to 1000. "native" = original: 15. Needs [defence.guard_room] strategic_placement.
+crossing_value = 15
+
+# Outpost check interval. Sets how often the Keeper looks for missing support rooms and retries strategic Guard Room
+#   sites.
+# Values: 30 to 100000 ticks. "native" = original: 480 ticks. Needs [defence.guard_room] strategic_placement.
+check_interval_ticks = 480
+
+
+# ======================================================================================================================
+# [advantages]
+# Advantages the original computer player has over a human player. They can be switched off.
+# ======================================================================================================================
+[advantages]
+
+# Free creature levels. Grant free levels to weaker creatures during army readiness checks. Off: creatures must train or
+#   fight to gain levels. Requires the AAO army readiness check.
+# Values: true or false. "native" = original: On.
+level_grant = "native"
+
+# Free level limit. Only creatures below this level can gain free levels. Requires Free creature levels.
+# Values: 1 to 10 level. "native" = original: attack level. Needs [advantages] level_grant.
+level_grant_to_level = 8
+
+
+# ======================================================================================================================
+# [functions]
+# Routines of the original computer player that can be switched off one by one. Off: the keeper never does that kind of
+# work.
+# ======================================================================================================================
+[functions]
+
+# Room planning. Allow the Keeper to plan new rooms.
+# Values: true or false. "native" = original: On.
+room_planning = "native"
+
+# Gold search. Allow the Keeper to routinely search for new gold deposits.
+# Values: true or false. "native" = original: On.
+gold_search = "native"
+
+# Imp creation. Allow the Keeper to create new Imps.
+# Values: true or false. "native" = original: On.
+imp_creation = "native"
+
+# Army readiness and training. Allow the regular army readiness check, free levels and training moves. Other job checks
+#   may still check readiness.
+# Values: true or false. "native" = original: On.
+readiness_and_training = "native"
+
+# Use magic items. Allow the Keeper to activate magic items it owns.
+# Values: true or false. "native" = original: On.
+specials = "native"
+
+# Prisoner handling. Allow the Keeper to move and process prisoners. Off also disables the selected prisoner treatment.
+# Values: true or false. "native" = original: On.
+prisoners = "native"
+
+# Research and job assignments. Allow the Keeper to make space for researchers and assign creatures to jobs.
+# Values: true or false. "native" = original: On.
+research = "native"
+
+# Attack planning. Allow the Keeper to start new attacks.
+# Values: true or false. "native" = original: On.
+offensive_planning = "native"
+
+# Trap and door planning. Allow the Keeper to consider placing traps and doors. Placement also needs a nonzero trap and
+#   door placement chance.
+# Values: true or false. "native" = original: On.
+defensive_placement = "native"
+
+# Cast Sight of Evil. Allow the original Keeper spell routine to cast Sight of Evil on enemy land. Off by default: the
+#   spell used a large share of the Keeper's mana. On: it is cast only if the loaded Keeper profile enables the spell.
+# Values: true or false. "native" = original: On.
+sight_of_evil = false
+
+# Slap working creatures. Allow the Keeper to occasionally slap a working creature.
+# Values: true or false. "native" = original: On.
+slap = "native"
+
+# Help unhappy creatures. Allow the original Keeper to feed, pay or move unhappy creatures. The original payment does
+#   not spend the Keeper's gold.
+# Values: true or false. "native" = original: On.
+make_happy = "native"
+
+
+# ======================================================================================================================
+# [reconstruction]
+# Developer settings. Each entry chooses between the original machine code of one computer player routine (false or
+# "native") and AAO's C++ version of it (true), which the AAO settings act through. The two behave the same; most AAO
+# settings need the C++ version. Leave them as supplied.
+# ======================================================================================================================
+[reconstruction]
+
+# Room selection routine. Use AAO's routine for choosing the next room to build.
+# Values: true or false. "native" = original: Off.
+room_selection = true
+
+# Room planning routine. Use AAO's routine for planning room construction.
+# Values: true or false. "native" = original: Off.
+room_planning = true
+
+# Room site selection routine. Use AAO's routine for finding room sites. Linked to the gold search routine.
+# Values: true or false. "native" = original: Off.
+room_site_selection = true
+
+# Gold search routine. Use AAO's routine for choosing new gold deposits. Linked to the room site selection routine.
+# Values: true or false. "native" = original: Off.
+gold_search = true
+
+# Room excavation routine. Use AAO's routine for marking room plots to dig.
+# Values: true or false. "native" = original: Off.
+room_plot_dig = true
+
+# Room tile building routine. Use AAO's routine for building each room tile.
+# Values: true or false. "native" = original: Off.
+room_tile_build = true
+
+# Room expansion routine. Use AAO's routine for finding space to enlarge a room. Requires the AAO room planning routine.
+# Values: true or false. "native" = original: Off.
+room_expansion = true
+
+# Room claim routing routine. Use AAO's routine for finding where a route to a neutral room or Portal begins. Requires
+#   AAO room planning.
+# Values: true or false. "native" = original: Off.
+claim_route_tile = true
+
+# Message handling routine. Use AAO's routine for responding to game messages, room requests and threats.
+# Values: true or false. "native" = original: Off.
+message_handling = true
+
+# Gold mark removal routine. Use AAO's routine for clearing gold dig marks after room expansion requests. Requires AAO
+#   message handling.
+# Values: true or false. "native" = original: Off.
+gold_untag = true
+
+# Gold route start routine. Use AAO's routine for choosing where a tunnel to gold begins.
+# Values: true or false. "native" = original: Off.
+gold_route_start = true
+
+# Gold marking routine. Use AAO's routine for marking gold tiles to mine.
+# Values: true or false. "native" = original: Off.
+gold_seam_dig = true
+
+# Gold deposit scan routine. Use AAO's routine for finding and ranking gold deposits. Requires AAO room planning or gold
+#   search.
+# Values: true or false. "native" = original: Off.
+gold_deposit_scan = true
+
+# Route excavation routine. Use AAO's routine for digging tunnels, connecting land and building bridges.
+# Values: true or false. "native" = original: Off.
+route_dig = true
+
+# Enemy land detection routine. Use AAO's routine for detecting enemy-owned tiles near a route. Requires AAO route
+#   excavation.
+# Values: true or false. "native" = original: Off.
+enemy_land_test = true
+
+# Army readiness routine. Use AAO's routine for deciding whether the army is ready to attack.
+# Values: true or false. "native" = original: Off.
+army_readiness = true
+
+# Training assignment routine. Use AAO's routine for moving creatures into the Training Room or Combat Pit.
+# Values: true or false. "native" = original: Off.
+training_moves = true
+
+# Job assignment routine. Use AAO's routine for moving creatures to available jobs.
+# Values: true or false. "native" = original: Off.
+job_moves = true
+
+# Research job check routine. Use AAO's routine for deciding if a creature should research. Requires AAO job assignment.
+# Values: true or false. "native" = original: Off.
+research_job_test = true
+
+# Training job check routine. Use AAO's routine for deciding if a creature should train. Requires AAO job assignment.
+# Values: true or false. "native" = original: Off.
+training_job_test = true
+
+# Make room for researchers routine. Use AAO's routine for making space for researchers when the creature limit is
+#   reached.
+# Values: true or false. "native" = original: Off.
+researcher_room = true
+
+# Angry creature handling routine. Use AAO's routine for dealing with angry creatures. Requires AAO message handling.
+# Values: true or false. "native" = original: Off.
+angry_creature_disposal = true
+
+# Magic item activation routine. Use AAO's routine for activating eligible magic items.
+# Values: true or false. "native" = original: Off.
+special_activation = true
+
+# Prisoner movement routine. Use AAO's routine for moving prisoners to the chosen destination.
+# Values: true or false. "native" = original: Off.
+prisoner_moves = true
+
+# Wounded creature rescue routine. Use AAO's routine for carrying wounded creatures to a Lair or the Heart.
+# Values: true or false. "native" = original: Off.
+wounded_retreat = true
+
+# Attack management routine. Use AAO's routine for managing an active attack and Call to Arms.
+# Values: true or false. "native" = original: Off.
+attack_management = true
+
+# Attack front routine. Use AAO's routine for choosing where to lead the army. Requires AAO attack management.
+# Values: true or false. "native" = original: Off.
+attack_front = true
+
+# Call to Arms removal routine. Use AAO's routine for deciding when to remove Call to Arms.
+# Values: true or false. "native" = original: Off.
+call_to_arms_removal = true
+
+# Attack planning routine. Use AAO's routine for choosing attack targets and planning attacks.
+# Values: true or false. "native" = original: Off.
+attack_planning = true
+
+# Farthest room routine. Use AAO's routine for finding the owned room farthest from the Heart. Requires AAO attack
+#   planning.
+# Values: true or false. "native" = original: Off.
+furthest_room = true
+
+# Tile position routine. Use AAO's routine for converting a map tile to its centre position during attack planning.
+# Values: true or false. "native" = original: Off.
+tile_position = true
+
+# Creature strength routine. Use AAO's routine for calculating creature strength by level during attack planning.
+# Values: true or false. "native" = original: Off.
+level_threat = true
+
+# Local strength routine. Use AAO's routine for measuring the strength of creatures and, when requested, traps in an
+#   area.
+# Values: true or false. "native" = original: Off.
+local_strength = true
+
+# Position threat routine. Use AAO's routine for assessing threats at attacked tiles. Requires AAO message handling.
+# Values: true or false. "native" = original: Off.
+position_threat = true
+
+# Room threat routine. Use AAO's routine for assessing threats to attacked rooms. Requires AAO message handling.
+# Values: true or false. "native" = original: Off.
+room_threat = true
+
+# Battle routine. Use AAO's routine for handling ongoing fights and deciding when to call the army.
+# Values: true or false. "native" = original: Off.
+battle_step = true
+
+# Attack response routine. Use AAO's routine for sending defenders or recalling creatures from threats. Original uses
+#   Flame's version, not the retail game's code.
+# Values: true or false. "native" = original: Off.
+attack_response = true

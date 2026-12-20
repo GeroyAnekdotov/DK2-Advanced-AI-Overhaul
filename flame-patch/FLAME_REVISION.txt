@@ -1,0 +1,3 @@
+repository=https://github.com/DiaLight/Flame.git
+revision=f6e2a3d385bf2e6e95dc70cab88aa387bb7659d9
+Apply flame-integration.patch to this revision: git -C Flame apply ..\flame-patch\flame-integration.patch

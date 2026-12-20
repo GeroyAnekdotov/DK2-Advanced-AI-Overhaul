@@ -1,0 +1,566 @@
+# Dungeon Keeper II - Advanced AI Overhaul: native-equivalent configuration (for testing)
+# Created and maintained by GeroyAnekdotov.
+# Copyright © 2026 GeroyAnekdotov.
+#
+# Every setting of this file is "native": an AAO keeper that reads it plays as the original Dungeon Keeper II computer
+# player (Master Keeper). The only entries set are those of [reconstruction], which choose AAO's C++ versions of the
+# original computer player's routines instead of the original machine code; they behave the same and are tested to do
+# so. The file serves to compare an AAO keeper with the original computer player in AI vs AI matches.
+#
+# It is used only when the launcher is asked to (Testing mode, Developer options: native behaviour file). The settings
+# are explained in AAO_Behavior.default.toml.
+
+[profile]
+gold_search_threshold = "native"
+actions_per_tick = "native"
+max_imps = "native"
+tiles_per_imp = "native"
+room_area_default = "native"
+trap_and_door_usage = "native"
+imprison_percentage = "native"
+prisoner_action = "native"
+
+[attack]
+minimum_creatures = "native"
+threat_superiority = "native"
+wait_before_attacking_again = "native"
+minimum_creature_level = "native"
+count_combat_ready = "native"
+route_planner = "native"
+failed_route_refund = "native"
+breach_points = "native"
+target_room = "native"
+start_room = "native"
+after_all_rooms = "native"
+after_research = "native"
+only_attackers = "native"
+route_hero_land = "native"
+use_open_route = "native"
+plan_resumed_tunnels = "native"
+resume_first_tunnel = "native"
+
+[attack.army]
+enabled = "native"
+minimum_level = "native"
+minimum_health_percent = "native"
+minimum_fighters = "native"
+reserve_fighters = "native"
+muster_percent = "native"
+muster_limit_ticks = "native"
+reinforce = "native"
+redeploy_ticks = "native"
+without_call_to_arms = "native"
+hand_redeploy_ticks = "native"
+front_tiles = "native"
+call_to_arms_hold_ticks = "native"
+return_after_combat = "native"
+return_limit_ticks = "native"
+contact_limit_ticks = "native"
+contact_retry_ticks = "native"
+drop_in_sight = "native"
+
+[defence]
+threat_superiority = "native"
+retreat_health = "native"
+call_to_arms_value = "native"
+remove_call_to_arms_after = "native"
+call_to_arms_removal_confirm_ticks = "native"
+remove_call_to_arms_enemy = "native"
+remove_call_to_arms_range = "native"
+remove_call_to_arms_own = "native"
+evacuate_wounded_in_combat = "native"
+recall_when_outnumbered = "native"
+response_to_threat_fix = "native"
+blocking_response_to_threat_fix = "native"
+
+[rooms.size]
+treasury = "native"
+lair = "native"
+hatchery = "native"
+library = "native"
+training_room = "native"
+workshop = "native"
+prison = "native"
+torture_chamber = "native"
+temple = "native"
+graveyard = "native"
+casino = "native"
+combat_pit = "native"
+guard_room = "native"
+
+[tick]
+task_timeout_ticks = "native"
+training_review_chance_percent = "native"
+defensive_review_chance_percent = "native"
+sparring_is_no_fight = "native"
+
+[functions]
+room_planning = "native"
+gold_search = "native"
+imp_creation = "native"
+readiness_and_training = "native"
+specials = "native"
+prisoners = "native"
+research = "native"
+offensive_planning = "native"
+defensive_placement = "native"
+sight_of_evil = "native"
+slap = "native"
+make_happy = "native"
+
+[advantages]
+level_grant = "native"
+level_grant_to_level = "native"
+
+[reconstruction]
+room_selection = true
+room_planning = true
+room_site_selection = true
+gold_search = true
+room_plot_dig = true
+room_tile_build = true
+room_expansion = true
+claim_route_tile = true
+message_handling = true
+gold_untag = true
+gold_route_start = true
+gold_seam_dig = true
+gold_deposit_scan = true
+route_dig = true
+enemy_land_test = true
+army_readiness = true
+training_moves = true
+job_moves = true
+research_job_test = true
+training_job_test = true
+researcher_room = true
+angry_creature_disposal = true
+special_activation = true
+prisoner_moves = true
+wounded_retreat = true
+attack_management = true
+attack_front = true
+call_to_arms_removal = true
+attack_planning = true
+furthest_room = true
+tile_position = true
+level_threat = true
+local_strength = true
+position_threat = true
+room_threat = true
+battle_step = true
+attack_response = true
+
+[economy]
+failed_gold_route_handling = "native"
+gold_stall_release_ticks = "native"
+failed_deposit_retry_ticks = "native"
+gold_seam_access_check = "native"
+capacity_request_gold_untag = "native"
+gold_mark_batch_tiles = "native"
+deposit_size_weight = "native"
+mining_area_radius = "native"
+seam_tiles_per_action = "native"
+connecting_earth_tiles = "native"
+route_dig_ahead = "native"
+remark_infinite_gold = "native"
+gold_marks_by_demand = "native"
+
+[construction]
+initial_tiles_percent = "native"
+free_room_tiles = "native"
+
+[rooms.priority]
+order = "native"
+basic_rooms = "native"
+allowed_creature_requests = "native"
+allowed_expansion_requests = "native"
+
+[training]
+combat_pit_first = "native"
+combat_pit_evacuate_below_percent = "native"
+combat_pit_heal = "native"
+train_to_level = "native"
+
+[expansion]
+objectives = "native"
+check_interval_ticks = "native"
+portal_max_distance = "native"
+infinite_gold_max_distance = "native"
+infinite_gold_deposits = "native"
+mana_vault_max_distance = "native"
+retry_ticks = "native"
+stall_ticks = "native"
+staged_portals = "native"
+neutral_creature_max_distance = "native"
+magic_item_max_distance = "native"
+yield_ticks = "native"
+yield_after_wall = "native"
+
+[expansion.priority]
+portal = "native"
+infinite_gold = "native"
+finite_gold = "native"
+mana_vault = "native"
+neutral_creature = "native"
+magic_item = "native"
+attack = "native"
+
+[expansion.requirements]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+minimum_creatures = "native"
+minimum_average_level = "native"
+
+[expansion.requirements.portal]
+minimum_creatures = "native"
+minimum_average_level = "native"
+available_after_ticks = "native"
+take_guarded = "native"
+guarded_minimum_creatures = "native"
+guarded_minimum_average_level = "native"
+
+[expansion.requirements.infinite_gold]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+minimum_creatures = "native"
+minimum_average_level = "native"
+available_after_ticks = "native"
+take_guarded = "native"
+guarded_minimum_creatures = "native"
+guarded_minimum_average_level = "native"
+
+[expansion.requirements.mana_vault]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+minimum_creatures = "native"
+minimum_average_level = "native"
+available_after_ticks = "native"
+take_guarded = "native"
+guarded_minimum_creatures = "native"
+guarded_minimum_average_level = "native"
+
+[expansion.requirements.neutral_creature]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+minimum_creatures = "native"
+minimum_average_level = "native"
+available_after_ticks = "native"
+take_guarded = "native"
+guarded_minimum_creatures = "native"
+guarded_minimum_average_level = "native"
+
+[expansion.requirements.magic_item]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+minimum_creatures = "native"
+minimum_average_level = "native"
+available_after_ticks = "native"
+take_guarded = "native"
+guarded_minimum_creatures = "native"
+guarded_minimum_average_level = "native"
+
+[expansion.portal_requirements.owned_1]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+
+[expansion.portal_requirements.owned_2]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+
+[expansion.portal_requirements.owned_3]
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+
+[expansion.guarded_objectives]
+enabled = "native"
+guard_walk_tiles = "native"
+minimum_creatures = "native"
+minimum_average_level = "native"
+required_rooms = "native"
+required_rooms2 = "native"
+required_rooms3 = "native"
+keep_ready = "native"
+keep_fighters_percent = "native"
+retry_ticks = "native"
+
+[economy.local_treasury]
+enabled = "native"
+min_distance = "native"
+max_tiles = "native"
+min_tiles = "native"
+min_deposit_tiles = "native"
+near_heart_distance = "native"
+before_objectives = "native"
+
+[rooms.placement]
+heart_centred = "native"
+validate_plots = "native"
+plot_stall_ticks = "native"
+extended_connection_tiles = "native"
+open_heart_ring = "native"
+passage_hero_land = "native"
+full_size_sites = "native"
+far_connection_tiles = "native"
+neutral_room_claim_ticks = "native"
+clear_own_devices = "native"
+
+[rooms.construction]
+guard_room = "native"
+
+[creatures.expel]
+always = "native"
+check_interval_ticks = "native"
+
+[creatures.expel.if_rooms_exist]
+bile_demon = "native"
+mistress = "native"
+warlock = "native"
+dark_elf = "native"
+goblin = "native"
+vampire = "native"
+skeleton = "native"
+troll = "native"
+salamander = "native"
+firefly = "native"
+black_knight = "native"
+dark_angel = "native"
+rogue = "native"
+elite_firefly = "native"
+elite_goblin = "native"
+elite_warlock = "native"
+elite_troll = "native"
+elite_dark_elf = "native"
+elite_skeleton = "native"
+elite_mistress = "native"
+elite_salamander = "native"
+elite_rogue = "native"
+elite_bile_demon = "native"
+elite_vampire = "native"
+elite_black_knight = "native"
+elite_dark_angel = "native"
+maiden_of_the_nest = "native"
+
+[creatures.expel.keep]
+bile_demon = "native"
+mistress = "native"
+warlock = "native"
+dark_elf = "native"
+goblin = "native"
+vampire = "native"
+skeleton = "native"
+troll = "native"
+salamander = "native"
+firefly = "native"
+black_knight = "native"
+dark_angel = "native"
+rogue = "native"
+maiden_of_the_nest = "native"
+elite_firefly = "native"
+elite_goblin = "native"
+elite_warlock = "native"
+elite_troll = "native"
+elite_dark_elf = "native"
+elite_skeleton = "native"
+elite_mistress = "native"
+elite_salamander = "native"
+elite_rogue = "native"
+elite_bile_demon = "native"
+elite_vampire = "native"
+elite_black_knight = "native"
+elite_dark_angel = "native"
+
+[creatures.expel.maximum]
+bile_demon = "native"
+mistress = "native"
+warlock = "native"
+dark_elf = "native"
+goblin = "native"
+vampire = "native"
+skeleton = "native"
+troll = "native"
+salamander = "native"
+firefly = "native"
+black_knight = "native"
+dark_angel = "native"
+rogue = "native"
+maiden_of_the_nest = "native"
+elite_firefly = "native"
+elite_goblin = "native"
+elite_warlock = "native"
+elite_troll = "native"
+elite_dark_elf = "native"
+elite_skeleton = "native"
+elite_mistress = "native"
+elite_salamander = "native"
+elite_rogue = "native"
+elite_bile_demon = "native"
+elite_vampire = "native"
+elite_black_knight = "native"
+elite_dark_angel = "native"
+
+[creatures.rescue]
+enabled = "native"
+during_combat = "native"
+imps_per_creature = "native"
+retry_ticks = "native"
+keep_imps = "native"
+max_distance_tiles = "native"
+
+[prisoners]
+conversion_priorities = "native"
+heal_tortured = "native"
+heal_below_health_percent = "native"
+heal_from_category = "native"
+heal_mana_reserve = "native"
+heal_repeat_ticks = "native"
+
+[prisoners.heroes]
+very_high = "native"
+high = "native"
+medium = "native"
+low = "native"
+minimal = "native"
+do_not_convert = "native"
+
+[prisoners.keepers]
+very_high = "native"
+high = "native"
+medium = "native"
+low = "native"
+minimal = "native"
+do_not_convert = "native"
+
+[expansion.route]
+planner = "native"
+open_ground = "native"
+earth = "native"
+gold = "native"
+water_bridge = "native"
+lava_bridge = "native"
+hostile_floor = "native"
+hostile_door = "native"
+bend = "native"
+beside_own_floor = "native"
+passage_detour_tiles = "native"
+hostile_wall = "native"
+guarded_tile = "native"
+guard_reach_tiles = "native"
+tile_length = "native"
+
+[expansion.door_breach]
+enabled = "native"
+fighters_undefended = "native"
+fighters_defended = "native"
+fighters_max = "native"
+superiority_percent = "native"
+defence_steps = "native"
+minimum_health_percent = "native"
+engage_ticks = "native"
+escalations = "native"
+limit_ticks = "native"
+call_to_arms = "native"
+full_party = "native"
+military_wait_ticks = "native"
+idle_redrop_ticks = "native"
+military_wait_when_short = "native"
+
+[operations.retreat]
+retreat = "native"
+retreat_after_losses = "native"
+retreat_limit_ticks = "native"
+retreat_hold_ticks = "native"
+
+[expansion.devices]
+avoid = "native"
+threatened_tile = "native"
+suspend_mining = "native"
+removal = "native"
+drop_steps = "native"
+bridge_to_device = "native"
+drop_in_sight = "native"
+attacking_doors = "native"
+device_defence = "native"
+working_positions = "native"
+planned_ground = "native"
+
+[economy.infinite_gold_cover]
+enabled = "native"
+range_margin_tiles = "native"
+memory_ticks = "native"
+
+[rooms.captured]
+sell_enemy = "native"
+sell_neutral = "native"
+keep_gold_treasury = "native"
+check_interval_ticks = "native"
+
+[training.research]
+enabled = "native"
+creatures = "native"
+train_to_level = "native"
+required_spells = "native"
+required_upgraded_spells = "native"
+required_rooms = "native"
+stall_ticks = "native"
+
+[defence.hero_combat]
+enabled = "native"
+asset_tiles = "native"
+route_tiles = "native"
+
+[defence.guard_room]
+strategic_placement = "native"
+maximum = "native"
+heart_distance = "native"
+support_lair_tiles = "native"
+support_hatchery_tiles = "native"
+support_distance = "native"
+site_distance = "native"
+connection_tiles = "native"
+shared_approach_value = "native"
+depth_cost = "native"
+narrow_value = "native"
+crossing_value = "native"
+check_interval_ticks = "native"
+
+[rooms.upkeep]
+restore_damaged = "native"
+expand_undersized = "native"
+check_interval_ticks = "native"
+quiet_ticks = "native"
+safe_distance_tiles = "native"
+required_rooms = "native"
+prefer_combat_pit = "native"
+required_rooms_wait_ticks = "native"
+
+[economy.mining_relief]
+enabled = "native"
+haul_distance_tiles = "native"
+reserve_gold = "native"
+resume_gold = "native"
+check_interval_ticks = "native"
+
+[creatures.imp_relocation]
+enabled = "native"
+check_interval_ticks = "native"
+work_distance_tiles = "native"
+imps_at_work = "native"
+
+[creatures.welfare]
+enabled = "native"
+hold_needy = "native"
+carry_hungry = "native"
+carry_unpaid = "native"
+keep_angry_with_remedy = "native"
+check_interval_ticks = "native"
+need_ticks = "native"
+hold_limit_ticks = "native"

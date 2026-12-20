@@ -1,0 +1,50 @@
+TRANSLATING THE ADVANCED AI OVERHAUL LAUNCHER
+
+Every text the launcher (Advanced_AI_Overhaul.exe) shows comes from a language file in this folder,
+AAO\Launcher\lang. en.json holds the English texts. A translation is a copy of it with the texts
+translated.
+
+MAKING A TRANSLATION
+
+1. Copy en.json to a new file named after the language, for example de.json or ru.json.
+2. Set "language" to the language's own name, for example "Deutsch".
+3. Translate the text after each colon in "texts". Never change a key (the text before the colon).
+4. Keep every placeholder {1}, {2}, ... of a text. They are filled in by the launcher (a number, a name,
+   a file) and may move within the sentence. A translated text whose placeholders differ from the
+   English one is not used; the launcher shows English for it.
+5. Keep \n (a line break) where a line break is wanted. Write a quotation mark inside a text as \".
+6. Save the file as UTF-8.
+
+USING IT
+
+Close the launcher. Open AAO\AAO_ConfigManager.ini in a text editor and add or change the line
+
+    language=de.json
+
+then start the launcher. Remove the line, or write language=en.json, to return to English.
+
+A text that the translation leaves out, or that a newer version of AAO adds, is shown in English. A file
+that cannot be read is ignored and English is shown; More... > About names the language file in use.
+
+THE KEYS
+
+  setting.<section.key>.label         the name of a setting (its key in AAO_Behavior.toml)
+  setting.<section.key>.list_label    its name in search results and lists, where it needs context
+  setting.<section.key>.description   the line under its name
+  setting.<section.key>.details       the rest of its tooltip
+  setting.<section.key>.original      what "Original" means for it
+  setting.<section.key>.unit          its unit
+  option.<section.key>.<value>        the name of one of its choices
+  page.<page>.title, .intro           a page of the navigation
+  group.<group>.title, .intro         a group of settings on a page
+  name.*                              rooms, creatures, heroes, spells and expansion goals
+  launcher.*                          Launch game and Testing mode
+  shared.*                            controls used on every page (Save, Original, AAO default, ...)
+  ui.*                                every other text of the window
+  message.*                           messages of saving, importing, upgrading and starting the game
+
+The configuration files themselves (AAO_Behavior*.toml) and their comments stay in English: the game
+reads them, and the launcher shows their settings under the translated names.
+
+This release ships English only. A translation may lag behind a newer version; nothing breaks when it
+does.

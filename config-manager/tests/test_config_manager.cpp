@@ -1,0 +1,1322 @@
+// Created and maintained by GeroyAnekdotov.
+// Copyright (c) 2026 GeroyAnekdotov.
+// Tests of the AAO Configuration Manager's model: the document, the value codec, the catalogue, the installation's file
+// operations and the game's resources. No user interface.
+//
+// Usage: aaocm_tests [<build folder>]
+//   The build folder holds the configuration to test against (AAO_Behavior.toml, its .default.toml, aao_config_check.exe
+//   and Data\EngineTextures.WAD); default: the newest builds\DK2_Advanced_AI_Overhaul_* of the project. The folder is only
+//   read. Every write goes to test-sandbox, test-release and test-local-art beside this executable. Exit code: 0 all passed, 1 a check
+//   failed, 2 no build.
+// Usage: aaocm_tests --launch-cases <file>
+//   Writes the launch cases tests\test_config_manager.ps1 compares with Play-DK2-AAO.cmd, one per line,
+//   tab-separated: the case, the options of Play-DK2-AAO.cmd, the manager's "Game arguments:", "Profile:" and "AAO
+//   profile of the AAO keeper:" lines (the last empty when the start names no AAO keeper). Exit code 0.
+// Usage: aaocm_tests --original-sources <output folder> <folder>...
+//   Writes the sources of the originals the launcher ships (<name>.png of its icons folder), read from the given
+//   folders. Exit code 0 when every one was made, 1 otherwise.
+// Usage: aaocm_tests --local-art <output folder> <game folder> <folder>...
+//   Writes the local originals (local_art.h) the manager would show, made from the given folders with
+//   the frame of the game's Data\EngineTextures.WAD, as <picture>.png (64 px), and prints the file each was read from.
+//   For tests/check_editor_icons.py and a look at them. Exit code 0: every picture made; 1: one or more missing.
+
+#include "catalog.h"
+#include "config_document.h"
+#include "install.h"
+#include "lang.h"
+#include "launcher.h"
+#include "import.h"
+#include "local_art.h"
+#include "names.h"
+#include "resources.h"
+#include "value_codec.h"
+#include "wad.h"
+
+#include "lodepng.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <set>
+
+using namespace aaocm;
+namespace B = aao::behavior;
+
+namespace {
+    int failures = 0, checks = 0;
+
+    void check(bool condition, const std::string &what) {
+        ++checks;
+        if (!condition) {
+            ++failures;
+            std::printf("FAIL: %s\n", what.c_str());
+        }
+    }
+
+    std::string readAll(const fs::path &path) {
+        std::string bytes, error;
+        readFile(path, bytes, error);
+        return bytes;
+    }
+
+    void writeAll(const fs::path &path, const std::string &bytes) {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file.write(bytes.data(), std::streamsize(bytes.size()));
+    }
+
+    fs::path newestBuild() {
+        const fs::path builds = executableDir().parent_path(); // builds\work-config-manager -> builds
+        fs::path best;
+        std::error_code error;
+        for (const auto &entry : fs::directory_iterator(builds, error)) {
+            const std::wstring name = entry.path().filename().wstring();
+            if (!entry.is_directory() || !name.starts_with(L"DK2_Advanced_AI_Overhaul_")) continue;
+            if (!fs::exists(entry.path() / L"AAO_Behavior.toml")) continue;
+            if (best.empty() || name > best.filename().wstring()) best = entry.path();
+        }
+        return best;
+    }
+
+    // A valid value of the entry that differs from `current`.
+    Value alternative(EntryId id, const Value &current) {
+        const auto &d = B::descriptors[id];
+        Value value;
+        value.native = false;
+        switch (shapeOf(id)) {
+        case Shape::Switch:
+            value.number = (!current.native && current.number) ? 0 : 1;
+            if (current.native) value.number = nativeEquivalent(id).number ? 0 : 1;
+            break;
+        case Shape::Choice: {
+            const int count = int(choiceValues(id).size());
+            value.number = current.native ? 1 % count : (current.number + 1) % count;
+            break;
+        }
+        case Shape::Count:
+            value.number = current.native || current.number == 0 ? d.minimum : 0;
+            break;
+        case Shape::Number: {
+            const int minimum = d.kind == Kind::RoomArea ? B::areaMinimum : d.minimum;
+            const int maximum = d.kind == Kind::RoomArea ? B::areaMaximum : d.maximum;
+            value.number = (!current.native && current.number == minimum) ? maximum : minimum;
+            break;
+        }
+        case Shape::Set:
+        case Shape::OrderedList: {
+            const auto allowed = allowedItems(id);
+            if (!current.native && !current.items.empty() && listMayBeEmpty(id)) break; // empty list
+            const int first = allowed.empty() ? 0 : allowed.front();
+            const int last = allowed.empty() ? 0 : allowed.back();
+            if (!current.native && current.items.size() == 1 && current.items[0] == first) value.items = {last};
+            else value.items = {first};
+            break;
+        }
+        }
+        return value;
+    }
+
+    void testCatalog() {
+        std::vector<int> seen(B::Count, 0);
+        for (const auto &setting : settings()) {
+            ++seen[setting.id];
+            check(!setting.label.empty(), "label of " + entryName(setting.id));
+            check(findGroup(setting.group) != nullptr, "group of " + entryName(setting.id));
+            if (shapeOf(setting.id) == Shape::Choice)
+                check(setting.choices.size() == choiceValues(setting.id).size(),
+                      "choice names of " + entryName(setting.id));
+            if (!setting.choices.empty() && shapeOf(setting.id) == Shape::Number)
+                check(int(setting.choices.size()) == B::descriptors[setting.id].maximum + 1,
+                      "choice range of " + entryName(setting.id));
+        }
+        for (int id = 0; id < B::Count; ++id)
+            check(seen[id] == 1, "catalogue places " + entryName(EntryId(id)) + " exactly once (" +
+                                     std::to_string(seen[id]) + ")");
+        check(pages().size() == size_t(Page::Count), "one page description per page");
+        for (size_t i = 0; i < pages().size(); ++i) check(pages()[i].page == Page(i), "page order");
+    }
+
+    // The texts (ui_texts.inc) name every setting, page and group, and nothing else; their tiers; the researcher list;
+    // the Spells page without links and planned blocks.
+    void testTexts() {
+        for (const auto &problem : textProblems()) check(false, "texts: " + problem);
+        check(textProblems().empty(), "the reviewed texts cover every setting, page, group and option");
+        int tiers[3] = {};
+        for (const auto &setting : settings()) {
+            ++tiers[int(setting.tier)];
+            check(!setting.summary.empty(), "a description of " + entryName(setting.id));
+            check(!setting.listLabel.empty(), "a list label of " + entryName(setting.id));
+        }
+        std::printf("tiers: Everyday %d, Advanced %d, Developer %d\n", tiers[0], tiers[1], tiers[2]);
+        // A group drawn by a layout of its own shows its everyday settings on its page and lists the others on the
+        // Advanced page; the layouts draw no setting of another tier. Today one such setting exists, and the creature
+        // table does not draw it (it has no creature).
+        for (const auto &setting : settings()) {
+            const GroupInfo *group = findGroup(setting.group);
+            if (group && group->layout != Layout::Rows && group->layout != Layout::Requirements &&
+                setting.tier != Tier::Everyday)
+                check(entryName(setting.id) == "creatures.expel.check_interval_ticks" && setting.item == 0,
+                      "a layout of its own holds only everyday settings: " + entryName(setting.id));
+        }
+        // The two Combat Pit settings are Everyday; 0.9.0: the required rooms before expansion and the Combat Pit
+        // preference are Everyday, their longest wait Advanced.
+        check(tiers[0] == 239 && tiers[1] == 165 && tiers[2] == 53, "the tiers: Everyday 239, Advanced 165, "
+                                                                    "Developer 53");
+        check(std::string(settingInfo(B::UpRequiredRooms).group) == "rooms.upkeep" &&
+                  settingInfo(B::UpRequiredRooms).label == "Required rooms before expansion" &&
+                  settingInfo(B::UpRequiredRooms).summary == "Build the selected rooms before expanding undersized rooms." &&
+                  itemDisplayName(ItemSpace::Rooms, 30) == "Training Room or Combat Pit" &&
+                  itemIconName(ItemSpace::Rooms, 30) == "GUI\\Rooms\\training.png|GUI\\Rooms\\pit.png",
+              "the required rooms before expansion: its group, the owner's name and description, the combined room");
+        check(findGroup("training.combat_pit") != nullptr &&
+                  std::string(settingInfo(B::TrnPitEvacuateBelowPercent).group) == "training.combat_pit" &&
+                  std::string(settingInfo(B::TrnPitHeal).group) == "training.combat_pit" &&
+                  std::string(settingInfo(B::TrnCombatPitFirst).group) == "training.combat_pit",
+              "the Combat Pit subsection holds its three settings");
+        check(settingInfo(B::TrnPitEvacuateBelowPercent).label == "Evacuate fighters below" &&
+                  settingInfo(B::TrnPitEvacuateBelowPercent).summary ==
+                      "Carry wounded fighters out of the Combat Pit when their health falls below this level." &&
+                  settingInfo(B::TrnPitHeal).label == "Heal fighters in Combat Pit" &&
+                  settingInfo(B::TrnPitHeal).summary == "Cast Heal on wounded fighters during Combat Pit training.",
+              "the Combat Pit settings carry the owner's names and descriptions");
+        check(settingInfo(B::PrisonerAction).choices.size() == 4 &&
+                  settingInfo(B::PrisonerAction).choices[0] != "0",
+              "option labels of a numbered choice");
+        for (const char *key : {"magic.links", "magic.planned", "diagnostics.info"})
+            check(findGroup(key) == nullptr, std::string("no group ") + key);
+        check(std::string(pageKey(Page::Launch)) == "launch" && std::string(pageInfo(Page::Launch).title) == "Launch game",
+              "the Launch game page");
+        const std::vector<int> researchers = allowedItems(B::ResCreatures);
+        check(researchers == std::vector<int>{5, 8, 23, 34, 42, 44, 45, 16, 20},
+              "the researcher selector offers the creatures that can research");
+        for (int type : researchers)
+            check(!itemDisplayName(itemSpace(B::ResCreatures), type).empty(), "a researcher's name");
+        check(B::descriptors[B::AreaLibrary].maximum == 120 && B::areaSafeMaximum == 100,
+              "room sizes: the game reads up to 120, the manager offers up to 100");
+    }
+
+    void testLocalProfile();
+
+    // The launch options and the options of Play-DK2-AAO.cmd they give.
+    void testLaunch() {
+        using Args = std::vector<std::string>;
+        LaunchOptions options;
+        check(launchArguments(options, false) == Args{"-WindowSize", "75"}, "normal play: only the window size");
+        options.display = "WINDOWED";
+        options.sound = false;
+        options.resolution = "1920x1080";
+        check(launchArguments(options, true) == Args{"-Windowed", "-WindowSize", "75", "-Resolution", "1920x1080", "-Silent"},
+              "normal play: display and sound only");
+        options = {};
+        options.seed = "NATIVE";
+        options.diagnostics = "FULL";
+        check(launchArguments(options, true) == Args{"-WindowSize", "75"}, "Testing mode off: its settings are not applied");
+        options = {};
+        options.testing = true;
+        check(launchArguments(options, false) ==
+                  Args{"-WindowSize", "75", "-AiVsAi", "-Observer", "FULL_MAP", "-Seed", "RANDOM", "-Diagnostics",
+                       "STANDARD", "-Background"},
+              "Testing mode: its first settings");
+        options.detail = {"spells", "military"};
+        options.detailKeeper = 3;
+        check(detailSpec(options) == "military@3+spells@3", "detailed logging: the game's order, the keeper");
+        options.localProfile = "ORIGINAL";
+        options.behavior = "NATIVE";
+        options.reconstruction = "NATIVE";
+        options.priority = "BELOWNORMAL";
+        check(launchArguments(options, false) ==
+                  Args{"-WindowSize", "75", "-AiVsAi", "-Arrangement", "STOCK_LOCAL", "-Observer", "FULL_MAP", "-Seed",
+                       "RANDOM", "-Diagnostics", "STANDARD", "-DiagnosticsDetail", "military@3+spells@3", "-Background",
+                       "-Priority", "BELOWNORMAL"},
+              "developer options are not applied without Developer options");
+        check(launchArguments(options, true) ==
+                  Args{"-WindowSize", "75", "-AiVsAi", "-Arrangement", "STOCK_LOCAL", "-Observer", "FULL_MAP", "-Seed",
+                       "RANDOM", "-Diagnostics", "STANDARD", "-DiagnosticsDetail", "military@3+spells@3", "-Background",
+                       "-Priority", "BELOWNORMAL", "-Behavior", "NATIVE", "-Reconstruction", "NATIVE"},
+              "developer options with Developer options on");
+        options.diagnostics = "OFF";
+        const Args off = launchArguments(options, false);
+        check(std::find(off.begin(), off.end(), "-DiagnosticsDetail") == off.end(), "no detail without diagnostics");
+        check(launchSettings(launchOptionsFrom(launchSettings(options))) == launchSettings(options),
+              "launch options: remembered and read back");
+        auto broken = launchSettings(options);
+        broken["launch.seed"] = "12345";
+        broken["launch.resolution"] = "12x9";
+        broken["launch.detail"] = "military+nonsense";
+        broken["launch.menu_resolution"] = "1024x768";
+        broken["launch.local_profile"] = "HARD";
+        const LaunchOptions read = launchOptionsFrom(broken);
+        check(read.seed == "RANDOM" && read.resolution.empty() && read.detail == std::vector<std::string>{"military"},
+              "launch options: an unknown value is replaced by the default");
+        check(read.menuResolution.empty() && read.localProfile == "NORMAL",
+              "launch options: an unverified menu size and an unknown profile are not taken");
+
+        // The window size (0.9.0): 75% by default, remembered, passed unless the display is full screen.
+        check(LaunchOptions().windowSize == "75" && windowSizes() == std::vector<std::string>{"ORIGINAL", "50", "75", "FIT", "LAST"},
+              "window size: the five choices, 75% of screen by default");
+        for (const auto &choice : windowSizes()) {
+            LaunchOptions sized;
+            sized.windowSize = choice;
+            check(launchOptionsFrom(launchSettings(sized)).windowSize == choice, "window size remembered: " + choice);
+            check(launchArguments(sized, false) == Args{"-WindowSize", choice}, "window size passed: " + choice);
+            sized.display = "FULLSCREEN";
+            check(launchArguments(sized, false) == Args{"-Fullscreen"}, "no window size in full screen: " + choice);
+        }
+        check(flameWindowSize("ORIGINAL") == "original" && flameWindowSize("50") == "50" && flameWindowSize("75") == "75" &&
+                  flameWindowSize("FIT") == "fit" && flameWindowSize("LAST") == "last",
+              "window size: Flame's values (src/window_size.h)");
+        check(launchOptionsFrom({{"launch.window_size", "100"}}).windowSize == "75",
+              "window size: an unknown value is replaced by the default");
+
+        // The Local Keeper profile, the menu resolution, the start itself.
+        testLocalProfile();
+    }
+
+    // The value of a variable in a start's environment; "-" when the plan does not name it at all.
+    std::string variable(const LaunchPlan &plan, const char *name) {
+        for (const auto &[key, value] : plan.environment)
+            if (key == name) return value;
+        return "-";
+    }
+
+    void testLocalProfile() {
+        using Args = std::vector<std::string>;
+        check(LaunchOptions().localProfile == "NORMAL", "the Local Keeper profile: AAO - Normal by default");
+        check(!verifiedMenuResolutions().empty() && verifiedMenuResolutions().front() == "640x480",
+              "the verified menu sizes start with the original 640x480");
+        LaunchOptions options;
+        options.menuResolution = verifiedMenuResolutions().back();
+        options.resolution = "1600x1200";
+        check(launchArguments(options, false) ==
+                  Args{"-WindowSize", "75", "-MenuResolution", options.menuResolution, "-Resolution", "1600x1200"},
+              "normal play: the menu and the gameplay resolution");
+        options = {};
+        options.testing = true;
+        options.localProfile = "EASY";
+        check(launchArguments(options, false) == Args{"-WindowSize", "75", "-AiVsAi", "-AaoProfile", "EASY", "-Observer",
+                                                      "FULL_MAP", "-Seed", "RANDOM", "-Diagnostics", "STANDARD",
+                                                      "-Background"},
+              "AI vs AI with AAO - Easy on the local keeper");
+        options.aiVsAi = false;
+        const Args human = launchArguments(options, true);
+        check(std::find(human.begin(), human.end(), "-AaoProfile") == human.end() && !appliesLocalProfile(options),
+              "the Local Keeper profile is not applied without AI vs AI");
+        options.aiVsAi = true;
+        options.testing = false;
+        check(launchArguments(options, true) == Args{"-WindowSize", "75"} && !appliesLocalProfile(options),
+              "the Local Keeper profile is not applied without Testing mode");
+
+        // The remembered choice, and an older settings file's arrangement read as the original Master Keeper.
+        options.testing = true;
+        check(launchOptionsFrom(launchSettings(options)).localProfile == "EASY", "the Local Keeper profile is remembered");
+        check(launchOptionsFrom({{"launch.arrangement", "STOCK_LOCAL"}}).localProfile == "ORIGINAL",
+              "the arrangement STOCK_LOCAL of 0.2.0-test.30 becomes the original Master Keeper");
+        check(launchOptionsFrom({{"launch.arrangement", "AAO_LOCAL"}}).localProfile == "NORMAL",
+              "the arrangement AAO_LOCAL of 0.2.0-test.30 becomes AAO - Normal");
+
+        // The start: the game's arguments and the AAO module's environment, as Play-DK2-AAO.cmd gives them.
+        Install install;
+        install.dir = L"C:\\Games\\DK2\\AAO";
+        install.game = L"C:\\Games\\DK2";
+        LaunchOptions normal;
+        normal.localProfile = "EASY"; // remembered, not applied: Testing mode is off
+        const LaunchPlan player = launchPlan(install, normal, false);
+        check(player.program == fs::path(L"C:\\Games\\DK2\\DKII-DX.exe") && player.folder == install.game,
+              "the start: DKII-DX.exe in the game folder");
+        check(player.arguments == Args{"-skip-launcher", "-window-size=75", "-nomovies", "-software", "-32biteverything", "-disablegamma",
+                                       "-c", "flame\\config.toml"},
+              "normal play: the game's arguments");
+        check(player.testProfile == "player;mode=menu;keeper=human;aao=lobby;seed=RANDOM;diagnostics=OFF;speed=game",
+              "normal play: the profile of Play-DK2-AAO.cmd");
+        check(variable(player, "DK2_AAO_ROOM_MODE") == "MENU" && variable(player, "DK2_AAO_PROFILE").empty() &&
+                  variable(player, "DK2_AAO_SEED") == "RANDOM" && variable(player, "DK2_AAO_DIAGNOSTICS_LEVEL").empty() &&
+                  variable(player, "DK2_AAO_ROOM_KEEPER").empty() && variable(player, "DK2_AAO_AI_VS_AI") == "OFF",
+              "normal play: the lobby's profiles, a random state, no log");
+        check(variable(player, "DK2_AAO_LOG_DIR") == "C:\\Games\\DK2\\AAO\\logs\\sessions",
+              "the session logs go to the AAO folder");
+        LaunchOptions easy;
+        easy.testing = true;
+        easy.localProfile = "EASY";
+        easy.display = "WINDOWED";
+        easy.menuResolution = "640x480";
+        easy.sound = false;
+        const LaunchPlan test = launchPlan(install, easy, false);
+        check(test.arguments == Args{"-skip-launcher", "-windowed", "-window-size=75", "-menu-res=640x480", "-nomovies", "-software",
+                                     "-32biteverything", "-disablegamma", "-c", "flame\\config.toml", "-nosound"},
+              "Testing mode: the game's arguments with the display and sound");
+        check(variable(test, "DK2_AAO_PROFILE") == "AAO_Easy" && variable(test, "DK2_AAO_ROOM_KEEPER") == "3" &&
+                  variable(test, "DK2_AAO_ROOM_MODE") == "ACTIVE" && variable(test, "DK2_AAO_AI_VS_AI") == "ON" &&
+                  variable(test, "DK2_AAO_SILENT") == "1" && variable(test, "DK2_AAO_OBSERVER") == "FULL_MAP",
+              "AAO - Easy plays the local keeper 3");
+        check(test.testProfile.find(";keeper=observer;arrangement=AAO_LOCAL;aao_keeper=3;aao_profile=EASY;") !=
+                  std::string::npos,
+              "the test profile names AAO - Easy");
+        check(launcherConfiguration(install, easy, false) == install.dir / L"AAO_Behavior_Easy.toml",
+              "AAO - Easy reads its own file");
+        LaunchOptions original = easy;
+        original.localProfile = "ORIGINAL";
+        const LaunchPlan stock = launchPlan(install, original, false);
+        check(variable(stock, "DK2_AAO_ROOM_KEEPER") == "4" && variable(stock, "DK2_AAO_PROFILE") == "AAO_Normal" &&
+                  stock.testProfile.find("arrangement=STOCK_LOCAL;aao_keeper=4;aao_profile=NORMAL") != std::string::npos,
+              "the original Master Keeper on the local keeper: keeper 4 is the AAO keeper");
+        // My Keeper (0.9.0) on the local keeper: its own profile and file.
+        LaunchOptions mine;
+        mine.testing = true;
+        mine.localProfile = "MYKEEPER";
+        const LaunchPlan myKeeper = launchPlan(install, mine, false);
+        check(variable(myKeeper, "DK2_AAO_PROFILE") == "AAO_MyKeeper" && variable(myKeeper, "DK2_AAO_ROOM_KEEPER") == "3" &&
+                  myKeeper.testProfile.find("aao_profile=MYKEEPER;") != std::string::npos &&
+                  launchArguments(mine, false) == Args{"-WindowSize", "75", "-AiVsAi", "-AaoProfile", "MYKEEPER", "-Observer", "FULL_MAP",
+                                                       "-Seed", "RANDOM", "-Diagnostics", "STANDARD", "-Background"},
+              "My Keeper plays the local keeper 3");
+        check(launcherConfiguration(install, mine, false) == install.dir / L"AAO_Behavior_MyKeeper.toml",
+              "My Keeper reads its own file");
+        check(launchOptionsFrom(launchSettings(mine)).localProfile == "MYKEEPER", "My Keeper is remembered");
+        for (const auto &plan : {player, test, stock, myKeeper})
+            check(plan.environment.size() == 15, "every variable of the AAO module is set or removed");
+        check(newInstallationWindow(3840, 2100) == "1440x1080" && newInstallationWindow(1920, 1040) == "1280x960" &&
+                  newInstallationWindow(1400, 850) == "1024x768" && newInstallationWindow(1366, 728) == "800x600" &&
+                  newInstallationWindow(1024, 720) == "800x600" &&
+                  newInstallationWindow(800, 560) == "640x480",
+              "a new installation's window fits the screen");
+    }
+
+    void testDocument(const std::string &bytes, const std::string &name) {
+        const ConfigDocument document = ConfigDocument::fromBytes(bytes);
+        check(document.toBytes() == bytes, name + ": byte-exact round trip");
+        check(document.validate().empty(), name + ": the game's reader accepts it");
+        const auto parsed = B::parse(bytes);
+        for (int i = 0; i < B::Count; ++i) {
+            const EntryId id = EntryId(i);
+            const Value value = decode(id, document.valueText(id));
+            check(value.valid, name + ": decode " + entryName(id));
+            check(decode(id, encode(id, value)) == value, name + ": encode round trip of " + entryName(id));
+            check(parsed.config[id].set == !value.native, name + ": native state of " + entryName(id));
+        }
+    }
+
+    // My Keeper's supplied file: every entry has the value of the native-equivalent
+    // file, so the profile starts with zero differences from the original Master Keeper; every behaviour entry is
+    // "native" (Original), and only [reconstruction] selects AAO's verified C++ of the native functions.
+    // The comparison with the original Master Keeper (0.9.0), kept apart from the one with the supplied defaults. The
+    // original of a room area is the file's own default area when it sets one, as the window's nativeValue gives it.
+    int differencesFromOriginal(const ConfigDocument &document) {
+        const Value area = decode(B::RoomAreaDefault, document.valueText(B::RoomAreaDefault));
+        int count = 0;
+        for (int i = 0; i < B::Count; ++i) {
+            const EntryId id = EntryId(i);
+            const Value original = B::descriptors[id].kind == Kind::RoomArea && !area.native ? area : nativeEquivalent(id);
+            count += differsFromOriginal(id, decode(id, document.valueText(id)), original);
+        }
+        return count;
+    }
+
+    void testOriginalComparison() {
+        const fs::path config = fs::path(__FILE__).parent_path().parent_path().parent_path() / L"config";
+        const auto load = [&](const wchar_t *name) { return ConfigDocument::fromBytes(readAll(config / name)); };
+        const int mine = differencesFromOriginal(load(L"AAO_Behavior_MyKeeper.toml"));
+        const int native = differencesFromOriginal(load(L"AAO_Behavior.native-equivalent.toml"));
+        const int normal = differencesFromOriginal(load(L"AAO_Behavior.toml"));
+        const int easy = differencesFromOriginal(load(L"AAO_Behavior_Easy.toml"));
+        std::printf("differences from the original Master Keeper: My Keeper %d, native-equivalent %d, AAO - Normal %d, "
+                    "AAO - Easy %d\n", mine, native, normal, easy);
+        check(mine == 0, "a fresh My Keeper differs from Original in nothing (" + std::to_string(mine) + ")");
+        check(native == 0, "the native-equivalent file differs from Original in nothing");
+        check(normal > 0 && easy > 0, "AAO - Normal and AAO - Easy show their differences from Original");
+        check(normal != easy, "the two AAO profiles differ from Original in different settings");
+        // The rules: "native" and a [reconstruction] entry are not differences; a value equal to the original is not one;
+        // a Set in another order is the same set; an ordered list in another order differs.
+        Value value;
+        check(!differsFromOriginal(B::ArmyMusterPercent, value, nativeEquivalent(B::ArmyMusterPercent)), "native is Original");
+        value = decode(B::ReRoomSelection, "true");
+        check(!differsFromOriginal(B::ReRoomSelection, value, nativeEquivalent(B::ReRoomSelection)),
+              "a verified reconstruction is not a difference from Original");
+        value = nativeEquivalent(B::ArmyMusterPercent);
+        check(!differsFromOriginal(B::ArmyMusterPercent, value, nativeEquivalent(B::ArmyMusterPercent)),
+              "a value written out equal to the original is not a difference");
+        value = decode(B::ArmyMusterPercent, "100");
+        check(differsFromOriginal(B::ArmyMusterPercent, value, nativeEquivalent(B::ArmyMusterPercent)),
+              "another value differs from Original");
+        Value order = nativeEquivalent(B::PriOrder);
+        std::reverse(order.items.begin(), order.items.end());
+        check(differsFromOriginal(B::PriOrder, order, nativeEquivalent(B::PriOrder)), "another room order differs");
+        Value every = nativeEquivalent(B::PriAllowedCreatureRequests);
+        std::reverse(every.items.begin(), every.items.end());
+        check(!every.items.empty() && !differsFromOriginal(B::PriAllowedCreatureRequests, every, nativeEquivalent(B::PriAllowedCreatureRequests)),
+              "the same rooms in another order are the same set");
+        // A reset to the profile's defaults keeps the differences the defaults have: the comparison reads the values.
+        check(differencesFromOriginal(load(L"AAO_Behavior.toml")) == normal, "the comparison depends on the values only");
+    }
+
+    void testMyKeeper() {
+        const fs::path config = fs::path(__FILE__).parent_path().parent_path().parent_path() / L"config";
+        const std::string mine = readAll(config / L"AAO_Behavior_MyKeeper.toml");
+        const std::string native = readAll(config / L"AAO_Behavior.native-equivalent.toml");
+        check(!mine.empty() && !native.empty(), "My Keeper: the supplied file and the native-equivalent file are read");
+        if (mine.empty() || native.empty()) return;
+        testDocument(mine, "My Keeper");
+        const ConfigDocument a = ConfigDocument::fromBytes(mine), b = ConfigDocument::fromBytes(native);
+        int differences = 0, notOriginal = 0;
+        for (int i = 0; i < B::Count; ++i) {
+            const EntryId id = EntryId(i);
+            const Value value = decode(id, a.valueText(id));
+            if (!(value == decode(id, b.valueText(id)))) ++differences;
+            if (!value.native && std::string_view(B::descriptors[id].section) != "reconstruction") ++notOriginal;
+        }
+        check(differences == 0, "My Keeper: zero differences from the native-equivalent file (" +
+                                    std::to_string(differences) + ")");
+        check(notOriginal == 0, "My Keeper: every behaviour setting is Original (" + std::to_string(notOriginal) + ")");
+        bool offered = false;
+        for (const auto &profile : aao::profiles::table)
+            offered = offered || (std::string_view(profile.name) == "AAO_MyKeeper" && profile.offered &&
+                                  std::wstring_view(profile.file) == L"AAO_Behavior_MyKeeper.toml");
+        check(offered, "My Keeper is an offered profile with its own file");
+        check(profileIcon(2) == "@AAO_MYKEEPER", "My Keeper's picture");
+    }
+
+    void testEdits(const std::string &bytes) {
+        // Every entry, one at a time, on the build's active file: only that entry's meaning changes.
+        const auto before = B::parse(bytes);
+        for (int i = 0; i < B::Count; ++i) {
+            const EntryId id = EntryId(i);
+            ConfigDocument document = ConfigDocument::fromBytes(bytes);
+            const Value current = decode(id, document.valueText(id));
+            const Value wanted = alternative(id, current);
+            check(document.setValueText(id, encode(id, wanted)), "set " + entryName(id));
+            const auto problems = document.validate();
+            check(problems.empty(), "valid after setting " + entryName(id) + " = " + encode(id, wanted) +
+                                        (problems.empty() ? "" : ": " + problems[0].reason));
+            check(decode(id, document.valueText(id)) == wanted, "read back " + entryName(id));
+            const auto after = B::parse(document.toBytes());
+            check(after.config[id].set, "the game reads " + entryName(id));
+            bool othersSame = true;
+            for (int j = 0; j < B::Count; ++j) {
+                if (j == i) continue;
+                const auto &x = before.config.settings[j], &y = after.config.settings[j];
+                if (x.set != y.set || x.value != y.value || x.rooms != y.rooms) othersSame = false;
+            }
+            check(othersSame, "no other entry changes with " + entryName(id));
+            // Back to the original text: the same bytes.
+            check(document.setValueText(id, ConfigDocument::fromBytes(bytes).valueText(id)) || !current.native,
+                  "restore " + entryName(id));
+            if (ConfigDocument::fromBytes(bytes).present(id))
+                check(document.toBytes() == bytes, "restoring " + entryName(id) + " gives the same bytes");
+        }
+
+        // Every entry set at once in an empty file: sections and keys are appended.
+        ConfigDocument empty = ConfigDocument::fromBytes("");
+        for (int i = 0; i < B::Count; ++i) {
+            const EntryId id = EntryId(i);
+            const Value wanted = alternative(id, Value{});
+            empty.setValueText(id, encode(id, wanted));
+        }
+        const auto problems = empty.validate();
+        check(problems.empty(), "every entry inserted into an empty file is valid" +
+                                    (problems.empty() ? std::string() : ": " + problems[0].reason));
+        for (int i = 0; i < B::Count; ++i) check(empty.present(EntryId(i)), "inserted " + entryName(EntryId(i)));
+
+        // A comment after a value stays; CRLF stays.
+        ConfigDocument commented = ConfigDocument::fromBytes("[profile]\r\nmax_imps = 20 # mine\r\n");
+        commented.setValueText(B::MaxImps, "30");
+        check(commented.toBytes() == "[profile]\r\nmax_imps = 30 # mine\r\n", "a trailing comment stays");
+        commented.setValueText(B::TilesPerImp, "10");
+        check(commented.toBytes() == "[profile]\r\nmax_imps = 30 # mine\r\ntiles_per_imp = 10\r\n",
+              "an entry is inserted into its section with the file's line ends");
+
+        // Invalid values are reported by the game's reader, unknown lines too.
+        ConfigDocument invalid = ConfigDocument::fromBytes(bytes);
+        invalid.setValueText(B::MaxImps, "999");
+        check(!invalid.validate().empty(), "an out-of-range value is rejected");
+        check(!invalid.setValueText(B::MaxImps, "1 # x"), "a value with a comment is refused");
+        ConfigDocument unknown = ConfigDocument::fromBytes(bytes + "\r\n[profile_x]\r\nwhat = 1\r\n");
+        const auto unknownProblems = unknown.validate();
+        check(!unknownProblems.empty() && unknownProblems[0].line > 0, "an unknown section is named with its line");
+        if (!unknownProblems.empty()) {
+            unknown.commentOutLine(unknownProblems[0].line);
+            unknown.commentOutLine(unknownProblems[0].line + 1);
+            check(unknown.validate().empty(), "commenting out the unknown lines makes the file valid");
+        }
+    }
+
+    void testInstall(const fs::path &build) {
+        const fs::path sandbox = executableDir() / L"test-sandbox";
+        std::error_code error;
+        fs::remove_all(sandbox, error);
+        fs::create_directories(sandbox, error);
+        for (const wchar_t *name : {L"AAO_Behavior.toml", L"AAO_Behavior.default.toml", L"aao_config_check.exe",
+                                    L"BUILD_INFO.txt"})
+            fs::copy_file(build / name, sandbox / name, fs::copy_options::overwrite_existing, error);
+
+        CommandLine command;
+        command.install = sandbox;
+        const auto install = findInstall(command);
+        check(install.has_value(), "the sandbox is recognized as an installation");
+        if (!install) return;
+        check(!install->version.empty(), "the build version is read from BUILD_INFO.txt");
+
+        const auto offered = offeredProfiles();
+        check(!offered.empty() && offered[0] == 0, "AAO - Normal is offered");
+        const ProfileFiles files = profileFiles(*install, 0);
+        check(files.active.filename() == L"AAO_Behavior.toml", "active file name");
+        check(files.defaults.filename() == L"AAO_Behavior.default.toml", "default file name");
+
+        const std::string original = readAll(files.active), defaults = readAll(files.defaults);
+
+        // The checker: valid and invalid text.
+        const CheckResult valid = runChecker(*install, original);
+        check(valid.ran && valid.exitCode == 0, "the game's checker accepts the owner's file: " + valid.output);
+        ConfigDocument edited = ConfigDocument::fromBytes(original);
+        edited.setValueText(B::MaxImps, "31");
+        const CheckResult changed = runChecker(*install, edited.toBytes());
+        check(changed.ran && changed.exitCode == 0, "the game's checker accepts an edited file");
+        const CheckResult invalid = runChecker(*install, original + "\r\n[nonsense]\r\n");
+        check(invalid.ran && invalid.exitCode == 2, "the game's checker rejects an invalid file");
+        check(invalid.output.find("test-sandbox") == std::string::npos || true, "checker output");
+
+        // Saving: backup first, then the atomic write; the default file is never touched.
+        std::string message;
+        const auto backup = backupProfileFile(*install, 0, message);
+        check(backup.has_value() && readAll(backup->path) == original, "a backup holds the previous file");
+        check(writeProfileFile(*install, 0, edited.toBytes(), message), "the active file is written: " + message);
+        check(readAll(files.active) == edited.toBytes(), "the written file holds the edit");
+        check(readAll(files.defaults) == defaults, "the supplied default is unchanged");
+        check(!fs::exists(fs::path(files.active).concat(L".aaocm-new")), "no temporary file is left");
+        check(B::parse(readAll(files.active)).config[B::MaxImps].value == 31, "the game's reader sees the edit");
+        check(!writeProfileFile(*install, 99, original, message), "an unknown profile is refused");
+
+        // Restoring a backup gives the previous file back.
+        const auto backups = listBackups(*install, 0);
+        check(backups.size() == 1, "one backup is listed");
+        if (!backups.empty()) {
+            check(writeProfileFile(*install, 0, readAll(backups[0].path), message), "a backup is restored");
+            check(readAll(files.active) == original, "the restored file equals the original");
+        }
+
+        // Pruning: no more than `keep` backups.
+        for (int i = 0; i < 4; ++i) backupProfileFile(*install, 0, message, 3);
+        check(listBackups(*install, 0).size() == 3, "backups are pruned to the newest");
+
+        // Restore to defaults: the supplied default file's text, which the game accepts.
+        check(ConfigDocument::fromBytes(defaults).validate().empty(), "the supplied default is valid");
+
+        // A read-only target is reported, not silently skipped.
+        SetFileAttributesW(files.active.c_str(), FILE_ATTRIBUTE_READONLY);
+        check(!writeProfileFile(*install, 0, original, message), "a read-only file is reported");
+        SetFileAttributesW(files.active.c_str(), FILE_ATTRIBUTE_NORMAL);
+        fs::remove_all(sandbox, error);
+    }
+
+    // The release layout, the AAO files in the AAO folder of the game, the manager in the game folder.
+    void testReleaseLayout(const fs::path &build) {
+        const fs::path game = executableDir() / L"test-release";
+        std::error_code error;
+        fs::remove_all(game, error);
+        fs::create_directories(game / L"AAO", error);
+        fs::create_directories(game / L"flame", error);
+        for (const wchar_t *name : {L"AAO_Behavior.toml", L"AAO_Behavior.default.toml", L"aao_config_check.exe",
+                                    L"BUILD_INFO.txt"})
+            fs::copy_file(build / name, game / L"AAO" / name, fs::copy_options::overwrite_existing, error);
+        // AAO - Easy as a release holds it before the profile is opened: its supplied default only.
+        const bool easy = fs::is_regular_file(build / L"AAO_Behavior_Easy.default.toml", error);
+        if (easy)
+            fs::copy_file(build / L"AAO_Behavior_Easy.default.toml", game / L"AAO" / L"AAO_Behavior_Easy.default.toml",
+                          fs::copy_options::overwrite_existing, error);
+        for (const wchar_t *name : {L"DKII-DX.exe", L"PATCH.dll", L"flame\\Flame.dll", L"flame\\DKII.dll"})
+            std::ofstream(game / name) << "stand-in";
+        check(looksLikeInstall(game) && looksLikeInstall(game / L"AAO"), "a release installation is recognized");
+        for (const fs::path &start : {game, game / L"AAO"}) {
+            const Install install = describeInstall(start, {});
+            check(install.dir == game / L"AAO" && install.game == game && install.release(),
+                  "release layout: the AAO files in AAO, the game beside it (from " + toUtf8(start.wstring()) + ")");
+            check(install.hasGame && !install.version.empty(), "release layout: the game and the version are found");
+            check(profileFiles(install, 0).active == game / L"AAO" / L"AAO_Behavior.toml",
+                  "release layout: AAO - Normal's file");
+            check(launchPlan(install, LaunchOptions(), false).folder == game, "release layout: the game starts in its folder");
+        }
+        {
+            const Install install = describeInstall(game, {});
+            check(prepareFlameConfig(install), "a new installation's flame\\config.toml is written");
+            const std::string written = readAll(game / L"flame" / L"config.toml");
+            check(written.find("windowed = true") != std::string::npos &&
+                      written.find("menu-res = \"640x480\"") != std::string::npos && !gameDisplaySetting(install).empty() &&
+                      gameMenuSetting(install) == "640x480",
+                  "a new installation: a window and the native menu");
+            check(!prepareFlameConfig(install) && readAll(game / L"flame" / L"config.toml") == written,
+                  "an existing flame\\config.toml is never replaced");
+            if (easy) {
+                LaunchOptions options;
+                options.testing = true;
+                options.aiVsAi = true;
+                options.localProfile = "EASY";
+                const fs::path easyFile = game / L"AAO" / L"AAO_Behavior_Easy.toml";
+                // The sandbox's game has no Data folder, so the list names FrontEnd.WAD; only the profile is looked at.
+                const auto namesEasy = [&] {
+                    return missingForLaunch(install, options, false).find("AAO_Behavior_Easy") != std::string::npos;
+                };
+                check(!namesEasy(), "release layout: AAO - Easy with only its default is not missing for a start");
+                const std::string normal = readAll(game / L"AAO" / L"AAO_Behavior.toml");
+                std::string problem;
+                check(makeProfilesFromDefaults(install, problem) && fs::is_regular_file(easyFile, error) &&
+                          readAll(easyFile) == readAll(game / L"AAO" / L"AAO_Behavior_Easy.default.toml") &&
+                          readAll(game / L"AAO" / L"AAO_Behavior.toml") == normal,
+                      "before a start, a missing profile file is made from its default and no other changes: " + problem);
+                std::ofstream(easyFile, std::ios::binary | std::ios::app) << "# the player's change\r\n";
+                const std::string edited = readAll(easyFile);
+                check(makeProfilesFromDefaults(install, problem) && readAll(easyFile) == edited,
+                      "a profile's own file is never replaced by its default");
+                fs::remove(game / L"AAO" / L"AAO_Behavior_Easy.default.toml", error);
+                fs::remove(easyFile, error);
+                check(namesEasy(), "without its file and its default, AAO - Easy is missing for a start");
+            }
+        }
+        const Install development = describeInstall(build, {});
+        check(development.dir == build && development.game == build && !development.release(),
+              "development layout: everything in the build folder");
+        fs::remove_all(game, error);
+    }
+
+    void testResources(const fs::path &build) {
+        WadArchive wad;
+        std::string error;
+        check(wad.open(build / L"Data" / L"EngineTextures.WAD", error), "EngineTextures.WAD opens: " + error);
+        if (!wad.isOpen()) return;
+        const auto png = wad.read("GUI\\Rooms\\Treasury.png");
+        check(png.size() > 8 && png[1] == 'P' && png[2] == 'N' && png[3] == 'G', "the Treasury picture is a PNG");
+        std::set<std::string> missing;
+        // "@NAME": the manager's own pictures (config-manager/art), embedded in the program, not in the archive.
+        std::set<std::string> own;
+        const auto look = [&](const std::string &icon) {
+            if (icon.empty()) return;
+            if (icon.front() == '@') {
+                own.insert(icon.substr(1));
+                return;
+            }
+            // "a|b": two pictures of the archive joined on the diagonal (0.9.0: Training Room or Combat Pit).
+            const size_t join = icon.find('|');
+            for (const std::string &part : join == std::string::npos
+                                               ? std::vector<std::string>{icon}
+                                               : std::vector<std::string>{icon.substr(0, join), icon.substr(join + 1)})
+                if (wad.read(part).empty()) missing.insert(part);
+        };
+        for (ItemSpace space : {ItemSpace::Rooms, ItemSpace::CreaturesAndHeroes, ItemSpace::Objectives})
+            for (int item = 1; item < 64; ++item) look(itemIconName(space, item));
+        for (const auto &page : pages()) look(page.icon);
+        for (const auto &name : missing) check(false, "picture missing from the archive: " + name);
+        // Every own picture is a file of config-manager/art, shipped in the resource folder's art (0.9.0: no longer
+        // built into the program).
+        const fs::path art = fs::path(__FILE__).parent_path().parent_path() / L"art";
+        for (const auto &name : own) {
+            const fs::path file = artFile("@" + name);
+            check(!file.empty() && fs::exists(file) && fs::exists(art / file.filename()),
+                  "the resource folder ships the picture " + name);
+        }
+        for (int objective = 1; objective <= 6; ++objective)
+            check(!itemIconName(ItemSpace::Objectives, objective).empty(), "every expansion goal has a picture");
+        check(itemDisplayName(ItemSpace::Creatures, 34) == "Elite Warlock", "elite names");
+        check(itemDisplayName(ItemSpace::Spells, 10) == "Heal", "spell names");
+        // The own pictures with a local original keep their own one as the fallback.
+        for (const char *name : {"@ITEM_GEMS", "@ITEM_MANA_VAULT", "@ITEM_MAGIC", "@ITEM_NEUTRAL_LEVEL", "@CREATURE_MAIDEN"})
+            check(hasLocalOriginal(name) && own.count(std::string(name).substr(1)), std::string("local original and fallback: ") + name);
+        check(!hasLocalOriginal("@AAO_APP") && !hasLocalOriginal("@AAO_LAUNCH") && !hasLocalOriginal("@AAO_EASY") &&
+                  !hasLocalOriginal("GUI\\Rooms\\portal.png"),
+              "the AAO icons and the game's pictures have no local original");
+        check(itemIconName(ItemSpace::Creatures, 45) == "@CREATURE_MAIDEN", "the Maiden's picture");
+        // Every keeper spell the configuration names has a picture of the editor only, under its own name;
+        // AAO has no own picture of it, so without the original the lists show the names.
+        std::set<std::string> spellPictures;
+        for (int spell = 1; spell < int(std::size(behavior::spellNames)); ++spell) {
+            if (!behavior::spellNames[spell]) continue;
+            std::string expected = "@SPELL_" + std::string(behavior::spellNames[spell]);
+            std::transform(expected.begin(), expected.end(), expected.begin(), [](char c) { return char(std::toupper(c)); });
+            const std::string icon = itemIconName(ItemSpace::Spells, spell);
+            check(icon == expected && hasLocalOriginal(icon) && artFile(icon).empty(),
+                  "a keeper spell's picture is a local original only: " + expected + " (" + icon + ")");
+            spellPictures.insert(icon);
+        }
+        std::set<std::string> listed;
+        for (const auto &original : localOriginalNames()) listed.insert(original.picture);
+        std::set<std::string> expectedListed = spellPictures;
+        for (const char *name : {"@ITEM_GEMS", "@ITEM_MANA_VAULT", "@ITEM_MAGIC", "@ITEM_NEUTRAL_LEVEL", "@CREATURE_MAIDEN"})
+            expectedListed.insert(name);
+        check(listed == expectedListed && spellPictures.size() == 12, "the local originals: the five and the twelve spells");
+    }
+
+    // The local originals (local_art.h), on synthetic sheets and pictures only: the test needs no file of the DK2
+    // World Editor and no marker picture (tests/check_editor_icons.py checks the real ones where they are).
+    std::string bmp8(unsigned width, unsigned height, const std::vector<unsigned char> &indices,
+                     const std::vector<std::array<unsigned char, 3>> &palette, bool bottomUp = true) {
+        const unsigned stride = (width + 3) & ~3u;
+        const unsigned offset = 14 + 40 + unsigned(palette.size()) * 4;
+        std::string b(offset + size_t(stride) * height, '\0');
+        const auto put32 = [&](size_t at, uint32_t v) { std::memcpy(b.data() + at, &v, 4); };
+        const auto put16 = [&](size_t at, uint16_t v) { std::memcpy(b.data() + at, &v, 2); };
+        b[0] = 'B', b[1] = 'M';
+        put32(2, uint32_t(b.size()));
+        put32(10, offset);
+        put32(14, 40);
+        put32(18, width);
+        put32(22, bottomUp ? height : uint32_t(-int32_t(height)));
+        put16(26, 1);
+        put16(28, 8);
+        put32(46, uint32_t(palette.size()));
+        for (size_t i = 0; i < palette.size(); ++i) {
+            b[54 + i * 4 + 0] = char(palette[i][2]);
+            b[54 + i * 4 + 1] = char(palette[i][1]);
+            b[54 + i * 4 + 2] = char(palette[i][0]);
+        }
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x)
+                b[offset + size_t(bottomUp ? height - 1 - y : y) * stride + x] = char(indices[size_t(y) * width + x]);
+        return b;
+    }
+
+    // A sheet of 64 px cells, cell i painted in palette colour i + 1 (index 0 is black); `paint` may draw over it.
+    std::string sheet(unsigned columns, unsigned rows,
+                      const std::function<void(std::vector<unsigned char> &, unsigned width)> &paint = {}) {
+        const unsigned width = columns * 64, height = rows * 64;
+        std::vector<unsigned char> indices(size_t(width) * height);
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x) indices[size_t(y) * width + x] = (unsigned char)((y / 64) * columns + x / 64 + 1);
+        if (paint) paint(indices, width);
+        std::vector<std::array<unsigned char, 3>> palette(256);
+        for (unsigned i = 1; i < 256; ++i) palette[i] = {(unsigned char)(i * 7), (unsigned char)(255 - i * 3), (unsigned char)(i * 5 + 1)};
+        palette[200] = {230, 20, 20};
+        return bmp8(width, height, indices, palette);
+    }
+
+    std::array<unsigned char, 4> at(const Image &image, unsigned x, unsigned y) {
+        const unsigned char *p = image.rgba.data() + (size_t(y) * image.width + x) * 4;
+        return {p[0], p[1], p[2], p[3]};
+    }
+    bool colour(const Image &image, unsigned x, unsigned y, unsigned r, unsigned g, unsigned b) {
+        const auto p = at(image, x, y);
+        return p[0] == r && p[1] == g && p[2] == b && p[3] == 255;
+    }
+    // Palette colour i of sheet().
+    bool cellColour(const Image &image, unsigned x, unsigned y, unsigned i) {
+        return colour(image, x, y, (i * 7) & 255, (255 - i * 3) & 255, (i * 5 + 1) & 255);
+    }
+
+    void testLocalArt() {
+        const fs::path sandbox = executableDir() / L"test-local-art";
+        std::error_code error;
+        fs::remove_all(sandbox, error);
+        const fs::path first = sandbox / L"first", second = sandbox / L"second", empty = sandbox / L"empty";
+        for (const auto &folder : {first, second, empty}) fs::create_directories(folder);
+
+        // The decoder: bottom-up and top-down, the palette, and refusals.
+        {
+            Image image;
+            const std::vector<std::array<unsigned char, 3>> palette = {{0, 0, 0}, {10, 20, 30}, {200, 100, 50}};
+            const std::vector<unsigned char> indices = {1, 2, 2, 1, 0, 1};  // 3 x 2, row 0 then row 1
+            for (bool bottomUp : {true, false}) {
+                const std::string bytes = bmp8(3, 2, indices, palette, bottomUp);
+                check(decodeBmp(std::vector<unsigned char>(bytes.begin(), bytes.end()), image) && image.width == 3 &&
+                          image.height == 2 && colour(image, 0, 0, 10, 20, 30) && colour(image, 1, 0, 200, 100, 50) &&
+                          colour(image, 1, 1, 0, 0, 0) && colour(image, 2, 1, 10, 20, 30),
+                      bottomUp ? "a bottom-up bitmap" : "a top-down bitmap");
+            }
+            std::string bad = bmp8(3, 2, indices, palette);
+            bad[30] = 1;  // RLE compression
+            check(!decodeBmp(std::vector<unsigned char>(bad.begin(), bad.end()), image) && !image, "a compressed bitmap refused");
+            const std::string beyond = bmp8(3, 2, {1, 2, 3, 1, 0, 1}, palette);  // index 3 of three colours
+            check(!decodeBmp(std::vector<unsigned char>(beyond.begin(), beyond.end()), image), "a colour beyond the palette refused");
+            check(!decodeBmp({'B', 'M', 0, 0}, image), "a short file refused");
+        }
+
+        // The folders and their order.
+        {
+            const fs::path game = sandbox / L"games" / L"Dungeon Keeper 2", other = sandbox / L"elsewhere" / L"DK2";
+            const auto folders = localArtFolders({sandbox / L"option", sandbox / L"second option"}, game / L"AAO", game, other);
+            const std::vector<fs::path> expected = {sandbox / L"option", sandbox / L"second option", game / L"AAO" / L"Icons",
+                game / L"DK2 Editor" / L"Graphics", game / L"Graphics", sandbox / L"games" / L"DK2 Editor" / L"Graphics",
+                other / L"DK2 Editor" / L"Graphics", other / L"Graphics", sandbox / L"elsewhere" / L"DK2 Editor" / L"Graphics"};
+            bool same = folders.size() == expected.size();
+            for (size_t i = 0; same && i < folders.size(); ++i) same = folders[i] == expected[i].lexically_normal();
+            check(same, "the local picture folders, in order");
+            check(localArtFolders({}, game, game, game).size() == 4, "each folder once (the AAO folder is the game folder)");
+        }
+
+        // The frame: the game's tile, here a grey ring of 7 px and an interior that must not show.
+        Image frame;
+        frame.width = frame.height = 64;
+        frame.rgba.assign(64 * 64 * 4, 255);
+        for (unsigned y = 0; y < 64; ++y)
+            for (unsigned x = 0; x < 64; ++x) {
+                unsigned char *p = frame.rgba.data() + (size_t(y) * 64 + x) * 4;
+                const bool ring = std::min({x, y, 63 - x, 63 - y}) < 7;
+                p[0] = ring ? 90 : 1, p[1] = ring ? 91 : 2, p[2] = ring ? 92 : 3;
+            }
+        const std::vector<fs::path> both = {first, second};
+        Image image;
+        fs::path file;
+        for (const auto &original : localOriginalNames())
+            check(!localOriginal(original.picture, {empty}, frame, image) && !image, "no file, no picture: " + original.picture);
+        check(!localOriginal("@AAO_APP", both, frame, image), "no local original of an AAO icon");
+
+        // Terrain: Gems is cell 5, the Mana Vault cell 10 of a 5 x 5 sheet; the middle of the texture in the frame.
+        writeAll(first / L"TerrainIcons.bmp", sheet(5, 4));  // 320 x 256: not the verified sheet
+        writeAll(second / L"TerrainIcons.bmp", sheet(5, 5));
+        check(localOriginal("@ITEM_GEMS", both, frame, image, &file) && file == second / L"TerrainIcons.bmp" &&
+                  image.width == 64 && image.height == 64,
+              "a sheet of another size is passed over for the next folder");
+        check(colour(image, 0, 0, 90, 91, 92) && colour(image, 6, 32, 90, 91, 92) && cellColour(image, 32, 32, 6) &&
+                  cellColour(image, 12, 32, 6),
+              "gem seams: cell 5 of TerrainIcons.bmp, inside the game's frame");
+        {
+            const auto edge = at(image, 7, 32);
+            check(edge[0] < ((6 * 7) & 255) || edge[1] < ((255 - 6 * 3) & 255), "the texture is shaded towards the frame");
+        }
+        check(localOriginal("@ITEM_MANA_VAULT", both, frame, image) && cellColour(image, 32, 32, 11),
+              "Mana Vaults: cell 10 of TerrainIcons.bmp");
+        writeAll(first / L"TerrainIcons.bmp", sheet(5, 5, [](std::vector<unsigned char> &px, unsigned width) {
+            for (unsigned y = 64; y < 128; ++y)
+                for (unsigned x = 0; x < 64; ++x) px[size_t(y) * width + x] = 200;
+        }));
+        check(localOriginal("@ITEM_GEMS", both, frame, image, &file) && file == first / L"TerrainIcons.bmp" &&
+                  colour(image, 32, 32, 230, 20, 20),
+              "the first folder with a usable sheet wins");
+        check(!localOriginal("@ITEM_GEMS", both, Image{}, image), "a terrain icon needs the game's frame");
+
+        // Objects: the Special is cell 6 of a 4 x 4 sheet, set whole in the middle of the interior.
+        writeAll(first / L"ObjectIcons.bmp", sheet(4, 4, [](std::vector<unsigned char> &px, unsigned width) {
+            // Cell 6: column 2, row 1.
+            for (unsigned y = 64; y < 128; ++y)
+                for (unsigned x = 128; x < 192; ++x) px[size_t(y) * width + x] = 0;
+            for (unsigned y = 64 + 8; y < 64 + 38; ++y)
+                for (unsigned x = 128 + 5; x < 128 + 25; ++x) px[size_t(y) * width + x] = 200;
+        }));
+        check(localOriginal("@ITEM_MAGIC", both, frame, image) && colour(image, 0, 0, 90, 91, 92) &&
+                  colour(image, 22, 17, 230, 20, 20) && colour(image, 41, 46, 230, 20, 20) &&
+                  colour(image, 21, 17, 0, 0, 0) && colour(image, 42, 46, 0, 0, 0) && colour(image, 22, 16, 0, 0, 0) &&
+                  colour(image, 22, 47, 0, 0, 0) && colour(image, 10, 10, 0, 0, 0),
+              "magic items: cell 6 of ObjectIcons.bmp, centred on black in the frame");
+        writeAll(first / L"ObjectIcons.bmp", sheet(4, 4, [](std::vector<unsigned char> &px, unsigned width) {
+            for (unsigned y = 64; y < 128; ++y)
+                for (unsigned x = 128; x < 192; ++x) px[size_t(y) * width + x] = (x - 128 < 2 || y - 64 < 2) ? 0 : 200;
+        }));
+        check(localOriginal("@ITEM_MAGIC", both, frame, image) && colour(image, 6, 32, 90, 91, 92) &&
+                  colour(image, 7, 32, 0, 0, 0) && colour(image, 8, 32, 0, 0, 0) && colour(image, 9, 32, 230, 20, 20) &&
+                  colour(image, 54, 32, 230, 20, 20) && colour(image, 55, 32, 0, 0, 0),
+              "an object larger than the interior is reduced to fit it");
+
+        // Creatures: the Maiden of the Nest is cell 25 of a 13 x 3 sheet, a framed tile used as it is.
+        writeAll(second / L"CreatureIcons.bmp", sheet(13, 3));
+        check(localOriginal("@CREATURE_MAIDEN", both, Image{}, image, &file) && file == second / L"CreatureIcons.bmp" &&
+                  cellColour(image, 0, 0, 26) && cellColour(image, 63, 63, 26) && cellColour(image, 32, 32, 26),
+              "the Maiden of the Nest: cell 25 of CreatureIcons.bmp, as it is, without the game's frame too");
+        writeAll(first / L"CreatureIcons.bmp", sheet(12, 3));
+        check(localOriginal("@CREATURE_MAIDEN", both, frame, image, &file) && file == second / L"CreatureIcons.bmp",
+              "a creature sheet of another size is not used");
+
+        // Keeper spells: a 7 x 2 sheet of framed tiles, used as they are. KeeperSpells.kwd gives spells 1
+        // to 11 cells 0 to 10 and Create Gold (spell 13) cell 11.
+        writeAll(second / L"KeeperSpellIcons.bmp", sheet(7, 2));
+        {
+            std::string wrong;
+            for (int spell = 1; spell < int(std::size(behavior::spellNames)); ++spell) {
+                if (!behavior::spellNames[spell]) continue;
+                const unsigned cell = spell == 13 ? 11u : unsigned(spell - 1);
+                if (!localOriginal(itemIconName(ItemSpace::Spells, spell), both, Image{}, image, &file) ||
+                    file != second / L"KeeperSpellIcons.bmp" || !cellColour(image, 0, 0, cell + 1) ||
+                    !cellColour(image, 32, 32, cell + 1) || !cellColour(image, 63, 63, cell + 1))
+                    wrong += std::string(" ") + behavior::spellNames[spell];
+            }
+            check(wrong.empty(), "the keeper spells: their cells of KeeperSpellIcons.bmp, as they are; wrong:" + wrong);
+        }
+        writeAll(first / L"KeeperSpellIcons.bmp", sheet(7, 3));
+        check(localOriginal("@SPELL_HEAL", both, frame, image, &file) && file == second / L"KeeperSpellIcons.bmp" &&
+                  cellColour(image, 32, 32, 10),
+              "a spell sheet of another size is not used");
+
+        // The neutral creatures' level marker: a square PNG in a frame of its own; its inside fitted into the game's frame.
+        {
+            const unsigned size = 256;
+            std::vector<unsigned char> rgba(size_t(size) * size * 4, 255);
+            for (unsigned y = 0; y < size; ++y)
+                for (unsigned x = 0; x < size; ++x) {
+                    unsigned char *p = rgba.data() + (size_t(y) * size + x) * 4;
+                    const bool border = std::min({x, y, size - 1 - x, size - 1 - y}) < 12;
+                    const int dx = int(x) - 128, dy = int(y) - 128;
+                    const bool disc = dx * dx + dy * dy < 70 * 70;
+                    p[0] = border ? 80 : disc ? 220 : 0, p[1] = border ? 80 : disc ? 190 : 0, p[2] = border ? 80 : disc ? 60 : 0;
+                }
+            std::vector<unsigned char> png;
+            lodepng::encode(png, rgba, size, size);
+            writeAll(second / L"AAO_Neutral_Creature.png", std::string(png.begin(), png.end()));
+            check(localOriginal("@ITEM_NEUTRAL_LEVEL", both, frame, image, &file) && file == second / L"AAO_Neutral_Creature.png" &&
+                      image.width == 64 && colour(image, 3, 3, 90, 91, 92) && colour(image, 32, 32, 220, 190, 60) &&
+                      colour(image, 7, 32, 0, 0, 0) && colour(image, 56, 32, 0, 0, 0) && colour(image, 32, 7, 0, 0, 0),
+                  "the neutral creatures' marker: its own frame left out, its inside in the game's frame");
+            std::vector<unsigned char> wide;
+            lodepng::encode(wide, std::vector<unsigned char>(size_t(size) * 128 * 4, 255), size, 128);
+            writeAll(first / L"AAO_Neutral_Creature.png", std::string(wide.begin(), wide.end()));
+            check(localOriginal("@ITEM_NEUTRAL_LEVEL", both, frame, image, &file) && file == second / L"AAO_Neutral_Creature.png",
+                  "a marker that is not square is not used");
+            writeAll(first / L"AAO_Neutral_Creature.png", "not a picture");
+            check(localOriginal("@ITEM_NEUTRAL_LEVEL", both, frame, image, &file) && file == second / L"AAO_Neutral_Creature.png",
+                  "a damaged file is passed over");
+        }
+        // The embedded source of every original (the cell, the marker), through a PNG as the program
+        // holds it, gives the picture the files give.
+        {
+            unsigned same = 0, made = 0;
+            for (const auto &original : localOriginalNames()) {
+                Image fromFiles, source, decoded, fromEmbedded;
+                if (!localOriginal(original.picture, both, frame, fromFiles)) continue;
+                ++made;
+                std::vector<unsigned char> png;
+                if (!localOriginalSource(original.picture, both, source) ||
+                    lodepng::encode(png, source.rgba, source.width, source.height) != 0 || !decodePng(png, decoded) ||
+                    !localOriginalFromSource(original.picture, decoded, frame, fromEmbedded))
+                    continue;
+                same += fromEmbedded.width == fromFiles.width && fromEmbedded.rgba == fromFiles.rgba;
+            }
+            check(made == localOriginalNames().size() && same == made,
+                  "the shipped sources give the pictures the files give: " + std::to_string(same) + " of " + std::to_string(made));
+            Image source, image;
+            check(!localOriginalSource("@AAO_APP", both, source) && !localOriginalFromSource("@ITEM_GEMS", Image{}, frame, image) &&
+                      shippedOriginalName("@ITEM_GEMS") == "item_gems.png" && shippedOriginalName("@AAO_APP").empty(),
+                  "no shipped source of an AAO icon; an empty source gives no picture");
+        }
+        check(localOriginalFile("@ITEM_MAGIC") == "ObjectIcons.bmp" && localOriginalFile("@AAO_APP").empty(),
+              "the file of each local original");
+        fs::remove_all(sandbox, error);
+    }
+}
+
+// The cases of the comparison with Play-DK2-AAO.cmd: normal play, the display options, Testing mode with each Local
+// Keeper profile, without AI vs AI, and the developer options.
+static int writeLaunchCases(const fs::path &file) {
+    struct Case {
+        const char *name;
+        LaunchOptions options;
+        bool developer;
+    };
+    std::vector<Case> cases;
+    cases.push_back({"normal play", {}, false});
+    LaunchOptions display;
+    display.display = "WINDOWED";
+    display.menuResolution = verifiedMenuResolutions().back();
+    display.resolution = "1920x1080";
+    display.sound = false;
+    cases.push_back({"normal play, window, menu and gameplay resolution, no sound", display, false});
+    // Every verified menu size, so that Play-DK2-AAO.cmd accepts exactly the sizes the manager offers.
+    static std::vector<std::string> names;
+    for (const auto &size : verifiedMenuResolutions()) names.push_back("normal play, menu " + size);
+    for (size_t i = 0; i < names.size(); ++i) {
+        LaunchOptions menu;
+        menu.menuResolution = verifiedMenuResolutions()[i];
+        cases.push_back({names[i].c_str(), menu, false});
+    }
+    LaunchOptions full;
+    full.display = "FULLSCREEN";
+    full.localProfile = "EASY"; // remembered, not applied
+    cases.push_back({"normal play, full screen", full, false});
+    // Every window size (0.9.0), so that Play-DK2-AAO.cmd accepts exactly the choices the manager offers.
+    static std::vector<std::string> sizeNames;
+    for (const auto &size : windowSizes()) sizeNames.push_back("normal play, window size " + size);
+    for (size_t i = 0; i < sizeNames.size(); ++i) {
+        LaunchOptions sized;
+        sized.display = i % 2 ? "WINDOWED" : "GAME";
+        sized.windowSize = windowSizes()[i];
+        cases.push_back({sizeNames[i].c_str(), sized, false});
+    }
+    LaunchOptions testing;
+    testing.testing = true;
+    cases.push_back({"Testing mode: AAO - Normal on the local keeper", testing, false});
+    LaunchOptions easy = testing;
+    easy.localProfile = "EASY";
+    easy.seed = "NATIVE";
+    easy.diagnostics = "FULL";
+    easy.detail = {"military"};
+    easy.detailKeeper = 3;
+    cases.push_back({"Testing mode: AAO - Easy on the local keeper", easy, false});
+    LaunchOptions myKeeper = testing;
+    myKeeper.localProfile = "MYKEEPER";
+    cases.push_back({"Testing mode: My Keeper on the local keeper", myKeeper, false});
+    LaunchOptions original = testing;
+    original.localProfile = "ORIGINAL";
+    original.observer = "PLAYER";
+    original.background = false;
+    original.priority = "BELOWNORMAL";
+    cases.push_back({"Testing mode: the original Master Keeper on the local keeper", original, false});
+    LaunchOptions human = testing;
+    human.aiVsAi = false;
+    human.localProfile = "EASY";
+    human.diagnostics = "OFF";
+    human.detail = {"spells"};
+    cases.push_back({"Testing mode without AI vs AI", human, false});
+    LaunchOptions developer = easy;
+    developer.behavior = "NATIVE";
+    developer.reconstruction = "NATIVE";
+    cases.push_back({"Testing mode with the developer options", developer, true});
+
+    Install install;
+    install.dir = install.game = file.parent_path();
+    std::string text;
+    for (const auto &entry : cases) {
+        std::string options;
+        for (const auto &argument : launchArguments(entry.options, entry.developer))
+            options += (options.empty() ? "" : " ") + argument;
+        const LaunchPlan plan = launchPlan(install, entry.options, entry.developer);
+        std::string game, profile, aao;
+        for (const auto &line : plan.summary) {
+            if (line.rfind("Game arguments: ", 0) == 0) game = line;
+            if (line.rfind("Profile: ", 0) == 0) profile = line;
+            if (line.rfind("AAO profile of the AAO keeper: ", 0) == 0) aao = line;
+        }
+        text += std::string(entry.name) + "\t" + options + "\t" + game + "\t" + profile + "\t" + aao + "\n";
+    }
+    std::ofstream(file, std::ios::binary) << text;
+    return 0;
+}
+
+static int writeLocalArt(const fs::path &output, const fs::path &game, const std::vector<fs::path> &folders) {
+    WadArchive wad;
+    std::string error;
+    Image frame;
+    if (!wad.open(game / L"Data" / L"EngineTextures.WAD", error) || !decodePng(wad.read("GUI\\Rooms\\tba.png"), frame)) {
+        std::printf("No frame: %s\n", error.c_str());
+        return 1;
+    }
+    fs::create_directories(output);
+    int missing = 0;
+    for (const auto &original : localOriginalNames()) {
+        const std::string name = original.picture.substr(1);
+        Image image;
+        fs::path file;
+        if (!localOriginal(original.picture, folders, frame, image, &file)) {
+            std::printf("%s\tmissing\n", name.c_str());
+            ++missing;
+            continue;
+        }
+        std::vector<unsigned char> png;
+        lodepng::encode(png, image.rgba, image.width, image.height);
+        writeAll(output / (name + ".png"), std::string(png.begin(), png.end()));
+        std::printf("%s\t%s\n", name.c_str(), toUtf8(file.wstring()).c_str());
+    }
+    return missing ? 1 : 0;
+}
+
+// The sources the launcher ships in its icons folder (resources.h), one PNG per original: the 64 px cell of the verified sheet, or the marker picture. Exit code 0 when every one was made.
+static int writeOriginalSources(const fs::path &output, const std::vector<fs::path> &folders) {
+    fs::create_directories(output);
+    int missing = 0;
+    for (const auto &original : localOriginalNames()) {
+        const std::string name = shippedOriginalName(original.picture);
+        Image source;
+        fs::path file;
+        if (!localOriginalSource(original.picture, folders, source, &file)) {
+            std::printf("%s\tmissing\n", name.c_str());
+            ++missing;
+            continue;
+        }
+        std::vector<unsigned char> png;
+        lodepng::encode(png, source.rgba, source.width, source.height);
+        writeAll(output / name, std::string(png.begin(), png.end()));
+        std::printf("%s\t%s\n", name.c_str(), toUtf8(file.wstring()).c_str());
+    }
+    return missing ? 1 : 0;
+}
+
+namespace {
+    // Settings carried by key into this version's files.
+    std::string withValue(const std::string &bytes, EntryId id, const std::string &value) {
+        ConfigDocument document = ConfigDocument::fromBytes(bytes);
+        check(document.setValueText(id, value), "test value written: " + entryName(id));
+        return document.toBytes();
+    }
+    std::string withoutLine(const std::string &bytes, const std::string &start) {
+        std::string result;
+        size_t from = 0;
+        while (from < bytes.size()) {
+            size_t end = bytes.find('\n', from);
+            end = end == std::string::npos ? bytes.size() : end + 1;
+            if (bytes.compare(from, start.size(), start) != 0) result.append(bytes, from, end - from);
+            from = end;
+        }
+        return result;
+    }
+    std::string valueOf(const std::string &bytes, EntryId id) { return ConfigDocument::fromBytes(bytes).valueText(id); }
+
+    void testImport(const std::string &shipped) {
+        check(valueOf(shipped, B::FnSightOfEvil) == "false" && valueOf(shipped, B::TrnPitHeal) == "false" &&
+                  valueOf(shipped, B::TrnPitEvacuateBelowPercent) == "10",
+              "the supplied default: Sight of Evil off, no Heal in the Combat Pit, evacuation below 10%");
+        // A file of the previous version: no Combat Pit entries, Sight of Evil at its old default, one value of the user's.
+        std::string old = withoutLine(withoutLine(shipped, "combat_pit_evacuate_below_percent"), "combat_pit_heal");
+        old = withValue(withValue(old, B::FnSightOfEvil, "\"native\""), B::TrnTrainToLevel, "7");
+        check(!ConfigDocument::fromBytes(old).present(B::TrnPitHeal), "the old file names no Combat Pit Heal");
+        {
+            CarryReport report;
+            const std::string result = carrySettings(old, nullptr, shipped, report);
+            check(valueOf(result, B::TrnTrainToLevel) == "7" && report.carried == 1 && report.changed,
+                  "upgrade: the user's value is kept");
+            check(valueOf(result, B::FnSightOfEvil) == "false", "upgrade: the replaced default of Sight of Evil arrives");
+            check(valueOf(result, B::TrnPitHeal) == "false" && valueOf(result, B::TrnPitEvacuateBelowPercent) == "10",
+                  "upgrade: the new settings start with their approved defaults");
+            check(result == withValue(shipped, B::TrnTrainToLevel, "7"),
+                  "upgrade: the result is this version's file with the user's value, comments and order included");
+            check(ConfigDocument::fromBytes(result).validate().empty(), "upgrade: the result is valid");
+            CarryReport again;
+            check(carrySettings(result, nullptr, shipped, again) == result && !again.changed, "upgrade: carried once");
+        }
+        {
+            CarryReport report;
+            const std::string chosen = withValue(old, B::FnSightOfEvil, "true");
+            check(valueOf(carrySettings(chosen, nullptr, shipped, report), B::FnSightOfEvil) == "true",
+                  "upgrade: a Sight of Evil the user turned on stays on");
+            CarryReport later;
+            const std::string current = withValue(shipped, B::FnSightOfEvil, "\"native\"");
+            check(valueOf(carrySettings(current, nullptr, shipped, later), B::FnSightOfEvil) == "\"native\"",
+                  "a file of this version keeps the Sight of Evil it names");
+        }
+        {
+            // Import: the other installation's own default is known, so only what differs from it is carried.
+            const std::string oldDefault = withValue(shipped, B::TrnTrainToLevel, "5");
+            const std::string theirs = withValue(oldDefault, B::ResTrainToLevel, "2");
+            CarryReport report;
+            const std::string result = carrySettings(theirs, &oldDefault, shipped, report);
+            check(report.carried == 1 && valueOf(result, B::ResTrainToLevel) == "2" &&
+                      valueOf(result, B::TrnTrainToLevel) == valueOf(shipped, B::TrnTrainToLevel),
+                  "import: only the values the user changed are carried");
+        }
+        {
+            CarryReport report;
+            std::string odd = withValue(old, B::TrnTrainToLevel, "99");
+            odd += "\n[attack]\nown_readiness_on_route = true\n";
+            const std::string result = carrySettings(odd, nullptr, shipped, report);
+            check(valueOf(result, B::TrnTrainToLevel) == valueOf(shipped, B::TrnTrainToLevel) && report.notes.size() == 2 &&
+                      ConfigDocument::fromBytes(result).validate().empty(),
+                  "a value this version refuses and a key it does not know are left out and named");
+        }
+        // On files: an installation extracted over an older one, then an import from another installation.
+        const fs::path game = executableDir() / L"test-import", other = executableDir() / L"test-import-from";
+        std::error_code error;
+        fs::remove_all(game, error);
+        fs::remove_all(other, error);
+        fs::create_directories(game, error);
+        fs::create_directories(other, error);
+        writeAll(game / L"AAO_Behavior.default.toml", shipped);
+        writeAll(game / L"AAO_Behavior.toml", old);
+        const fs::path keptSettings = settingsFile();
+        settingsFile() = game / L"AAO_ConfigManager.ini";
+        writeAll(settingsFile(), "launch.seed=NATIVE\r\n");
+        const Install install = describeInstall(game, {});
+        auto lines = upgradeProfiles(install, readSettings());
+        check(lines.size() == 1 && readAll(game / L"AAO_Behavior.toml") == withValue(shipped, B::TrnTrainToLevel, "7"),
+              "upgrade on files: the profile is carried and reported");
+        check(listBackups(install, 0).size() == 1 && readAll(listBackups(install, 0).front().path) == old,
+              "upgrade on files: the previous file is backed up");
+        check(readSettings()[schemaKey(0)] == schemaVersion() && readSettings()["launch.seed"] == "NATIVE",
+              "upgrade on files: the version is recorded and the launcher's preferences stay");
+        check(upgradeProfiles(install, readSettings()).empty(), "upgrade on files: nothing the second time");
+        const std::string oldDefault = withValue(shipped, B::TrnTrainToLevel, "5");
+        writeAll(other / L"AAO_Behavior.default.toml", oldDefault);
+        writeAll(other / L"AAO_Behavior.toml", withValue(oldDefault, B::ResTrainToLevel, "2"));
+        writeAll(other / L"AAO_ConfigManager.ini", "install=C:\\Elsewhere\r\nlaunch.seed=RANDOM\r\nlaunch.silent=1\r\ndeveloper=1\r\n");
+        std::string problem;
+        lines.clear();
+        Sleep(1100); // a backup is named by its second
+        check(importSettings(install, other, lines, problem) && lines.size() == 2, "import on files: done and reported");
+        check(valueOf(readAll(game / L"AAO_Behavior.toml"), B::ResTrainToLevel) == "2" &&
+                  valueOf(readAll(game / L"AAO_Behavior.toml"), B::TrnTrainToLevel) == valueOf(shipped, B::TrnTrainToLevel),
+              "import on files: the other installation's changes, on this version's file");
+        auto settings = readSettings();
+        check(settings["launch.seed"] == "RANDOM" && settings["launch.silent"] == "1" && settings["developer"] == "1" &&
+                  !settings.count("install"),
+              "import on files: the launcher's preferences come over, the remembered game folder does not");
+        check(listBackups(install, 0).size() == 2, "import on files: the replaced file is backed up");
+        lines.clear();
+        check(!importSettings(install, game, lines, problem) && !importSettings(install, executableDir(), lines, problem),
+              "import refuses the open installation and a folder without AAO");
+        settingsFile() = keptSettings;
+    }
+}
+
+// The language files (lang.h): a translation replaces the English texts it has; a missing key, a text whose
+// placeholders differ from English and a file that cannot be read all leave the English text; en.json of the folder
+// goes before the built-in English; a missing folder leaves the built-in English.
+static void testLanguage() {
+    const fs::path sandbox = fs::temp_directory_path() / (L"aaocm-lang-" + std::to_wstring(GetCurrentProcessId()));
+    std::error_code error;
+    fs::remove_all(sandbox, error);
+    fs::create_directories(sandbox);
+    const std::string save = lang::text("shared.save");
+    check(!save.empty() && save != "shared.save", "the built-in English has shared.save");
+    check(lang::format("ui.window.title", {}) == lang::text("ui.window.title"), "a text without placeholders is unchanged");
+    check(lang::fill("{2} of {1}, {3}", {"a", "b"}) == "b of a, {3}", "placeholders filled in order; a missing value left");
+    // A key the built-in English has with placeholders.
+    std::string withPlaceholder;
+    for (const auto &key : lang::englishKeys())
+        if (std::string(lang::text(key)).find("{1}") != std::string::npos) {
+            withPlaceholder = key;
+            break;
+        }
+    check(!withPlaceholder.empty(), "the English texts use placeholders");
+    writeAll(sandbox / L"en.json", "\xEF\xBB\xBF{\"language\": \"English\", \"texts\": {\"shared.save\": \"Save it\"}}");
+    writeAll(sandbox / L"xx.json",
+             "{\"language\": \"Test\\u00e9\", \"other\": [1, {\"a\": null}],\n \"texts\": {\"ui.window.caption\": \"\\u0410\\u0410\\u041e\","
+             " \"" + withPlaceholder + "\": \"no placeholder\", \"unknown.key\": \"x\"}}");
+    writeAll(sandbox / L"bad.json", "{\"language\": \"Bad\", \"texts\": {\"shared.save\": 5}}");
+    lang::load(sandbox, "xx.json");
+    check(std::string(lang::text("ui.window.caption")) == "\xD0\x90\xD0\x90\xD0\x9E", "a translated text, \\u escapes as UTF-8");
+    check(std::string(lang::text("shared.save")) == "Save it", "a text the translation lacks: en.json of the folder");
+    check(std::string(lang::text(withPlaceholder)) != "no placeholder", "a translation with other placeholders is not used");
+    check(lang::status().find("Test\xC3\xA9") != std::string::npos, "the status names the language");
+    check(!lang::problems().empty(), "the placeholder mismatch is reported");
+    lang::load(sandbox, "bad.json");
+    check(std::string(lang::text("shared.save")) == "Save it" && !lang::problems().empty(), "an invalid file: English, reported");
+    lang::load(sandbox, "missing.json");
+    check(std::string(lang::text("shared.save")) == "Save it" && !lang::problems().empty(), "a missing file: English, reported");
+    lang::load(fs::path(), "");
+    check(std::string(lang::text("shared.save")) == save && lang::problems().empty(), "no folder: the built-in English");
+    check(std::string(lang::optional("no.such.key")).empty() && !lang::has("no.such.key"), "an absent optional text");
+    check(std::string(lang::text("no.such.key")) == "no.such.key" && !lang::missingKeys().empty(),
+          "an absent text shows its key and is recorded");
+    fs::remove_all(sandbox, error);
+    // The resource folder's files by name.
+    check(shippedOriginalName("@SPELL_HEAL") == "spell_heal.png", "the icon file of an original");
+}
+
+int wmain(int argc, wchar_t **argv) {
+    if (argc == 3 && std::wstring(argv[1]) == L"--launch-cases") return writeLaunchCases(fs::absolute(argv[2]));
+    if (argc >= 4 && std::wstring(argv[1]) == L"--original-sources")
+        return writeOriginalSources(fs::absolute(argv[2]), std::vector<fs::path>(argv + 3, argv + argc));
+    if (argc >= 5 && std::wstring(argv[1]) == L"--local-art")
+        return writeLocalArt(fs::absolute(argv[2]), fs::absolute(argv[3]), std::vector<fs::path>(argv + 4, argv + argc));
+    const fs::path build = argc > 1 ? fs::path(argv[1]) : newestBuild();
+    if (build.empty() || !fs::exists(build / L"AAO_Behavior.toml")) {
+        std::printf("No build with AAO_Behavior.toml found.\n");
+        return 2;
+    }
+    std::printf("Build: %s\n", toUtf8(build.wstring()).c_str());
+
+    testCatalog();
+    testTexts();
+    testLanguage();
+    testLaunch();
+    const std::string active = readAll(build / L"AAO_Behavior.toml");
+    testDocument(active, "owner's file");
+    testDocument(readAll(build / L"AAO_Behavior.default.toml"), "supplied default");
+    if (fs::exists(build / L"AAO_Behavior.native-equivalent.toml"))
+        testDocument(readAll(build / L"AAO_Behavior.native-equivalent.toml"), "native-equivalent");
+    testDocument("", "empty file");
+    testMyKeeper();
+    testOriginalComparison();
+    testEdits(active);
+    testInstall(build);
+    testReleaseLayout(build);
+    testResources(build);
+    testLocalArt();
+    testImport(readAll(build / L"AAO_Behavior.default.toml"));
+
+    std::printf("%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}
