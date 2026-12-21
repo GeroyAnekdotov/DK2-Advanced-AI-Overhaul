@@ -1,5 +1,7 @@
 # Advanced AI Overhaul 0.9.3
 
+[![Downloads of 0.9.3](https://img.shields.io/github/downloads/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/v0.9.3/DK2_Advanced_AI_Overhaul_0.9.3.zip?label=downloads)](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/tag/v0.9.3)
+
 A launcher update: the original cheats for your own games, a more reliable start of the launcher window, and clearer texts. This release includes everything since 0.9.1 (0.9.2 was not published on its own).
 
 Nothing changed in the computer Keepers' behaviour or in the three profiles (AAO - Normal, AAO - Easy and My Keeper keep their supplied settings).

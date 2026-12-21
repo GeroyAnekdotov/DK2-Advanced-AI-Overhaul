@@ -1,5 +1,7 @@
 # Dungeon Keeper II — Advanced AI Overhaul
 
+[![Total downloads](https://img.shields.io/github/downloads/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/total?label=total%20downloads)](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases)
+
 Ever wished the computer Keepers in Dungeon Keeper II put up more of a fight? Advanced AI Overhaul (AAO) is a free mod that makes them smarter. They run their dungeons better, grab the important parts of the map, train a real army and attack like they mean it.
 
 AAO builds on the game's original AI, focusing on better decisions and smarter gameplay.
