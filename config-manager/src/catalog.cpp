@@ -1114,7 +1114,7 @@ namespace aaocm {
         }
 
         const char *const pageKeys[] = {"launch", "general", "economy", "rooms", "expansion", "creatures", "training",
-                                        "military", "defence", "magic", "prisoners", "advanced"};
+                                        "military", "defence", "magic", "prisoners", "advanced", "cheats"};
         static_assert(std::size(pageKeys) == size_t(Page::Count));
 
         std::string settingKey(const SettingInfo &setting) {
@@ -1241,6 +1241,8 @@ namespace aaocm {
                 {Page::Advanced, "Advanced engine settings",
                  "Fine tuning and constants of the original code. Leave them at Original unless you are testing.",
                  "GUI\\Rooms\\workshop.png"},
+                {Page::Cheats, "Cheats & Sandbox",
+                 "The original Dungeon Keeper II cheats for your own single-player games.", "GUI\\Rooms\\casino.png"},
             };
             general(b);
             economy(b);

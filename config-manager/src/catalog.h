@@ -15,11 +15,14 @@
 #include <vector>
 
 namespace aaocm {
-    // The Launch game page first; the diagnostic modes are the launcher's.
+    // The Launch game page first; the diagnostic modes are the launcher's. Cheats & Sandbox (0.9.2) last, below a
+    // separator: a player utility of the launcher, not a setting of the keeper profiles.
     enum class Page : int {
         Launch, General, Economy, Rooms, Expansion, Creatures, Training, Military, Defence, Magic, Prisoners, Advanced,
-        Count
+        Cheats, Count
     };
+    // Pages of the launcher itself, which hold no setting of the behaviour configuration.
+    inline bool launcherPage(Page page) { return page == Page::Launch || page == Page::Cheats; }
 
     // Everyday settings stand on their page. Advanced ones are listed on the Advanced page under their subject.
     // Developer ones (the choice of native code, the coarse function switches, corrections whose effect is uncertain)

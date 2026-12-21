@@ -23,6 +23,8 @@ namespace aaocm {
         // The window's close button: closes at once without unsaved changes, else asks.
         void requestClose();
         bool quit() const;
+        // The configuration has changes that are not saved (the device failure message warns that closing loses them).
+        bool unsavedChanges() const;
         // --self-check: loads the configuration and checks it, without a window. 0 valid, 1 invalid, 2 not found.
         int selfCheck();
         // --launch-plan: writes the start Launch game would make with the remembered options (its summary, the

@@ -110,8 +110,8 @@ namespace aaocm {
         bool externalChange = false;
         double nextDiskCheck = 0;
 
-        // Navigation.
-        Page page = Page::General;
+        // Navigation. The application opens on Launch game (0.9.2); --page chooses another.
+        Page page = Page::Launch;
         char search[128] = {};
         // The sidebar's filter of every page, the Advanced and Developer cards and the search. Its two comparisons are
         // independent: with the original Master Keeper (differsOriginal), with the profile's supplied defaults
@@ -1919,6 +1919,108 @@ namespace aaocm {
             if (launchSettings(launch) != before) writeSettings(launchSettings(launch));
         }
 
+        // Cheats & Sandbox (0.9.2): the original DK2 cheats for the player's own single-player games. The switch, the
+        // start cheats and the hotkeys are launch options (AAO_ConfigManager.ini, the game's environment at the next
+        // start); Activate asks a running game to apply a cheat now (sendCheat). The game applies every cheat through
+        // its own original cheat code and refuses it outside single player (src/cheats.h).
+        void drawCheatsPage() {
+            namespace c = aao::cheats;
+            const auto before = launchSettings(launch);
+            drawPageHeader(pageInfo(Page::Cheats));
+            auto &cheats = launch.cheats;
+
+            ui::beginCard("cheats switch");
+            ImGui::PushFont(theme::fonts().heading, theme::headingSize);
+            ImGui::Checkbox(lang::text("ui.cheats.enable"), &cheats.enabled);
+            ImGui::PopFont();
+            mark("cheats:enabled");
+            ui::wrappedSmall(lang::text("ui.cheats.enable_description"), theme::textDim);
+            ui::wrappedSmall(lang::text("ui.cheats.enable_details"), theme::textFaint);
+            ui::endCard();
+
+            ui::beginCard("cheats list");
+            ui::heading(lang::text("ui.cheats.list_heading"), theme::headingSize, theme::gold);
+            if (!cheats.enabled) ui::wrappedSmall(lang::text("ui.cheats.disabled_hint"), theme::orange);
+            ImGui::BeginDisabled(!cheats.enabled);
+            if (ImGui::BeginTable("cheats", 4, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg |
+                                                   ImGuiTableFlags_BordersInnerH)) {
+                ImGui::TableSetupColumn(lang::text("ui.cheats.column.cheat"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn(lang::text("ui.cheats.column.activate"), ImGuiTableColumnFlags_WidthFixed, px(110));
+                ImGui::TableSetupColumn(lang::text("ui.cheats.column.hotkey"), ImGuiTableColumnFlags_WidthFixed, px(170));
+                ImGui::TableSetupColumn(lang::text("ui.cheats.column.start"), ImGuiTableColumnFlags_WidthFixed, px(130));
+                ImGui::TableHeadersRow();
+                // In the launcher's order: resources, then the map and the creatures, then what is unlocked, then Win.
+                for (const c::Cheat cheat : {c::Cheat::Gold, c::Cheat::Mana, c::Cheat::Reveal, c::Cheat::Level,
+                                             c::Cheat::Rooms, c::Cheat::TrapsDoors, c::Cheat::Spells, c::Cheat::Win}) {
+                    const unsigned index = unsigned(cheat);
+                    const std::string key = c::table[index].key;
+                    const std::string base = "ui.cheats.item." + key;
+                    ImGui::PushID(int(index));
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(0);
+                    ImGui::AlignTextToFramePadding();
+                    ui::boldText(lang::text((base + ".name").c_str()), theme::text);
+                    ui::wrappedSmall(lang::text((base + ".description").c_str()), theme::textDim);
+                    ui::wrappedSmall(lang::format("ui.cheats.code", {c::table[index].code}), theme::textFaint);
+
+                    ImGui::TableSetColumnIndex(1);
+                    if (ImGui::Button(lang::text("ui.cheats.activate"), ImVec2(px(96), 0))) {
+                        const std::string name = lang::text((base + ".name").c_str());
+                        switch (sendCheat(cheat)) {
+                            case CheatDelivery::Sent: say(lang::format("ui.cheats.status.sent", {name}), theme::green); break;
+                            case CheatDelivery::NoGame: say(lang::text("ui.cheats.status.no_game"), theme::orange); break;
+                            default: say(lang::text("ui.cheats.status.failed"), theme::red); break;
+                        }
+                    }
+                    mark("cheats:activate:" + key);
+
+                    ImGui::TableSetColumnIndex(2);
+                    const char *none = lang::text("ui.cheats.hotkey_none");
+                    const std::string shown = cheats.key[index]
+                                                  ? std::string(c::modifierName) + "+" + c::keyName(cheats.key[index])
+                                                  : std::string(none);
+                    ImGui::SetNextItemWidth(px(150));
+                    const bool open = ImGui::BeginCombo("##hotkey", shown.c_str());
+                    mark("cheats:hotkey:" + key);
+                    if (open) {
+                        if (ImGui::Selectable(none, cheats.key[index] == 0)) cheats.key[index] = 0;
+                        for (const auto &choice : c::keys) {
+                            const std::string label = std::string(c::modifierName) + "+" + choice.name;
+                            if (ImGui::Selectable(label.c_str(), cheats.key[index] == choice.dik)) {
+                                // A key serves one cheat: another cheat holding it loses it.
+                                for (auto &other : cheats.key)
+                                    if (other == choice.dik) other = 0;
+                                cheats.key[index] = choice.dik;
+                            }
+                            mark("cheats:hotkey:" + key + ":" + choice.name);
+                        }
+                        ImGui::EndCombo();
+                    }
+
+                    ImGui::TableSetColumnIndex(3);
+                    if (c::table[index].atStart) {
+                        bool atStart = cheats.atStart[index];
+                        if (ImGui::Checkbox("##start", &atStart)) cheats.atStart[index] = atStart;
+                        mark("cheats:start:" + key);
+                    } else {
+                        ImGui::AlignTextToFramePadding();
+                        ui::text("-", theme::textFaint);
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.cheats.not_at_start"));
+                    }
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            ImGui::EndDisabled();
+            ui::endCard();
+
+            ui::beginCard("cheats notes");
+            ui::heading(lang::text("ui.cheats.notes_heading"), theme::headingSize, theme::gold);
+            ui::wrappedSmall(lang::text("ui.cheats.notes"), theme::textDim);
+            ui::endCard();
+            if (launchSettings(launch) != before) writeSettings(launchSettings(launch));
+        }
+
         void drawSearch() {
             const std::string query = lower(search);
             ui::heading(lang::format("ui.search.heading", {std::string(search)}), theme::headingSize, theme::gold);
@@ -1959,6 +2061,10 @@ namespace aaocm {
             }
             if (page == Page::Launch) {
                 drawLaunchPage();
+                return;
+            }
+            if (page == Page::Cheats) {
+                drawCheatsPage();
                 return;
             }
             drawPageHeader(pageInfo(page));
@@ -2141,6 +2247,16 @@ namespace aaocm {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", copyText("shared.developer_warning"));
             ImGui::Spacing();
             for (const auto &info : pages()) {
+                if (info.page == Page::Cheats) {
+                    // A faint rule sets the player utilities apart from the keeper's configuration above it.
+                    ImGui::Dummy(ImVec2(0, px(4)));
+                    const ImVec2 at = ImGui::GetCursorScreenPos();
+                    const float width = ImGui::GetContentRegionAvail().x;
+                    ImGui::GetWindowDrawList()->AddLine(ImVec2(at.x + px(8), at.y), ImVec2(at.x + width - px(8), at.y),
+                                                        theme::u32(theme::goldDim, 0.35f), px(1));
+                    ImGui::Dummy(ImVec2(0, px(6)));
+                    mark("navigation:separator");
+                }
                 ImGui::PushID(int(info.page));
                 int changed = 0, fromOriginal = 0;
                 bool unsaved = false;
@@ -2629,7 +2745,7 @@ namespace aaocm {
                 // With all settings shown, the pages keep their pictures and boards; nothing to compare row by row.
                 if (wanted == Filter::All) return;
                 for (const auto &pageEntry : pages()) {
-                    if (pageEntry.page == Page::Advanced || pageEntry.page == Page::Launch) continue;
+                    if (pageEntry.page == Page::Advanced || launcherPage(pageEntry.page)) continue;
                     const Page shown = pageEntry.page;
                     queueCall([this, shown] { goTo(shown); });
                     queueWait(3);
@@ -3143,6 +3259,8 @@ namespace aaocm {
     }
 
     bool App::quit() const { return s_->quit; }
+
+    bool App::unsavedChanges() const { return s_->dirty; }
 
     void App::beforeFrame() { s_->beforeFrame(); }
 

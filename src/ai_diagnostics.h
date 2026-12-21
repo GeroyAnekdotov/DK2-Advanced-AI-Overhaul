@@ -81,6 +81,8 @@ namespace aao {
     void emitObserverEvent(unsigned tick, const char *fields);
     // Developer-only Background Execution: effective configuration and window state intervals.
     void emitBackgroundEvent(unsigned tick, const char *fields);
+    // Cheats & Sandbox: configuration, each original cheat issued or refused, and its observed outcome.
+    void emitCheatEvent(unsigned player, unsigned tick, const char *fields);
     // Developer-only AI vs AI mode: setup, the stock keeper's first tick, observer refusals, summary.
     void emitAiVsAiEvent(unsigned keeper, unsigned tick, const char *fields);
     void observeOriginalGoldUntag(const dk2::MyComputerPlayer &computer, unsigned task,

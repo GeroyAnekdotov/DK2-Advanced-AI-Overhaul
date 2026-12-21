@@ -22,7 +22,7 @@ set(FLAME_LIBS "${AAO_ROOT}/Flame/libs" CACHE PATH "Flame's third-party librarie
 set(IMGUI_DIR "${FLAME_LIBS}/imgui-1.92.3")
 set(LODEPNG_DIR "${FLAME_LIBS}/lodepng-20221108")
 foreach(required "${AAO_ROOT}/VERSION" "${AAO_ROOT}/src/behavior_config.h" "${AAO_ROOT}/src/aao_profiles.h"
-        "${IMGUI_DIR}/imgui.cpp" "${LODEPNG_DIR}/lodepng.cpp")
+        "${AAO_ROOT}/src/cheats.h" "${IMGUI_DIR}/imgui.cpp" "${LODEPNG_DIR}/lodepng.cpp")
     if(NOT EXISTS "${required}")
         message(FATAL_ERROR "Required file missing: ${required}")
     endif()

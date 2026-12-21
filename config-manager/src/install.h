@@ -64,6 +64,26 @@ namespace aaocm {
         // --local-art <folder>, repeatable: folders searched first for the local original pictures (local_art.h), such
         // as the DK2 World Editor's Graphics folder where it is not in or beside the game folder.
         std::vector<fs::path> localArt;
+        // --cheat <name>: ask the running game to apply an original cheat (Cheats & Sandbox), as the page's Activate
+        // button does, and exit without a window.
+        std::string cheat;
+        // --simulate-d3d-failures <count>[:<hresult>] (test option): the first <count> attempts to start the Direct3D 9
+        // device fail with <hresult> (hexadecimal; default D3DERR_NOTAVAILABLE) without calling Direct3D, to check the
+        // retry, the launcher's log and the exit code without a broken computer (device_startup.h).
+        int simulatedDeviceFailures = 0;
+        long simulatedDeviceError = 0;
+        // --simulate-device-loss lost=<n>,reset=<n>[:<hresult>],recreate=<n>[:<hresult>],held (test option): after
+        // the second drawn frame the device is treated as lost; TestCooperativeLevel reports D3DERR_DEVICELOST <n>
+        // times, then D3DERR_DEVICENOTRESET; the first <n> Resets fail with <hresult> (default D3DERR_INVALIDCALL);
+        // the first <n> attempts to create the device again fail with <hresult> (default D3DERR_NOTAVAILABLE); `held`
+        // treats the display as held by the game. Nothing of Direct3D is called for a simulated result
+        // (device_startup.h, recovery).
+        struct DeviceLossSimulation {
+            bool enabled = false;
+            int lostPolls = 0, resetFailures = 0, recreateFailures = 0;
+            long resetError = 0, recreateError = 0;
+            bool held = false;
+        } simulatedLoss;
     };
     CommandLine parseCommandLine(int argc, wchar_t **argv);
     // AAO_ConfigManager.ini: --settings; else in the AAO subfolder beside the manager when it holds a configuration (the

@@ -1,20 +1,36 @@
-# Advanced AI Overhaul 0.9.1
+# Advanced AI Overhaul 0.9.3
 
-A small fix for the launcher.
+A launcher update: the original cheats for your own games, a more reliable start of the launcher window, and clearer texts. This release includes everything since 0.9.1 (0.9.2 was not published on its own).
 
-## Fixed
+Nothing changed in the computer Keepers' behaviour or in the three profiles (AAO - Normal, AAO - Easy and My Keeper keep their supplied settings).
 
-- **Full screen at resolutions the GOG patch does not support.** When you started the game in full screen from `Advanced_AI_Overhaul.exe` at a resolution the GOG compatibility patch does not support (anything except 640x480, 800x600, 1024x768, 1280x1024 and 1600x1200), the game could quietly fall back to another resolution. The launcher now does what Flame's own launcher does: it turns the GOG patch off for that start only, so the game starts at the resolution you chose. Your `flame\config.toml` is not changed, and windowed mode and the GOG resolutions work exactly as before.
-- The launcher no longer ships its own stand-in pictures for gem seams, magic items, Mana Vaults, neutral creatures and the Maiden of the Nest. The original game icons are used as before; an item without one is shown by its name.
+## New: Cheats & Sandbox
 
-Nothing changed in the computer Keepers' behaviour or in the profiles.
+A new page at the bottom of the launcher's menu gives you the original Dungeon Keeper II cheats:
+
+- Add gold, Add mana, Reveal map, Upgrade creatures to level 10, Unlock all rooms, Unlock all traps and doors, Unlock all spells and Win current level.
+- Use a cheat right away with **Use now**, give it a **Ctrl+Alt hotkey** (F1–F12 or 1–0), or have it applied **at the start of every match** (all but Win).
+- AAO runs the game's own cheat routine, the one behind the Ctrl+Alt+C code entry, so every effect is exactly the original one. Add gold is limited by your free Treasury space and Add mana by your maximum mana, as in the original. The original has one code for traps and doors together.
+- Cheats work only in your own single-player games: a match of the campaign, Skirmish or My Pet Dungeon with you as a Keeper. Network games, AI vs AI matches and replays refuse them.
+- **Everything is off until you switch it on.** Cheats do not change the computer Keepers or their profiles.
+
+The launcher now opens on **Launch game**.
+
+## Fixed: "Direct3D 9 could not be started"
+
+The launcher sometimes refused to open with this message, most often while the game was running in full screen and holding the display.
+
+- The launcher now waits out a short loss of the display, retries a failed start and rebuilds its window's graphics device when needed, instead of giving up.
+- If the game is holding the display in full screen, the message now says so. If it still cannot start, you can **Retry** or **Cancel**, and the message names any unsaved changes.
+- A short log, `AAO\AAO_Launcher.log`, records what happened. Please attach it if you report a problem with the launcher's window.
+
+## Other changes
+
+- Clearer wording of many setting names, descriptions and tooltips in the launcher. No setting was added, removed or changed in value.
 
 ## Recommended resolution: 1920x1440 at most
 
-- **1920x1440 (4:3) is the highest full screen resolution we tested that shows the whole interface.** Above it, the bottom of the in-game panel is partly cut off.
-- **4K (3840x2160) starts, but is not stable.** During play, especially when you move the camera or open the options menu, the game can crash in Flame's software renderer: its texture cache runs out at very large resolutions. The same crash happens with Flame alone, without AAO.
-
-The launcher still lets you pick any resolution; for now we recommend 1920x1440 or lower.
+As in 0.9.1: 1920x1440 (4:3) is the highest full screen resolution we tested that shows the whole interface. 4K starts, but the game can crash during play in Flame's software renderer (this happens with Flame alone as well). The launcher still lets you pick any resolution.
 
 ## Updating
 
@@ -22,11 +38,11 @@ Extract the archive over your existing installation and open `Advanced_AI_Overha
 
 ## Feedback
 
-Please report bugs and ideas on the [Issues](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/issues) page.
+Please report bugs and ideas on the [Issues](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/issues/new/choose) page.
 
 ## Download
 
-- `DK2_Advanced_AI_Overhaul_0.9.1.zip`
-- SHA-256: `361DB1F2DFCD0C17A55DE13FDD11F511B829FA23749DDEEAFA8449ECC2312227`
+- `DK2_Advanced_AI_Overhaul_0.9.3.zip`
+- SHA-256: `1D761F01424CF035DAB3523E56614F9DF1AD99B2664C79A202C9578812B813CE`
 
 Created and maintained by GeroyAnekdotov. Built on Flame by DiaLight.

@@ -6,7 +6,7 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 
 ## Download
 
-**[⬇ Download Advanced AI Overhaul 0.9.1](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.1/DK2_Advanced_AI_Overhaul_0.9.1.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
+**[⬇ Download Advanced AI Overhaul 0.9.3](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.3/DK2_Advanced_AI_Overhaul_0.9.3.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
 
 ![The AAO launcher: settings of the AAO - Normal profile](images/launcher.png)
 
@@ -34,9 +34,11 @@ Pick a profile for each computer opponent in the Skirmish lobby. Different oppon
 
 Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view, start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
 
+**Cheats & Sandbox** gives you the original Dungeon Keeper II cheats for your own single-player games: extra gold and mana, reveal the map, level 10 creatures, unlock rooms, traps, doors and spells, or win the level. Use them right away, put them on Ctrl+Alt hotkeys, or apply them at the start of every match. AAO runs the game's own cheat routine, so the effects are the original ones. Cheats are off unless you switch them on, never work in network games or AI vs AI matches, and do not change the computer Keepers.
+
 ## Installation
 
-1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.1/DK2_Advanced_AI_Overhaul_0.9.1.zip) `DK2_Advanced_AI_Overhaul_0.9.1.zip`.
+1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.3/DK2_Advanced_AI_Overhaul_0.9.3.zip) `DK2_Advanced_AI_Overhaul_0.9.3.zip`.
 2. Extract the whole archive into your Dungeon Keeper II folder, where `DKII-DX.exe` is, keeping its folders. Allow it to replace `patch.dll`.
 3. Start `Advanced_AI_Overhaul.exe` and select **Launch game**.
 4. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
@@ -73,7 +75,7 @@ Found a bug, a strange decision or have an idea? Please **[open an issue](https:
 - **Feature Request**: an idea for the Keepers, the profiles or the launcher;
 - **Question / Support**: help with installing or using AAO.
 
-A short form asks for the details that help, such as the AAO version and the map. Screenshots are always welcome; in Testing mode the logs are in `AAO\logs\sessions`.
+A short form asks for the details that help, such as the AAO version and the map. Screenshots are always welcome; in Testing mode the logs are in `AAO\logs\sessions`, and the launcher's own log is `AAO\AAO_Launcher.log`.
 
 ## For developers
 

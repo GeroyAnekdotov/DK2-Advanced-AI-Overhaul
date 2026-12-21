@@ -1,5 +1,5 @@
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index c3813e5..2b9c2c8 100644
+index c3813e5..ad2d78f 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -1,5 +1,10 @@
@@ -13,7 +13,7 @@ index c3813e5..2b9c2c8 100644
  set(RESOURCES_FILE ${CMAKE_CURRENT_BINARY_DIR}/resources.rc)
  set(WELCOME__HEADER ${CMAKE_CURRENT_LIST_DIR}/patches/welcome_window/resources/resources.h)
  set(WELCOME__MAIN_BACKGROUND ${CMAKE_CURRENT_LIST_DIR}/patches/welcome_window/resources/main_background.png)
-@@ -22,7 +27,31 @@ collect_sources(GAME_LAYOUT_SOURCES dk2/gui/game)
+@@ -22,7 +27,32 @@ collect_sources(GAME_LAYOUT_SOURCES dk2/gui/game)
  collect_sources(GOG_PATCH_SOURCES gog_patch_dll)
  collect_sources(WEANETR_SOURCES weanetr_dll)
  
@@ -39,13 +39,14 @@ index c3813e5..2b9c2c8 100644
 +        "${AAO_ROOT}/src/lobby_keepers.cpp"
 +        "${AAO_ROOT}/src/match_seed.cpp"
 +        "${AAO_ROOT}/src/observer_mode.cpp"
++        "${AAO_ROOT}/src/cheats.cpp"
 +        "${AAO_ROOT}/src/player_activity.cpp"
 +        "${AAO_ROOT}/src/session_log.cpp"
 +        "${AAO_ROOT}/src/spell_prisoner_diagnostics.cpp"
          main.cpp
          dkii_exe_functions.cpp
          dk2/MyWindow.cpp
-@@ -171,6 +200,27 @@ add_library(${TARGET} SHARED
+@@ -171,6 +201,27 @@ add_library(${TARGET} SHARED
          ${RESOURCES_FILE}
          )
  target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR} gog_patch_dll)
@@ -158,10 +159,10 @@ index 34dbff3..2ba45b6 100644
      bool v2; // al
      if ( this->smthEnabled || !this->ddSceneInitialized )
 diff --git a/src/dk2/CWorld.cpp b/src/dk2/CWorld.cpp
-index d2db715..5adc775 100644
+index d2db715..ebb6a92 100644
 --- a/src/dk2/CWorld.cpp
 +++ b/src/dk2/CWorld.cpp
-@@ -2,11 +2,17 @@
+@@ -2,11 +2,18 @@
  // Created by DiaLight on 19.10.2024.
  //
  #include <dk2/CWorld.h>
@@ -169,6 +170,7 @@ index d2db715..5adc775 100644
 +#include "aao_core.h"
 +#include "engine_guards.h"
 +#include "observer_runtime.h"
++#include "cheats_runtime.h"
  #include <dk2/entities/CActionPoint.h>
  #include <dk2/entities/CCreature.h>
  #include <dk2/entities/CPlayer.h>
@@ -179,7 +181,7 @@ index d2db715..5adc775 100644
  #include <dk2/world/nav/MyNavigationSystem.h>
  #include <patches/gui/game/esc_options/btn_autosave.h>
  
-@@ -266,6 +272,22 @@ int dk2::CWorld::WorldTrigger_cpp_519F90(__int16 a2_heroPartyIdx, int a3_actionP
+@@ -266,6 +273,22 @@ int dk2::CWorld::WorldTrigger_cpp_519F90(__int16 a2_heroPartyIdx, int a3_actionP
      return spawnWholeParty(this, (uint8_t) a2_heroPartyIdx, a3_actionPointId, (uint8_t) a4_bool);
  }
  
@@ -202,7 +204,7 @@ index d2db715..5adc775 100644
  BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
          int x,
          int y,
-@@ -277,13 +299,18 @@ BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
+@@ -277,13 +300,18 @@ BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
  int dk2::CWorld::saveToFile(const char *path) {
      int status;
      MyFile_Disc *file = nullptr;
@@ -223,7 +225,7 @@ index d2db715..5adc775 100644
      int status;
      Pos2i v9 = {0, 0};
      static_MyInputManagerCb_setCursorIconAndDraw(&status, 0, 0, &v9);
-@@ -320,6 +347,7 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -320,6 +348,7 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
              CNetworkCommunication_instance.fun_524050(1, 0);
          char Buffer[292];
          sprintf(Buffer, "Failed to load saved game (%s)", a2_savePath);
@@ -231,7 +233,7 @@ index d2db715..5adc775 100644
          return 0;
      }
      patch::autosave::updateLastAutoSaveTime();
-@@ -333,8 +361,12 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -333,8 +362,13 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      }
      this->v_sub_509820();
      this->fA3AF = 0;
@@ -239,13 +241,14 @@ index d2db715..5adc775 100644
 +    if (MyResources_instance.gameCfg.useFe_playMode != 3) {
 +        aao::loadKeeperMatch();
 +        aao::observerWorldReloaded();
++        aao::cheatsWorldReloaded();
 +        aao::inPlaceLoadResult(true, tickBeforeLoad);
          return 1;
 +    }
      CNetworkCommunication_instance.fun_524050(1, 0);
      if (MyResources_instance.gameCfg.useFe_playMode != 3)
          return 1;
-@@ -363,6 +395,8 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -363,6 +397,8 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      this->fA3AF = 0;
      if (MyResources_instance.gameCfg.useFe_playMode == 3)
          CNetworkCommunication_instance.fun_524050(1, 0);
@@ -601,18 +604,32 @@ index 549e8fc..59fe303 100644
              case 8:
                  tendancySpeedLeft = 0;
 diff --git a/src/dk2/MyDxKeyboard.cpp b/src/dk2/MyDxKeyboard.cpp
-index 3936597..a96f429 100644
+index 3936597..20faf46 100644
 --- a/src/dk2/MyDxKeyboard.cpp
 +++ b/src/dk2/MyDxKeyboard.cpp
-@@ -5,6 +5,7 @@
+@@ -5,11 +5,21 @@
  #include "dk2/ControlKeysUpdater.h"
  #include "dk2/MouseRgbDxAction.h"
  #include "patches/show_wireframe.h"
 +#include "observer_runtime.h"
++#include "cheats_runtime.h"
  
  
  int dk2::MyDxKeyboard::processKeyboardData(int a2) {
-@@ -24,6 +25,8 @@ int dk2::MyDxKeyboard::processKeyboardData(int a2) {
+     int result = a2 - 1;
+     for (DIDEVICEOBJECTDATA *i = this->f2C_pdevObjArr; a2; --a2) {
++        // AAO: Cheats & Sandbox hotkey (Ctrl+Alt+key, only when cheats are enabled for this run). A bound key is
++        // taken from the game, so its own binding does not act as well; the cheat is applied by the local player
++        // interface tick through the original applyCheatCode.
++        if (aao::cheatKeyboard(unsigned(i->dwOfs), (i->dwData & 0x80) != 0)) {
++            ++i;
++            result = a2 - 1;
++            continue;
++        }
+         MouseRgbDxAction *action = this->listKb.getOrCreateUnhandled();
+         char f4_dwData = i->dwData;
+         int f8_dwTimeStamp = i->dwTimeStamp;
+@@ -24,6 +34,8 @@ int dk2::MyDxKeyboard::processKeyboardData(int a2) {
          this->f8_pcontrolkeys->v_fun4_keyboard((DxAction *) action);
          // hook::DIRECT_INPUT_KEYBOARD_DATA
          patch::show_wireframe::onKeyboard(i);
@@ -682,10 +699,10 @@ index a5eab96..8dc891a 100644
      uint8_t *MbString = MyMbStringList_idx1091_getMbString(g_Obj66F168_arr[*(DWORD *)g_MyPlayerConfig_instance_arr[v5_playerIdx].name_or_aiId].strId);
      MBToUni_convert(MbString, g_wchar_buf, 511);
 diff --git a/src/dk2/components/CGameComponent.cpp b/src/dk2/components/CGameComponent.cpp
-index 75ba3cf..8ae9b8c 100644
+index 75ba3cf..1c0b17f 100644
 --- a/src/dk2/components/CGameComponent.cpp
 +++ b/src/dk2/components/CGameComponent.cpp
-@@ -2,6 +2,12 @@
+@@ -2,6 +2,13 @@
  // Created by DiaLight on 24.07.2024.
  //
  #include "dk2/components/CGameComponent.h"
@@ -695,10 +712,11 @@ index 75ba3cf..8ae9b8c 100644
 +#include "match_seed.h"
 +#include "background_runtime.h"
 +#include "observer_runtime.h"
++#include "cheats_runtime.h"
  
  #include <patches/gui/game/esc_options/btn_autosave.h>
  #include <patches/limit_tps.h>
-@@ -86,6 +92,7 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -86,6 +93,7 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
      }
  
@@ -706,7 +724,7 @@ index 75ba3cf..8ae9b8c 100644
      if (MyResources_instance.gameCfg.hasSaveFile) {
          if (patch::buffer_overrun_fix::enabled) {
              char* SavFile = MyResources_instance.gameCfg.getSavFile();
-@@ -100,8 +107,10 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -100,8 +108,10 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              CWorld_instance.fun_511180();
              int v4 = CWorld_instance._loadSaveFile((int) v41);
              CWorld_instance.fun_5111E0();
@@ -718,7 +736,7 @@ index 75ba3cf..8ae9b8c 100644
          } else {
              char* SavFile = MyResources_instance.gameCfg.getSavFile();
              wchar_t Buffer[64];
-@@ -115,9 +124,13 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -115,9 +125,13 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              CWorld_instance.fun_511180();
              int v4 = CWorld_instance._loadSaveFile((int) v41);
              CWorld_instance.fun_5111E0();
@@ -733,7 +751,7 @@ index 75ba3cf..8ae9b8c 100644
      } else if (!MyResources_instance.gameCfg.useFe2d_unk1) {
          CHAR MultiByteStr[64];
          if (!unicodeToUtf8(MyResources_instance.gameCfg.levelName, MultiByteStr, 64))
-@@ -186,6 +199,21 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -186,6 +200,22 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          g_paletteEntries[0].peRed,
          0xFF, 0});
      patch::autosave::updateLastAutoSaveTime();
@@ -752,20 +770,24 @@ index 75ba3cf..8ae9b8c 100644
 +    if (loadedFromSave) aao::loadGameResult(true);
 +    aao::beginObserverMatch();
 +    aao::beginBackgroundMatch();
++    aao::beginCheatMatch(loadedFromSave);
      // hook::BEFORE_GAME_LOOP
      while (!this->exit_flag) {
          // hook::TICK_GAME_LOOP
-@@ -230,6 +258,9 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -230,6 +260,12 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
          if (!MyResources_instance.gameCfg.useFe2d_unk1 && !this->gameSession.tick(needBlt))
              this->exit_flag = 1;
 +        // AAO: developer-only Observer Mode; presentation state of the local player only
 +        if (!MyResources_instance.gameCfg.useFe2d_unk1 && this->gameSession.pPlayer)
 +            aao::tickObserver(*this->gameSession.pPlayer, this->gameSession.pBridge);
++        // AAO: Cheats & Sandbox; the original cheat call of the local player interface, single player only
++        if (!MyResources_instance.gameCfg.useFe2d_unk1 && this->gameSession.pPlayer)
++            aao::tickCheats(*this->gameSession.pPlayer);
          if (needBlt && (this->gameSession.f268 || MyResources_instance.gameCfg.f12C)) {
              MyWindow_instance.takeScreenshot();
              this->gameSession.f268 = 0;
-@@ -242,11 +273,16 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -242,11 +278,16 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              if (MyResources_instance.gameCfg.useFe3d)
                  CFrontEndComponent_instance.draw2dGui();
          }
@@ -783,13 +805,14 @@ index 75ba3cf..8ae9b8c 100644
          patch::autosave::Autosave_tick();
          ++this->fpsCalc_drawCount;
          patch::limit_tps::call();
-@@ -268,6 +304,12 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -268,6 +309,13 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
      }
      // hook::AFTER_GAME_LOOP
 +    aao::endAiVsAiMatch();
 +    aao::endBackgroundMatch();
 +    aao::endObserverMatch();
++    aao::endCheatMatch();
 +    aao::endKeeperMatch();
 +    aao::endMatch();
 +    aao::endMapLoad();

@@ -58,6 +58,13 @@ namespace aaocm {
         if (!options.menuResolution.empty()) arguments.insert(arguments.end(), {"-MenuResolution", options.menuResolution});
         if (!options.resolution.empty()) arguments.insert(arguments.end(), {"-Resolution", options.resolution});
         if (!options.sound) arguments.push_back("-Silent");
+        if (options.cheats.enabled) {
+            arguments.push_back("-Cheats");
+            const std::string start = aao::cheats::startText(options.cheats.atStart);
+            const std::string keys = aao::cheats::keysText(options.cheats.key);
+            if (!start.empty()) arguments.insert(arguments.end(), {"-CheatStart", start});
+            if (!keys.empty()) arguments.insert(arguments.end(), {"-CheatKeys", keys});
+        }
         if (!options.testing) return arguments;
         if (options.aiVsAi) {
             arguments.push_back("-AiVsAi");
@@ -181,6 +188,14 @@ namespace aaocm {
         options.priority = pick(settings, "launch.priority", defaults.priority, {"NORMAL", "BELOWNORMAL"});
         options.behavior = pick(settings, "launch.behavior", defaults.behavior, {"DEFAULT", "NATIVE"});
         options.reconstruction = pick(settings, "launch.reconstruction", defaults.reconstruction, {"DEFAULT", "NATIVE"});
+        // Cheats & Sandbox: read with the game's own reader, so an unknown name is dropped the same way.
+        const auto text = [&](const char *key) {
+            const auto found = settings.find(key);
+            return found == settings.end() ? std::string() : found->second;
+        };
+        options.cheats = aao::cheats::parseConfig(flag(settings, "launch.cheats", false) ? "ON" : "OFF",
+                                                  text("launch.cheat_start"), text("launch.cheat_keys"));
+        options.cheats.problem.clear();
         return options;
     }
 
@@ -203,7 +218,10 @@ namespace aaocm {
                 {"launch.background", options.background ? "1" : "0"},
                 {"launch.priority", options.priority},
                 {"launch.behavior", options.behavior},
-                {"launch.reconstruction", options.reconstruction}};
+                {"launch.reconstruction", options.reconstruction},
+                {"launch.cheats", options.cheats.enabled ? "1" : "0"},
+                {"launch.cheat_start", aao::cheats::startText(options.cheats.atStart)},
+                {"launch.cheat_keys", aao::cheats::keysText(options.cheats.key)}};
     }
 
     // -------------------------------------------------------------------------------------------------------------
@@ -216,7 +234,7 @@ namespace aaocm {
             "DK2_AAO_ROOM_MODE", "DK2_AAO_AI_VS_AI", "DK2_AAO_OBSERVER", "DK2_AAO_BACKGROUND", "DK2_AAO_SILENT",
             "DK2_AAO_BEHAVIOR", "DK2_AAO_RECONSTRUCTION", "DK2_AAO_ROOM_KEEPER", "DK2_AAO_PROFILE",
             "DK2_AAO_DIAGNOSTICS_DETAIL", "DK2_AAO_LOG_PATH", "DK2_AAO_LOG_DIR", "DK2_AAO_DIAGNOSTICS_LEVEL",
-            "DK2_AAO_SEED", "DK2_AAO_TEST_PROFILE"};
+            "DK2_AAO_SEED", "DK2_AAO_TEST_PROFILE", "DK2_AAO_CHEATS", "DK2_AAO_CHEAT_START", "DK2_AAO_CHEAT_KEYS"};
 
         // The game's arguments as one text, as Play-DK2-AAO.cmd prints and passes them.
         std::string joined(const std::vector<std::string> &arguments) {
@@ -298,6 +316,12 @@ namespace aaocm {
         } else {
             plan.testProfile = "player;mode=menu;keeper=human;aao=lobby;seed=RANDOM;diagnostics=OFF;speed=game";
         }
+        // Cheats & Sandbox, in normal play and in Testing mode alike; the game itself refuses them outside a
+        // single-player game and while a computer plays the local keeper (AI vs AI).
+        const bool cheats = options.cheats.enabled;
+        const std::string cheatStart = cheats ? aao::cheats::startText(options.cheats.atStart) : std::string();
+        const std::string cheatKeys = cheats ? aao::cheats::keysText(options.cheats.key) : std::string();
+        if (cheats) plan.testProfile += ";cheats=ON;cheat_start=" + cheatStart + ";cheat_keys=" + cheatKeys;
 
         const std::map<std::string, std::string> values = {
             {"DK2_AAO_ROOM_MODE", aiVsAi ? "ACTIVE" : "MENU"},
@@ -314,7 +338,10 @@ namespace aaocm {
             {"DK2_AAO_LOG_DIR", toUtf8((install.dir / L"logs" / L"sessions").wstring())},
             {"DK2_AAO_DIAGNOSTICS_LEVEL", diagnostics == "OFF" ? "" : diagnostics},
             {"DK2_AAO_SEED", seed == "NATIVE" ? "" : seed},
-            {"DK2_AAO_TEST_PROFILE", plan.testProfile}};
+            {"DK2_AAO_TEST_PROFILE", plan.testProfile},
+            {"DK2_AAO_CHEATS", cheats ? "ON" : ""},
+            {"DK2_AAO_CHEAT_START", cheatStart},
+            {"DK2_AAO_CHEAT_KEYS", cheatKeys}};
         for (const char *name : moduleVariables) plan.environment.emplace_back(name, values.at(name));
 
         // What the start does, one line each, in the launcher's language (message.launch.plan.*). The technical values
@@ -344,6 +371,9 @@ namespace aaocm {
         if (observer != "OFF") s.push_back(lang::format("message.launch.plan.observer", {observer}));
         if (background) s.push_back(lang::text("message.launch.plan.background"));
         if (below) s.push_back(lang::text("message.launch.plan.priority_below_normal"));
+        if (cheats)
+            s.push_back(lang::format("message.launch.plan.cheats",
+                                     {cheatStart.empty() ? "-" : cheatStart, cheatKeys.empty() ? "-" : cheatKeys}));
         s.push_back(lang::text(options.display == "WINDOWED"     ? "message.launch.plan.display_window"
                                : options.display == "FULLSCREEN" ? "message.launch.plan.display_full_screen"
                                                                  : "message.launch.plan.display_game"));
@@ -385,6 +415,20 @@ namespace aaocm {
             missing += toUtf8(configuration.wstring()) + "\n";
         if (!missing.empty()) missing.pop_back();
         return missing;
+    }
+
+    CheatDelivery sendCheat(aao::cheats::Cheat cheat) {
+        if (cheat == aao::cheats::Cheat::Count) return CheatDelivery::Failed;
+        const HANDLE slot = CreateFileW(aao::cheats::mailslotName, GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                        FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (slot == INVALID_HANDLE_VALUE)
+            return GetLastError() == ERROR_FILE_NOT_FOUND ? CheatDelivery::NoGame : CheatDelivery::Failed;
+        const std::string message = aao::cheats::requestMessage(cheat);
+        DWORD written = 0;
+        const bool sent = WriteFile(slot, message.data(), DWORD(message.size()), &written, nullptr) &&
+                          written == message.size();
+        CloseHandle(slot);
+        return sent ? CheatDelivery::Sent : CheatDelivery::Failed;
     }
 
     std::string newInstallationWindow(int workWidth, int workHeight) {

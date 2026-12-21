@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cwchar>
 #include <cwctype>
 #include <fstream>
 #include <string_view>
@@ -70,6 +71,34 @@ namespace aaocm {
             else if (option == L"--ui-test" && hasValue) command.uiTest = argv[++i];
             else if (option == L"--launch-plan" && hasValue) command.launchPlan = argv[++i];
             else if (option == L"--local-art" && hasValue) command.localArt.push_back(argv[++i]);
+            else if (option == L"--cheat" && hasValue) command.cheat = toUtf8(argv[++i]);
+            else if (option == L"--simulate-d3d-failures" && hasValue) {
+                const std::wstring value = argv[++i];
+                command.simulatedDeviceFailures = (std::max)(0, _wtoi(value.c_str()));
+                const size_t colon = value.find(L':');
+                if (colon != std::wstring::npos)
+                    command.simulatedDeviceError = long(std::wcstoul(value.c_str() + colon + 1, nullptr, 16));
+            } else if (option == L"--simulate-device-loss" && hasValue) {
+                auto &loss = command.simulatedLoss;
+                loss.enabled = true;
+                std::wstring spec = lower(argv[++i]);
+                for (size_t start = 0; start <= spec.size();) {
+                    size_t end = spec.find(L',', start);
+                    if (end == std::wstring::npos) end = spec.size();
+                    const std::wstring part = spec.substr(start, end - start);
+                    start = end + 1;
+                    const size_t equals = part.find(L'=');
+                    const std::wstring name = part.substr(0, equals);
+                    const std::wstring value = equals == std::wstring::npos ? std::wstring() : part.substr(equals + 1);
+                    const int count = (std::max)(0, _wtoi(value.c_str()));
+                    const size_t colon = value.find(L':');
+                    const long code = colon == std::wstring::npos ? 0 : long(std::wcstoul(value.c_str() + colon + 1, nullptr, 16));
+                    if (name == L"lost") loss.lostPolls = count;
+                    else if (name == L"reset") loss.resetFailures = count, loss.resetError = code;
+                    else if (name == L"recreate") loss.recreateFailures = count, loss.recreateError = code;
+                    else if (name == L"held") loss.held = true;
+                }
+            }
         }
         if (!command.settings.empty()) settingsFile() = fs::absolute(command.settings);
         return command;

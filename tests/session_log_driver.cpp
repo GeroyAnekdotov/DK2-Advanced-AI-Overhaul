@@ -20,6 +20,7 @@
 #include "aao_profiles.h"
 #include "lobby_rules.h"
 #include "window_size.h"
+#include "cheats.h"
 
 #include <algorithm>
 #include <array>
@@ -67,6 +68,98 @@ namespace {
         auto afterGap = ID::observe({}, sequence, 22, 100, 150);
         return first.generation == 1 && continuous.generation == 1 &&
             replacement.generation == 2 && afterGap.generation == 3;
+    }
+
+    // Cheats & Sandbox (src/cheats.h): the table of the original codes, the configuration read from the environment,
+    // the launcher's requests, the admission and the hotkeys.
+    bool cheatsTest() {
+        namespace c = aao::cheats;
+        const auto fail = [](const char *what) {
+            std::printf("cheats: %s\n", what);
+            return false;
+        };
+        // The original table at 0068F550: eight codes, in the order applyCheatCode indexes them.
+        const char *codes[] = {"show me the money", "now the rain has gone", "feel the power", "this is my church",
+                               "fit the best", "i believe its magic", "do not fear the reaper",
+                               "ha ha thisaway ha ha thataway"};
+        const unsigned actions[] = {0x43, 0x4B, 0x4E, 0x45, 0x46, 0x48, 0x54, 0x44};
+        for (unsigned i = 0; i < c::count; ++i)
+            if (std::string_view(c::table[i].code) != codes[i] || c::table[i].actions[0] != actions[i] ||
+                c::fromKey(c::table[i].key) != c::Cheat(i) || c::table[i].atStart != (c::Cheat(i) != c::Cheat::Win))
+                return fail("the table of the original codes");
+        if (c::table[unsigned(c::Cheat::TrapsDoors)].actions[1] != 0x47 || c::fromKey("GOLD") != c::Cheat::Gold ||
+            c::fromKey("money") != c::Cheat::Count)
+            return fail("traps and doors together, names");
+
+        // Off by default and without ON.
+        const c::Config none = c::parseConfig("", "", "");
+        if (none.enabled || !c::startText(none.atStart).empty() || !c::keysText(none.key).empty() || !none.problem.empty())
+            return fail("off by default");
+        if (c::parseConfig("1", "", "").enabled || !c::parseConfig("on", "", "").enabled) return fail("only ON enables");
+        const c::Config read = c::parseConfig("ON", "gold+rooms+win+gold+nonsense", "gold:F5+mana:f6+level:F5+spells:C+x:F1");
+        if (c::startText(read.atStart) != "gold+rooms" || c::keysText(read.key) != "gold:F5+mana:F6" ||
+            read.problem != "start:win")
+            return fail("start cheats and hotkeys read, refused items left out");
+        if (c::keyDik("F11") != 0x57 || c::keyDik("0") != 0x0B || c::keyDik("C") != 0 || c::keyName(0x3F) != std::string("F5"))
+            return fail("the offered keys");
+
+        // The launcher's messages.
+        if (c::parseMessage(c::requestMessage(c::Cheat::Spells)) != c::Cheat::Spells ||
+            c::parseMessage("CHEAT mana\r\n") != c::Cheat::Mana || c::parseMessage("CHEAT money") != c::Cheat::Count ||
+            c::parseMessage("cheat gold") != c::Cheat::Count || c::parseMessage(std::string(80, 'x')) != c::Cheat::Count)
+            return fail("the launcher's messages");
+
+        // Admission: single player, a human local keeper, no replay.
+        c::Situation s;
+        s.enabled = s.match = s.localPlayer = true;
+        for (int mode : {1, 2, 4}) {
+            s.playMode = mode;
+            if (c::admit(s) != c::Refusal::None) return fail("single-player modes admitted");
+        }
+        s.playMode = 3;
+        if (c::admit(s) != c::Refusal::NotSinglePlayer) return fail("a network game refused");
+        s.playMode = 0;
+        if (c::admit(s) != c::Refusal::NotSinglePlayer) return fail("an unknown mode refused");
+        s.playMode = 2;
+        s.localComputer = true;
+        if (c::admit(s) != c::Refusal::ComputerPlayer) return fail("AI vs AI refused");
+        s.localComputer = false;
+        s.replay = true;
+        if (c::admit(s) != c::Refusal::Replay) return fail("a replay refused");
+        s.replay = false;
+        s.localPlayer = false;
+        if (c::admit(s) != c::Refusal::NoLocalPlayer) return fail("no local player");
+        s.localPlayer = true;
+        s.match = false;
+        if (c::admit(s) != c::Refusal::NoMatch) return fail("outside a match");
+        s.enabled = false;
+        if (c::admit(s) != c::Refusal::Disabled) return fail("cheats off");
+
+        // Hotkeys: Ctrl+Alt+F5 asks for gold once; its release is swallowed; modifiers always reach the game.
+        c::Keyboard keyboard;
+        const auto press = [&](const c::Config &config, uint8_t dik, bool down, bool accept = true) {
+            return keyboard.event(config, dik, down, accept);
+        };
+        if (press(read, 0x3F, true).cheat != c::Cheat::Count) return fail("F5 alone");
+        if (press(read, 0x3F, false).swallow) return fail("F5 alone released");
+        if (press(read, c::dikLeftControl, true).swallow || press(read, c::dikRightAlt, true).swallow)
+            return fail("modifiers reach the game");
+        auto hit = press(read, 0x3F, true);
+        if (hit.cheat != c::Cheat::Gold || !hit.swallow) return fail("Ctrl+Alt+F5");
+        hit = press(read, 0x3F, false);
+        if (hit.cheat != c::Cheat::Count || !hit.swallow) return fail("Ctrl+Alt+F5 released");
+        if (press(read, 0x2E, true).swallow) return fail("Ctrl+Alt+C stays the original's");
+        press(read, 0x2E, false);
+        if (press(read, 0x40, true, false).swallow) return fail("not in front: left to the game");
+        press(read, 0x40, false);
+        press(read, c::dikRightAlt, false);
+        if (press(read, 0x40, true).cheat != c::Cheat::Count) return fail("Ctrl without Alt");
+        press(read, 0x40, false);
+        c::Config off = read;
+        off.enabled = false;
+        press(off, c::dikLeftAlt, true);
+        if (press(off, 0x3F, true).swallow) return fail("cheats off: no hotkey");
+        return true;
     }
 
     // The game window's size and place for the launcher's "Window size" (src/window_size.h).
@@ -2112,6 +2205,7 @@ int wmain(int argc, wchar_t **argv) {
         {"prisoner conversion and healing entries", [] { return bool(prisonerPolicyEntriesTest()); }},
         {"lobby and AAO profiles", [] { return bool(lobbyProfilesTest()); }},
         {"game window size", [] { return bool(windowSizeTest()); }},
+        {"Cheats and Sandbox", [] { return bool(cheatsTest()); }},
     };
     if (argc == 4 && std::wstring_view(argv[1]) == L"--standard-view") return standardView(argv[2], argv[3]);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--native-foundation") {

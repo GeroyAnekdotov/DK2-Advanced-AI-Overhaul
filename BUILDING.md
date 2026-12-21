@@ -1,6 +1,6 @@
 # Building Advanced AI Overhaul from source
 
-This snapshot holds the source of Advanced AI Overhaul 0.9.1: the AI code that is compiled into Flame's
+This snapshot holds the source of Advanced AI Overhaul 0.9.3: the AI code that is compiled into Flame's
 `Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the three
 keeper profiles and the scripts that build them. Flame itself is not included: it is fetched from its author's repository and patched.
 
@@ -28,7 +28,14 @@ The build is Windows-only and produces 32-bit (x86) modules, as Dungeon Keeper I
   save and keeps the file unchanged when it refuses.
 - **Launcher.** `config-manager` holds the Configuration & Launcher (C++20, Win32, Direct3D 9, Dear ImGui). Its English
   texts are in `config-manager\lang\en.json`; `TRANSLATING.txt` beside it explains how to translate them without
-  rebuilding the program.
+  rebuilding the program. `config-manager\src\device_startup.h` holds the rules by which the launcher starts and
+  recovers its Direct3D 9 device (bounded retries, waits while the game holds the display, re-creation after repeated
+  failed resets); each attempt is written to `AAO_Launcher.log`.
+- **Cheats & Sandbox.** `src\cheats.cpp` admits a cheat only in a running single-player match with a human local
+  Keeper (no network game, AI vs AI match or replay) and then calls the game's own cheat routine
+  (`CDefaultPlayerInterface::applyCheatCode`, `0040A760`), the one behind the Ctrl+Alt+C code entry. Requests come from
+  the launcher (`DK2_AAO_CHEATS` and related variables, which it sets only when the player switches cheats on), from
+  Ctrl+Alt hotkeys and from the start of a new match. Nothing of the computer players' code reads them.
 
 ## What you need
 

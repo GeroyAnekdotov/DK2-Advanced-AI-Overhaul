@@ -212,6 +212,10 @@ namespace {
         } else if (kind == "OBSERVER_MODE") {
             category = "observer";
             provenance = "local_presentation";
+        } else if (kind == "CHEAT") {
+            // An original DK2 cheat requested through Cheats & Sandbox (cheats.cpp): a player action, not AI.
+            category = "sandbox";
+            provenance = "player_cheat";
         } else if (kind == "BACKGROUND_EXECUTION") {
             category = "runtime";
             provenance = "local_process";
@@ -276,7 +280,7 @@ namespace {
         unsigned skipped = 0;
         const std::string_view subsystem(category);
         if (!flush && subsystem != "lifecycle" && subsystem != "integrity" && subsystem != "observer" &&
-            !mode.full(subsystem, logical)) {
+            subsystem != "sandbox" && !mode.full(subsystem, logical)) {
             if (aao::diagnostics::detailOnly(kind, fields)) return;
             const auto answer = repeats.judge(kind, fields, keeper, tick);
             if (!answer.write) return;
@@ -1319,6 +1323,11 @@ void aao::emitPolicyBranch(const char *event, const dk2::MyComputerPlayer &compu
 void aao::emitObserverEvent(unsigned tick, const char *fields) {
     // Outside an observed skirmish (campaign, My Pet Dungeon) the record carries match=0.
     emit("OBSERVER_MODE", matchActive ? matchNumber : 0, tick, -1, fields);
+}
+
+void aao::emitCheatEvent(unsigned player, unsigned tick, const char *fields) {
+    // Every cheat record is written (sandbox evidence); outside an observed skirmish it carries match=0.
+    emit("CHEAT", matchActive ? matchNumber : 0, tick, player ? int(player) : -1, fields, false, "human");
 }
 
 void aao::emitBackgroundEvent(unsigned tick, const char *fields) {

@@ -17,6 +17,7 @@
 // behaviour file, the reconstruction) apply only while both Testing mode and Developer options are on.
 
 #include "install.h"
+#include "cheats.h"
 
 #include <map>
 #include <string>
@@ -50,6 +51,10 @@ namespace aaocm {
         // Developer options (Testing mode and Developer options on).
         std::string behavior = "DEFAULT";      // DEFAULT, NATIVE
         std::string reconstruction = "DEFAULT"; // DEFAULT, NATIVE
+        // Cheats & Sandbox (0.9.2, src/cheats.h): the original DK2 cheats in single-player games, in normal play and in
+        // Testing mode alike, independent of the AAO profiles. Off, with no start cheat and no hotkey, by default.
+        // Only cheats.enabled turns the feature on in the game; the start cheats and hotkeys are remembered while off.
+        aao::cheats::Config cheats;
     };
 
     // The record categories the game's -DiagnosticsDetail names (src/diagnostic_scope.h).
@@ -109,6 +114,12 @@ namespace aaocm {
     // Checks every AAO profile's configuration with the installation's checker (the lobby can give any of them), then
     // starts the game and returns at once. Nothing is started when a file is missing or a configuration is invalid.
     LaunchResult startGame(const Install &install, const LaunchOptions &options, bool developer);
+
+    // Cheats & Sandbox: asks the running game to apply an original cheat now (the game's mailslot, src/cheats.h).
+    // NoGame: no game started with cheats enabled is running. Sent says only that the game received the request; it
+    // applies it, or refuses it, on screen and in its log (CHEAT).
+    enum class CheatDelivery { Sent, NoGame, Failed };
+    CheatDelivery sendCheat(aao::cheats::Cheat cheat);
 
     // The display of a new installation: a release archive holds no flame\config.toml, so that
     // extracting an update keeps the player's display settings; before the first start the launcher writes one with

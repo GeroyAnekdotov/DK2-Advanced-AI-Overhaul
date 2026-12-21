@@ -22,6 +22,7 @@
 
 #include "catalog.h"
 #include "config_document.h"
+#include "device_startup.h"
 #include "install.h"
 #include "lang.h"
 #include "launcher.h"
@@ -169,7 +170,8 @@ namespace {
                                                                     "Developer 53");
         check(std::string(settingInfo(B::UpRequiredRooms).group) == "rooms.upkeep" &&
                   settingInfo(B::UpRequiredRooms).label == "Required rooms before expansion" &&
-                  settingInfo(B::UpRequiredRooms).summary == "Build the selected rooms before expanding undersized rooms." &&
+                  settingInfo(B::UpRequiredRooms).summary ==
+                      "Build the selected rooms before automatically expanding undersized rooms." &&
                   itemDisplayName(ItemSpace::Rooms, 30) == "Training Room or Combat Pit" &&
                   itemIconName(ItemSpace::Rooms, 30) == "GUI\\Rooms\\training.png|GUI\\Rooms\\pit.png",
               "the required rooms before expansion: its group, the owner's name and description, the combined room");
@@ -178,11 +180,12 @@ namespace {
                   std::string(settingInfo(B::TrnPitHeal).group) == "training.combat_pit" &&
                   std::string(settingInfo(B::TrnCombatPitFirst).group) == "training.combat_pit",
               "the Combat Pit subsection holds its three settings");
-        check(settingInfo(B::TrnPitEvacuateBelowPercent).label == "Evacuate fighters below" &&
+        // The owner's reviewed launcher texts of 2026-12-21 (config-manager\lang\en.json).
+        check(settingInfo(B::TrnPitEvacuateBelowPercent).label == "Evacuation health threshold" &&
                   settingInfo(B::TrnPitEvacuateBelowPercent).summary ==
-                      "Carry wounded fighters out of the Combat Pit when their health falls below this level." &&
+                      "Carry wounded fighters out of the Combat Pit when their health falls below this percentage." &&
                   settingInfo(B::TrnPitHeal).label == "Heal fighters in Combat Pit" &&
-                  settingInfo(B::TrnPitHeal).summary == "Cast Heal on wounded fighters during Combat Pit training.",
+                  settingInfo(B::TrnPitHeal).summary == "Cast Heal on wounded fighters training in the Combat Pit.",
               "the Combat Pit settings carry the owner's names and descriptions");
         check(settingInfo(B::PrisonerAction).choices.size() == 4 &&
                   settingInfo(B::PrisonerAction).choices[0] != "0",
@@ -191,6 +194,18 @@ namespace {
             check(findGroup(key) == nullptr, std::string("no group ") + key);
         check(std::string(pageKey(Page::Launch)) == "launch" && std::string(pageInfo(Page::Launch).title) == "Launch game",
               "the Launch game page");
+        // 0.9.2: Cheats & Sandbox last, a page of the launcher (no behaviour setting); Launch game first.
+        check(pages().back().page == Page::Cheats && std::string(pageKey(Page::Cheats)) == "cheats" &&
+                  std::string(pageInfo(Page::Cheats).title) == "Cheats & Sandbox" && pages().front().page == Page::Launch,
+              "the Cheats & Sandbox page, last");
+        check(launcherPage(Page::Launch) && launcherPage(Page::Cheats) && !launcherPage(Page::Advanced),
+              "the launcher's own pages");
+        {
+            int onCheats = 0;
+            for (const auto &group : groups()) onCheats += group.page == Page::Cheats;
+            for (const auto &setting : settings()) onCheats += editingPage(setting) == Page::Cheats;
+            check(onCheats == 0, "no behaviour setting on the Cheats & Sandbox page");
+        }
         const std::vector<int> researchers = allowedItems(B::ResCreatures);
         check(researchers == std::vector<int>{5, 8, 23, 34, 42, 44, 45, 16, 20},
               "the researcher selector offers the creatures that can research");
@@ -378,7 +393,49 @@ namespace {
               "My Keeper reads its own file");
         check(launchOptionsFrom(launchSettings(mine)).localProfile == "MYKEEPER", "My Keeper is remembered");
         for (const auto &plan : {player, test, stock, myKeeper})
-            check(plan.environment.size() == 15, "every variable of the AAO module is set or removed");
+            check(plan.environment.size() == 18, "every variable of the AAO module is set or removed");
+
+        // 0.9.2 Cheats & Sandbox: off by default, in normal play and Testing mode alike, read with the game's reader.
+        {
+            check(!LaunchOptions().cheats.enabled && aao::cheats::startText(LaunchOptions().cheats.atStart).empty() &&
+                      aao::cheats::keysText(LaunchOptions().cheats.key).empty(),
+                  "cheats: off, no start cheat, no hotkey by default");
+            check(variable(player, "DK2_AAO_CHEATS").empty() && variable(player, "DK2_AAO_CHEAT_START").empty() &&
+                      variable(player, "DK2_AAO_CHEAT_KEYS").empty() &&
+                      player.testProfile.find("cheats") == std::string::npos,
+                  "cheats off: the game gets no cheat variable");
+            LaunchOptions cheating;
+            cheating.cheats = aao::cheats::parseConfig("ON", "rooms+gold", "gold:F5+mana:6");
+            check(launchArguments(cheating, false) ==
+                      Args{"-WindowSize", "75", "-Cheats", "-CheatStart", "gold+rooms", "-CheatKeys", "gold:F5+mana:6"},
+                  "cheats: the options of Play-DK2-AAO.cmd in normal play");
+            const LaunchPlan sandbox = launchPlan(install, cheating, false);
+            check(variable(sandbox, "DK2_AAO_CHEATS") == "ON" && variable(sandbox, "DK2_AAO_CHEAT_START") == "gold+rooms" &&
+                      variable(sandbox, "DK2_AAO_CHEAT_KEYS") == "gold:F5+mana:6" &&
+                      sandbox.testProfile == "player;mode=menu;keeper=human;aao=lobby;seed=RANDOM;diagnostics=OFF;speed=game"
+                                             ";cheats=ON;cheat_start=gold+rooms;cheat_keys=gold:F5+mana:6",
+                  "cheats: the game's variables and the profile of Play-DK2-AAO.cmd");
+            check(sandbox.arguments == player.arguments, "cheats: the game's own arguments are unchanged");
+            check(launchSettings(launchOptionsFrom(launchSettings(cheating))) == launchSettings(cheating),
+                  "cheats: remembered and read back");
+            cheating.cheats.enabled = false;
+            check(launchArguments(cheating, false) == Args{"-WindowSize", "75"} &&
+                      variable(launchPlan(install, cheating, false), "DK2_AAO_CHEATS").empty() &&
+                      launchOptionsFrom(launchSettings(cheating)).cheats.atStart[unsigned(aao::cheats::Cheat::Rooms)],
+                  "cheats off: start cheats and hotkeys remembered, not applied");
+            const LaunchOptions odd = launchOptionsFrom(
+                {{"launch.cheats", "1"}, {"launch.cheat_start", "win+nonsense+mana"}, {"launch.cheat_keys", "gold:C+level:F1+reveal:F1"}});
+            check(odd.cheats.enabled && aao::cheats::startText(odd.cheats.atStart) == "mana" &&
+                      aao::cheats::keysText(odd.cheats.key) == "level:F1",
+                  "cheats: win, an unknown cheat, an unoffered key and a key used twice are not taken");
+            LaunchOptions testing = cheating;
+            testing.cheats.enabled = true;
+            testing.testing = true;
+            const LaunchPlan observed = launchPlan(install, testing, false);
+            check(variable(observed, "DK2_AAO_CHEATS") == "ON" &&
+                      observed.testProfile.ends_with(";speed=game;cheats=ON;cheat_start=gold+rooms;cheat_keys=gold:F5+mana:6"),
+                  "cheats in Testing mode: the same variables (the game refuses them while a computer plays the local keeper)");
+        }
         check(newInstallationWindow(3840, 2100) == "1440x1080" && newInstallationWindow(1920, 1040) == "1280x960" &&
                   newInstallationWindow(1400, 850) == "1024x768" && newInstallationWindow(1366, 728) == "800x600" &&
                   newInstallationWindow(1024, 720) == "800x600" &&
@@ -1138,6 +1195,17 @@ static int writeLaunchCases(const fs::path &file) {
     developer.behavior = "NATIVE";
     developer.reconstruction = "NATIVE";
     cases.push_back({"Testing mode with the developer options", developer, true});
+    // 0.9.2 Cheats & Sandbox: the switch alone, with start cheats and hotkeys, and in Testing mode.
+    LaunchOptions cheats;
+    cheats.cheats.enabled = true;
+    cases.push_back({"normal play, cheats on", cheats, false});
+    LaunchOptions cheatsFull;
+    cheatsFull.cheats = aao::cheats::parseConfig("ON", "rooms+traps+spells+reveal+level+mana+gold",
+                                                 "gold:F5+mana:F6+reveal:F7+level:F8+rooms:1+traps:2+spells:3+win:0");
+    cases.push_back({"normal play, cheats with every start cheat and hotkey", cheatsFull, false});
+    LaunchOptions cheatsTesting = testing;
+    cheatsTesting.cheats = aao::cheats::parseConfig("ON", "gold", "win:F12");
+    cases.push_back({"Testing mode with cheats", cheatsTesting, false});
 
     Install install;
     install.dir = install.game = file.parent_path();
@@ -1367,6 +1435,89 @@ static void testLanguage() {
     check(shippedOriginalName("@SPELL_HEAL") == "spell_heal.png", "the icon file of an original");
 }
 
+// The start of the Direct3D 9 device (device_startup.h): which failures get another attempt, the bounded waits, the
+// names written to the launcher's log, and the test option that simulates failures.
+void testDeviceStartup() {
+    namespace D = aaocm::device;
+    for (HRESULT code : {D3DERR_DEVICELOST, D3DERR_NOTAVAILABLE, D3DERR_OUTOFVIDEOMEMORY, D3DERR_DRIVERINTERNALERROR,
+                         HRESULT(E_OUTOFMEMORY), D::noInterface})
+        check(D::transient(code), "transient device failure: " + D::describe(code));
+    for (HRESULT code : {D3DERR_INVALIDCALL, D3DERR_INVALIDDEVICE, D3DERR_NOTFOUND, HRESULT(E_INVALIDARG), HRESULT(E_POINTER)})
+        check(!D::transient(code), "not transient: " + D::describe(code));
+    check(D::describe(D3DERR_NOTAVAILABLE) == "D3DERR_NOTAVAILABLE (0x8876086A)", "an HRESULT's name and code");
+    check(D::describe(HRESULT(0x80070057)) == "unknown (0x80070057)", "an unnamed HRESULT keeps its exact code");
+    unsigned total = 0, previous = 0;
+    bool growing = true;
+    for (int failed = 1; failed < D::maxAttempts; ++failed) {
+        const unsigned delay = D::retryDelayMs(failed);
+        growing = growing && delay > previous;
+        previous = delay;
+        total += delay;
+    }
+    check(D::retryDelayMs(0) == 0 && growing && total >= 3000 && total <= 10000,
+          "bounded growing waits between attempts: " + std::to_string(total) + " ms in all");
+    check(D::maxAttempts >= 3 && D::maxAttempts <= 10, "a bounded number of attempts");
+    // The test option.
+    std::vector<std::wstring> words = {L"Advanced_AI_Overhaul.exe", L"--simulate-d3d-failures", L"3:88760868"};
+    std::vector<wchar_t *> arguments;
+    for (auto &word : words) arguments.push_back(word.data());
+    CommandLine command = parseCommandLine(int(arguments.size()), arguments.data());
+    check(command.simulatedDeviceFailures == 3 && HRESULT(command.simulatedDeviceError) == D3DERR_DEVICELOST,
+          "--simulate-d3d-failures with a count and an HRESULT");
+    words[2] = L"2";
+    arguments.clear();
+    for (auto &word : words) arguments.push_back(word.data());
+    command = parseCommandLine(int(arguments.size()), arguments.data());
+    check(command.simulatedDeviceFailures == 2 && command.simulatedDeviceError == 0,
+          "--simulate-d3d-failures with a count only (the default error)");
+    check(std::string(lang::text("ui.window.no_direct3d_detail")).find("{3}") != std::string::npos,
+          "the failure message names the error, the attempts and the log");
+
+    // Recovery of the running device.
+    check(D::afterCooperativeLevel(D3DERR_DEVICELOST, false) == D::Next::WaitLost &&
+              D::afterCooperativeLevel(D3DERR_DEVICELOST, true) == D::Next::WaitLost,
+          "a lost device waits, with or without a pending Reset");
+    check(D::afterCooperativeLevel(D3DERR_DEVICENOTRESET, false) == D::Next::Reset &&
+              D::afterCooperativeLevel(D3D_OK, true) == D::Next::Reset && D::afterCooperativeLevel(D3D_OK, false) == D::Next::Draw,
+          "a resettable device (or a pending Reset) is reset; a working one draws");
+    check(D::afterCooperativeLevel(D3DERR_DRIVERINTERNALERROR, false) == D::Next::Recreate &&
+              D::afterCooperativeLevel(HRESULT(E_FAIL), true) == D::Next::Recreate,
+          "an unusable device is created again");
+    bool delaysBounded = D::resetDelayMs(0) == 0;
+    for (int failed = 1; failed < 1000; ++failed)
+        delaysBounded = delaysBounded && D::resetDelayMs(failed) >= 250 && D::resetDelayMs(failed) <= 4000 &&
+                        D::resetDelayMs(failed) >= D::resetDelayMs(failed - 1);
+    check(delaysBounded && D::resetDelayMs(1) == 250 && D::resetDelayMs(5) == 4000,
+          "the wait between failing Resets grows from 250 ms to at most 4 s");
+    D::ResetFailures temporary;
+    bool recreated = false;
+    for (int i = 0; i < 1000; ++i) recreated = recreated || temporary.failed(D3DERR_DEVICELOST);
+    check(!recreated && temporary.inARow == 1000 && temporary.persistent == 0,
+          "Resets that fail because the device is lost again never give the device up");
+    D::ResetFailures persistent;
+    bool early = false;
+    for (int i = 1; i < D::maxPersistentResetFailures; ++i) early = early || persistent.failed(D3DERR_INVALIDCALL);
+    early = early || persistent.failed(D3DERR_DEVICELOST);
+    check(!early && persistent.failed(D3DERR_OUTOFVIDEOMEMORY) && persistent.persistent == D::maxPersistentResetFailures,
+          "the device is created again after the bounded number of other Reset failures, a lost one between included");
+    persistent.succeeded();
+    check(persistent.inARow == 0 && persistent.persistent == 0 && !persistent.failed(D3DERR_INVALIDCALL),
+          "a successful Reset starts the count again");
+    check(D::displayHeld(true, true) && D::displayHeld(false, false) && !D::displayHeld(false, true),
+          "the display is held while the game runs or the input desktop is unavailable");
+    check(D::maxRecoveryLogLines > 0 && D::maxRecoveryLogLines <= 1000, "recovery logging is bounded per run");
+    words = {L"Advanced_AI_Overhaul.exe", L"--simulate-device-loss", L"lost=3,reset=2:88760868,recreate=9:8876086C,held"};
+    arguments.clear();
+    for (auto &word : words) arguments.push_back(word.data());
+    command = parseCommandLine(int(arguments.size()), arguments.data());
+    const auto &loss = command.simulatedLoss;
+    check(loss.enabled && loss.lostPolls == 3 && loss.resetFailures == 2 && HRESULT(loss.resetError) == D3DERR_DEVICELOST &&
+              loss.recreateFailures == 9 && HRESULT(loss.recreateError) == D3DERR_INVALIDCALL && loss.held,
+          "--simulate-device-loss");
+    for (const char *key : {"ui.window.device_failed", "ui.window.device_unsaved", "ui.window.display_held"})
+        check(lang::has(key), std::string("text ") + key);
+}
+
 int wmain(int argc, wchar_t **argv) {
     if (argc == 3 && std::wstring(argv[1]) == L"--launch-cases") return writeLaunchCases(fs::absolute(argv[2]));
     if (argc >= 4 && std::wstring(argv[1]) == L"--original-sources")
@@ -1384,6 +1535,7 @@ int wmain(int argc, wchar_t **argv) {
     testTexts();
     testLanguage();
     testLaunch();
+    testDeviceStartup();
     const std::string active = readAll(build / L"AAO_Behavior.toml");
     testDocument(active, "owner's file");
     testDocument(readAll(build / L"AAO_Behavior.default.toml"), "supplied default");
