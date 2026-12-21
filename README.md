@@ -83,6 +83,8 @@ A short form asks for the details that help, such as the AAO version and the map
 
 [BUILDING.md](BUILDING.md) explains how AAO works inside, how the source is organised and how to build it. The changes of each version are in [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
+**[Dungeon Keeper II — Native Engine Reference](docs/native-engine-reference/README.md)** is the technical knowledge base AAO built along the way: the original game's computer keeper documented function by function (addresses, signatures, algorithms, known defects, verification status), the engine services it uses, and the engine mechanics behind maps, rooms, creatures, combat, heroes and cheats. Most of the keeper's functions are reconstructed in C++ and verified against the original machine code. It is written for anyone modding Dungeon Keeper II, not only for AAO.
+
 ## Credits
 
 Created and maintained by GeroyAnekdotov. Built on [Flame](https://github.com/DiaLight/Flame) by DiaLight. Dungeon Keeper II was made by Bullfrog Productions and published by Electronic Arts.
