@@ -635,3 +635,8 @@ Public sources for this chapter:
 - Netherhold, an independent reading of the same executable: the
   [keeper AI overview](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/KEEPER_AI.md)
   and the function records linked in each entry. AAO's statements stand on AAO's own verification.
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

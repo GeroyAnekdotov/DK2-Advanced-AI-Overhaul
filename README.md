@@ -83,7 +83,7 @@ A short form asks for the details that help, such as the AAO version and the map
 
 [BUILDING.md](BUILDING.md) explains how AAO works inside, how the source is organised and how to build it. The changes of each version are in [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
-**[Dungeon Keeper II — Native Engine Reference](docs/native-engine-reference/README.md)** is the technical knowledge base AAO built along the way: the original game's computer keeper documented function by function (addresses, signatures, algorithms, known defects, verification status), the engine services it uses, and the engine mechanics behind maps, rooms, creatures, combat, heroes and cheats. Most of the keeper's functions are reconstructed in C++ and verified against the original machine code. It is written for anyone modding Dungeon Keeper II, not only for AAO.
+**[Dungeon Keeper II — Native Engine Reference](docs/native-engine-reference/README.md)** is the technical knowledge base AAO built along the way: the original game's computer keeper documented function by function (addresses, signatures, algorithms, known defects, verification status), the engine services it uses, and the engine mechanics behind maps, rooms, creatures, combat, heroes and cheats. Most of the keeper's functions are reconstructed in C++ and verified against the original machine code. It is written for anyone modding Dungeon Keeper II, not only for AAO, and its text is free to share and adapt under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## Credits
 
@@ -96,3 +96,5 @@ Advanced AI Overhaul is not affiliated with, endorsed by or sponsored by Electro
 ## Licence
 
 Copyright © 2026 GeroyAnekdotov. The source is public for reference, but it is not open source: all rights are reserved. Third-party components keep their own licences, listed in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+
+One exception: the original text of the [Dungeon Keeper II — Native Engine Reference](docs/native-engine-reference/README.md) (`docs/native-engine-reference/`) is licensed under [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/), with credit to GeroyAnekdotov and the Advanced AI Overhaul project. This applies only to that text; the source code, binaries and all other project materials keep the terms above, and the third-party material the reference links to keeps its own ([details](docs/native-engine-reference/README.md#licence)).

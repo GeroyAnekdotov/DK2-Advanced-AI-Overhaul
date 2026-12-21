@@ -1028,3 +1028,8 @@ Third-party sources:
   - The function records are linked in each entry. AAO's statements above rest on AAO's own verification. Netherhold
     also has records of `0048B120`, `004BC500`, `004BC710` and `004E8210`; see its
     [function records](https://github.com/franjom/netherhold/tree/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/functions).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

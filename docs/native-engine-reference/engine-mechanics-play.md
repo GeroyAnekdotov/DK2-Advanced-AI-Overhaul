@@ -1082,3 +1082,8 @@ gold. Status: Verified statically (data and code).
   (the guard of `005090C0`), [`src/cheats.h`](../../src/cheats.h) and [`src/cheats.cpp`](../../src/cheats.cpp) (the
   cheat table), [`src/match_seed.h`](../../src/match_seed.h) (the starting random state),
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp) (AAO's equivalence test).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

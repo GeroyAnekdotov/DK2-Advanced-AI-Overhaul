@@ -504,3 +504,8 @@ with the same arguments in the same order and to react alike to its answers, but
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp) and
   [`tests/native_ai_equivalence_model.inc`](../../tests/native_ai_equivalence_model.inc), and the configuration
   [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

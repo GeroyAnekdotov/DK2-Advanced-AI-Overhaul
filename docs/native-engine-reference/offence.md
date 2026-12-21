@@ -455,3 +455,8 @@ action `0x3F` (the static path is synchronous).
 - Related chapters: [Defence and combat](defence.md), [Creature management](creatures.md),
   [Gold economy and dig routes](economy-and-routes.md), [Engine interfaces](engine-interfaces.md),
   [Engine mechanics: combat, spells, players, matches, heroes and cheats](engine-mechanics-play.md).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

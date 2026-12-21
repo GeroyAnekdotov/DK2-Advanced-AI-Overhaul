@@ -726,3 +726,8 @@ Looks up a string of the game's text list and converts it to a wide string. Whic
   [`src/behavior_config.h`](../../src/behavior_config.h), the equivalence test
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp) and the configuration
   [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

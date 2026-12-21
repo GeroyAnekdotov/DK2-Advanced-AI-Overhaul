@@ -434,3 +434,8 @@ engine code from new C++:
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp),
   [`tests/native_ai_equivalence_model.inc`](../../tests/native_ai_equivalence_model.inc)
 - How AAO verifies: [verification-method.md](verification-method.md)
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

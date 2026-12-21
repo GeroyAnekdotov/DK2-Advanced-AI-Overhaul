@@ -812,3 +812,8 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
   [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml).
 - The game's own data files (`Data\editor\*.kwd` and the map files of the 1.7 installation) were read in place; none of
   them is reproduced here.
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

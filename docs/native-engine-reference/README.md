@@ -215,5 +215,28 @@ Corrections and findings from other modders are welcome and will be credited in 
 - Found an error, or a finding of your own that belongs here? Please open an issue in the
   [AAO repository](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/issues/new/choose).
 
-Created and maintained by GeroyAnekdotov as part of Advanced AI Overhaul. The repository's terms apply to this text
-(see the [README](../../README.md#licence)); third-party projects keep their own licences.
+## Licence
+
+Copyright © 2026 GeroyAnekdotov, Advanced AI Overhaul project.
+
+The original text of the Dungeon Keeper II — Native Engine Reference, every file of `docs/native-engine-reference/`, is
+licensed under the [Creative Commons Attribution 4.0 International licence (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
+You may share and adapt it for any purpose, commercial included, provided you give appropriate credit, link to the
+licence and indicate if changes were made. A suggested credit:
+
+> "Dungeon Keeper II — Native Engine Reference" by GeroyAnekdotov, Advanced AI Overhaul
+> (https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul), licensed under
+> [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+What the licence does not cover:
+
+- **The rest of the project.** AAO's source code (including the C++ the entries link to), its binaries, its launcher,
+  its configuration files and every other material of the repository keep their existing terms, stated in the
+  [repository README](../../README.md#licence).
+- **Third-party material.** Flame's names and C++ (DiaLight), Netherhold's research records, OpenKeeper and the tools
+  named in [Credits](#credits) remain their authors' and keep their own licences; the reference links to them and does
+  not relicense them. Their attributions above stay as they are.
+- **The game.** Dungeon Keeper II, its executable, data and names are the property of their rights holders. The
+  reference describes the game's behaviour and contains none of its code, data or assets.
+
+Created and maintained by GeroyAnekdotov as part of Advanced AI Overhaul.

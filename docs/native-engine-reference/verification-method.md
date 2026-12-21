@@ -180,3 +180,8 @@ reference mention a function's branches in one short paragraph; they are AAO's f
 | **Inference** | AAO's reasoned conclusion from the above, not directly verified |
 | **Open** | Unknown or unresolved |
 | **Third-party reading** | Another project's reading, not re-verified by AAO: given as a link, never stated as content |
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

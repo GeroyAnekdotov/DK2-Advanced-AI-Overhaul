@@ -215,3 +215,8 @@ addresses, are in [Engine mechanics: combat, spells, players, matches, heroes an
   [`src/behavior_config.h`](../../src/behavior_config.h).
 - Related chapters: [Defence and combat](defence.md), [Engine interfaces](engine-interfaces.md),
   [Engine mechanics: combat, spells, players, matches, heroes and cheats](engine-mechanics-play.md).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.

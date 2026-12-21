@@ -468,3 +468,8 @@ The exact order of the four draws and the spell state test is not recorded in th
 - Related chapters: [Attacks](offence.md) (the Call to Arms and its removal), [Creature management](creatures.md)
   (the retreat of the wounded), [Engine interfaces](engine-interfaces.md),
   [Engine mechanics: combat, spells, players, matches, heroes and cheats](engine-mechanics-play.md).
+
+---
+
+Part of the [Dungeon Keeper II — Native Engine Reference](README.md) by GeroyAnekdotov, Advanced AI Overhaul. Text
+licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); see [Licence](README.md#licence) for what it covers.
