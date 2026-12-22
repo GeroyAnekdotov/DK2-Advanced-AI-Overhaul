@@ -36,6 +36,8 @@ namespace aaocm {
         void beforeFrame();
         bool testFinished() const;
         int writeTestReport();
+        // --ui-test: the picture to save of the frame just drawn, beside the report; empty: none.
+        std::filesystem::path takeTestPicture();
 
     private:
         struct State;

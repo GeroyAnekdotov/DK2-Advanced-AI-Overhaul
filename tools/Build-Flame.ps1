@@ -123,7 +123,7 @@ try {
             Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File -Filter '*.inc'
             Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior.native-equivalent.toml')
             Get-Item -LiteralPath (Join-Path $root 'VERSION')
-            Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior.toml')
+            Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior_Normal.toml')
             # The AAO - Easy profile's shipped configuration.
             Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior_Easy.toml')
             # The My Keeper profile's shipped configuration: the values of the native-equivalent file.

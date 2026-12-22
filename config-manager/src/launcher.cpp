@@ -1,6 +1,7 @@
 // Created and maintained by GeroyAnekdotov.
 // Copyright (c) 2026 GeroyAnekdotov.
 #include "launcher.h"
+#include "game_start.h"
 #include "import.h"
 #include "lang.h"
 
@@ -228,14 +229,6 @@ namespace aaocm {
     // The start: the game started directly, with what Play-DK2-AAO.cmd would give it.
 
     namespace {
-        // The variables the AAO module reads (src/aao_core.h and the launchers), in the order Play-DK2-AAO.cmd sets
-        // them. Every one is set or removed, so nothing left in the manager's environment reaches the game.
-        const char *const moduleVariables[] = {
-            "DK2_AAO_ROOM_MODE", "DK2_AAO_AI_VS_AI", "DK2_AAO_OBSERVER", "DK2_AAO_BACKGROUND", "DK2_AAO_SILENT",
-            "DK2_AAO_BEHAVIOR", "DK2_AAO_RECONSTRUCTION", "DK2_AAO_ROOM_KEEPER", "DK2_AAO_PROFILE",
-            "DK2_AAO_DIAGNOSTICS_DETAIL", "DK2_AAO_LOG_PATH", "DK2_AAO_LOG_DIR", "DK2_AAO_DIAGNOSTICS_LEVEL",
-            "DK2_AAO_SEED", "DK2_AAO_TEST_PROFILE", "DK2_AAO_CHEATS", "DK2_AAO_CHEAT_START", "DK2_AAO_CHEAT_KEYS"};
-
         // The game's arguments as one text, as Play-DK2-AAO.cmd prints and passes them.
         std::string joined(const std::vector<std::string> &arguments) {
             std::string text;
@@ -249,7 +242,7 @@ namespace aaocm {
 
         std::string profileFileOf(const LaunchOptions &options) {
             return options.localProfile == "EASY" ? "AAO_Behavior_Easy.toml"
-                   : options.localProfile == "MYKEEPER" ? "AAO_Behavior_MyKeeper.toml" : "AAO_Behavior.toml";
+                   : options.localProfile == "MYKEEPER" ? "AAO_Behavior_MyKeeper.toml" : "AAO_Behavior_Normal.toml";
         }
         // The Local Keeper profile's AAO profile: its launcher name and its name in the game (DK2_AAO_PROFILE); its
         // label is the profile's (profileLabel).
@@ -342,7 +335,7 @@ namespace aaocm {
             {"DK2_AAO_CHEATS", cheats ? "ON" : ""},
             {"DK2_AAO_CHEAT_START", cheatStart},
             {"DK2_AAO_CHEAT_KEYS", cheatKeys}};
-        for (const char *name : moduleVariables) plan.environment.emplace_back(name, values.at(name));
+        for (const auto &name : moduleVariables()) plan.environment.emplace_back(name, values.at(name));
 
         // What the start does, one line each, in the launcher's language (message.launch.plan.*). The technical values
         // (paths, arguments, variables, option names) stay as they are: the lines "Game arguments", "Profile" and "AAO
@@ -506,43 +499,19 @@ namespace aaocm {
 
         prepareFlameConfig(install);
         const LaunchPlan plan = launchPlan(install, options, developer);
-        // The environment: the manager's own, without any variable of the AAO module, then the plan's values.
-        std::vector<std::wstring> variables;
-        if (wchar_t *block = GetEnvironmentStringsW()) {
-            for (const wchar_t *entry = block; *entry; entry += wcslen(entry) + 1) {
-                const std::wstring text = entry;
-                const size_t equals = text.find(L'=', 1);
-                const std::wstring name = equals == std::wstring::npos ? text : text.substr(0, equals);
-                bool module = false;
-                for (const char *variable : moduleVariables) module |= _wcsicmp(name.c_str(), toWide(variable).c_str()) == 0;
-                if (!module) variables.push_back(text);
-            }
-            FreeEnvironmentStringsW(block);
-        }
-        for (const auto &[name, value] : plan.environment)
-            if (!value.empty()) variables.push_back(toWide(name) + L"=" + toWide(value));
-        // CreateProcess wants the block sorted by name, case-insensitively.
-        std::sort(variables.begin(), variables.end(), [](const std::wstring &a, const std::wstring &b) {
-            return _wcsicmp(a.substr(0, a.find(L'=', 1)).c_str(), b.substr(0, b.find(L'=', 1)).c_str()) < 0;
-        });
-        std::wstring block;
-        for (const auto &variable : variables) block += variable + L'\0';
-        block += L'\0';
-
-        std::wstring commandLine = L"\"" + plan.program.wstring() + L"\"";
+        GameStart start;
+        start.program = plan.program;
+        start.folder = plan.folder;
+        start.environment = plan.environment;
+        start.belowNormal = options.testing && options.priority == "BELOWNORMAL";
+        start.commandLine = L"\"" + plan.program.wstring() + L"\"";
         for (const auto &argument : plan.arguments)
-            commandLine += argument.find('\\') == std::string::npos ? L" " + toWide(argument) : L" \"" + toWide(argument) + L"\"";
-        STARTUPINFOW startup{sizeof(startup)};
-        PROCESS_INFORMATION process{};
-        const DWORD flags = CREATE_UNICODE_ENVIRONMENT |
-                            (options.testing && options.priority == "BELOWNORMAL" ? BELOW_NORMAL_PRIORITY_CLASS : 0);
-        if (!CreateProcessW(plan.program.c_str(), commandLine.data(), nullptr, nullptr, FALSE, flags, block.data(),
-                            plan.folder.c_str(), &startup, &process)) {
-            result.message = lang::format("message.launch.not_started", {std::to_string(GetLastError())});
+            start.commandLine +=
+                argument.find('\\') == std::string::npos ? L" " + toWide(argument) : L" \"" + toWide(argument) + L"\"";
+        if (const unsigned long error = startProcess(start, windowsStarter())) {
+            result.message = startFailureMessage(error);
             return result;
         }
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
         result.started = true;
         return result;
     }

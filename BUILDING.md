@@ -1,6 +1,6 @@
 # Building Advanced AI Overhaul from source
 
-This snapshot holds the source of Advanced AI Overhaul 0.9.3: the AI code that is compiled into Flame's
+This snapshot holds the source of Advanced AI Overhaul 0.9.7: the AI code that is compiled into Flame's
 `Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the three
 keeper profiles and the scripts that build them. Flame itself is not included: it is fetched from its author's repository and patched.
 
@@ -55,7 +55,7 @@ The build scripts expect this layout. Paths are relative to the snapshot folder.
 ```
 <snapshot>\
   src\                 the AI code compiled into Flame.dll
-  config\              the shipped profiles: AAO_Behavior.toml (AAO - Normal), AAO_Behavior_Easy.toml (AAO - Easy),
+  config\              the shipped profiles: AAO_Behavior_Normal.toml (AAO - Normal), AAO_Behavior_Easy.toml (AAO - Easy),
                        AAO_Behavior_MyKeeper.toml (My Keeper), AAO_Behavior.native-equivalent.toml (every setting at
                        its original value)
   config-manager\      the Configuration & Launcher: src (the program), art (AAO's icons, drawn by make_icons.py),
@@ -121,7 +121,7 @@ A transcript of the build goes to `logs`. `-TestDiagnostics` also builds the two
 Copy into the Dungeon Keeper II folder (back it up first, or use a copy of it):
 
 - `PATCH.dll` as `patch.dll`, the `flame` folder and `Advanced_AI_Overhaul.exe`;
-- an `AAO` folder holding `config\AAO_Behavior.toml` as `AAO_Behavior.default.toml`,
+- an `AAO` folder holding `config\AAO_Behavior_Normal.toml` as `AAO_Behavior_Normal.default.toml`,
   `config\AAO_Behavior_Easy.toml` as `AAO_Behavior_Easy.default.toml`, `config\AAO_Behavior_MyKeeper.toml` as
   `AAO_Behavior_MyKeeper.default.toml`, `config\AAO_Behavior.native-equivalent.toml`, `aao_config_check.exe` and the
   `Launcher` folder.

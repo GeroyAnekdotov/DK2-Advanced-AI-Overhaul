@@ -79,6 +79,8 @@ namespace aao {
     void emitHumanCommand(unsigned keeper, unsigned tick, const char *fields);
     // Developer-only Observer Mode state changes (local presentation only, never AI knowledge).
     void emitObserverEvent(unsigned tick, const char *fields);
+    // AAO Observer HUD (observer_hud.cpp): its lifecycle, F11 and drawing outcome (local presentation only).
+    void emitObserverHudEvent(unsigned tick, const char *fields);
     // Developer-only Background Execution: effective configuration and window state intervals.
     void emitBackgroundEvent(unsigned tick, const char *fields);
     // Cheats & Sandbox: configuration, each original cheat issued or refused, and its observed outcome.

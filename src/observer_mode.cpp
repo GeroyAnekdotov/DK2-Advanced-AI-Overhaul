@@ -102,6 +102,11 @@ const char *aao::observerConfigName() {
     return state.config.enabled ? aao::observer::viewName(state.config.initial) : "off";
 }
 
+bool aao::observerEnabled() {
+    ensureConfigured();
+    return state.config.enabled;
+}
+
 int aao::observerRenderRevealed(const aao::observer::RevealCircle &circle, int32_t tick, int32_t x, int32_t y) {
     return aao::observer::renderRevealed(state, circle, tick, x, y);
 }

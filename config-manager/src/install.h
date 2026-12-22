@@ -12,11 +12,13 @@
 //   development  a prepared build of the project: the AAO files beside DKII-DX.exe.
 // The game module looks for the configurations in the same places (src/native_keeper.cpp, configurationPath).
 //
-// Write scope: the active configuration file of a keeper profile (AAO_Behavior.toml for AAO - Normal,
+// Write scope: the active configuration file of a keeper profile (AAO_Behavior_Normal.toml for AAO - Normal,
 // AAO_Behavior_Easy.toml for AAO - Easy, AAO_Behavior_MyKeeper.toml for My Keeper), its temporary file during an atomic replace, the backups folder
 // AAO_Config_Backups beside it, and AAO_ConfigManager.ini (the game folder chosen last, Developer options, the launch
 // options). Starting the game writes nothing here; the game writes its own files and, with diagnostics, its logs.
-// Never written: the supplied reference configurations (*.default.toml, AAO_Behavior.native-equivalent.toml),
+// Export settings writes one more file, where the user chose, and only a keeper configuration's (writeExportFile()).
+// Never written: a file of an earlier version's name (AAO_Behavior.toml, read once and left as it is), the supplied
+// reference configurations (*.default.toml, AAO_Behavior.native-equivalent.toml),
 // SHA256SUMS.txt, BUILD_INFO.txt, TEST_RESULTS.json, the game's executables and data. writeProfileFile() refuses every
 // other target, so a mistake elsewhere cannot overwrite them.
 
@@ -106,6 +108,9 @@ namespace aaocm {
         fs::path active, defaults;
     };
     ProfileFiles profileFiles(const Install &install, unsigned profile);
+    // The file of the profile's earlier name in a folder and the default supplied with it (aao::profiles::Profile::
+    // legacyFile); empty paths for a profile that never had another name. Only read.
+    ProfileFiles legacyFiles(const fs::path &dir, unsigned profile);
     // The profiles the game offers in its lobby, in the table's order.
     std::vector<unsigned> offeredProfiles();
     std::string profileLabel(unsigned profile);
@@ -118,6 +123,11 @@ namespace aaocm {
     // Writes a keeper profile's active file: refuses any other path; writes a temporary file beside it, flushes it and
     // replaces the target in one step, then reads it back.
     bool writeProfileFile(const Install &install, unsigned profile, const std::string &bytes, std::string &error);
+
+    // Export settings: writes a configuration to the file the user chose, in the same safe way. Refused: a name that is
+    // not *.toml; a profile's own file, a supplied default or the native-equivalent file, in any folder; an existing
+    // file that is no keeper configuration (flame\config.toml, a file of another program).
+    bool writeExportFile(const fs::path &target, const std::string &bytes, std::string &error);
 
     struct Backup {
         fs::path path;
@@ -144,6 +154,10 @@ namespace aaocm {
     void openFolder(const fs::path &dir);
     // The folder picker. Empty when cancelled.
     fs::path chooseFolder(void *owner, const wchar_t *title);
+    // The file pickers for keeper settings (*.toml): one to open, and one to save under the suggested name, which asks
+    // before a present file is replaced. Empty when cancelled.
+    fs::path chooseSettingsFile(void *owner, const wchar_t *title);
+    fs::path chooseExportFile(void *owner, const wchar_t *title, const std::wstring &name);
 
     std::string toUtf8(const std::wstring &text);
     std::wstring toWide(const std::string &text);

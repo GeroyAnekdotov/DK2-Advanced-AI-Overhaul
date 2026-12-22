@@ -508,8 +508,9 @@ to that room instead. Any other grievance keeps the native disposal.
 
 **Open questions.**
 
-- What the engine does with a creature dropped on a Temple slab or at a Temple centre. It is not part of this function
-  and not traced by AAO.
+- Whether the slab method's tile lies on a Temple's pool. What the engine does with a creature dropped on the pool is
+  traced in [Temple sacrifices](engine-mechanics-play.md#9-temple-sacrifices): a creature dropped at the centre of a
+  3 × 3 or 5 × 5 Temple is offered (Inference, strong).
 
 ---
 
@@ -1012,7 +1013,7 @@ All AAO sources are in this repository:
   [`src/native_ai_reconstruction.h`](../../src/native_ai_reconstruction.h).
 - The creature and object model: [`src/native_ai_model.h`](../../src/native_ai_model.h).
 - The configuration table: [`src/behavior_config.h`](../../src/behavior_config.h).
-- The configuration files: [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml) and
+- The configuration files: [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml) and
   [`config/AAO_Behavior.native-equivalent.toml`](../../config/AAO_Behavior.native-equivalent.toml).
 - AAO's equivalence test: [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp), with its engine
   model [`tests/native_ai_equivalence_model.inc`](../../tests/native_ai_equivalence_model.inc).

@@ -327,7 +327,7 @@ namespace aaocm {
                 "gold does not count.", {}, "ticks")
                 .native("waits without limit").dep(B::PlcValidatePlots);
             b.S(B::PlcOpenHeartRing, A, "Passage through the Heart's walls",
-                "A passage may open the reinforced walls around the Heart when nothing else gives a site.");
+                "Routes to gold, sites and objectives may open one tile of the walls around the Heart.");
             b.S(B::PlcFullSizeSites, E, "Full-size rooms first",
                 "A site smaller than the room's size (Room sizes) is not taken while a full-size site exists within "
                 "reach, even farther away.",
@@ -376,6 +376,24 @@ namespace aaocm {
             b.S(B::UpRequiredWaitTicks, A, "Maximum wait for required rooms",
                 "Stop waiting for a required room that has not been built after this long.", {}, "ticks")
                 .dep(B::UpExpandUndersized);
+            // Rooms lost completely, rooms the creatures cannot reach. The language file gives the texts.
+            b.S(B::UpRebuildDestroyed, E, "Rebuild destroyed rooms",
+                "Build a room lost completely again, at its old place when that ground is still the Keeper's, reachable "
+                "and safe, otherwise elsewhere after a while.",
+                "Only while the room type has fewer tiles than before the loss. Lair, Hatchery and Treasury go first.");
+            b.S(B::UpDisposeBridges, E, "Remove unnecessary bridges",
+                "Sell the keeper's bridges that no longer lead anywhere.",
+                "A bridge stays while it is the way to land, rooms, gold, a goal or an enemy, or saves a long way round.")
+                .native("Off");
+            b.S(B::UpRestoreAccess, E, "Restore access to cut-off rooms",
+                "Dig, bridge or break through to a room the creatures can no longer reach.",
+                "A Treasury the Imps still reach is not cut off. A cut-off room is never the start of a new route.");
+            b.S(B::UpRebuildIsolated, E, "Rebuild cut-off rooms elsewhere",
+                "When access to a room of these types cannot be restored, build one in the connected dungeon if the type "
+                "is needed there.");
+            b.S(B::UpRebuildElsewhereTicks, A, "Rebuild elsewhere after",
+                "How long a destroyed room waits for its old place, and a cut-off room for its access, before it is built "
+                "elsewhere.", {}, "ticks");
 
             b.G("rooms.captured", Page::Rooms, Layout::Rows, "Captured rooms");
             b.S(B::CapSellEnemy, E, "Sell rooms captured from enemies",
@@ -679,9 +697,9 @@ namespace aaocm {
 
         // ---------------------------------------------------------------------------------------------------------
         void creatures(Builder &b) {
-            b.G("creatures.expel", Page::Creatures, Layout::CreatureRules, "Unwanted creatures",
-                "Creatures the keeper sends away: always, once certain rooms exist, or when there are too many of a "
-                "kind. The weakest go first; a creature in a fight stays until it is over.");
+            b.G("creatures.expel", Page::Creatures, Layout::CreatureRules, "Creature removal before the Temple",
+                "Creatures the keeper sends away through the Portal: always, once certain rooms exist, or when there are "
+                "too many of a kind. The weakest go first; a creature in a fight stays until it is over.");
             b.S(B::ExpelAlways, E, "Always expel", "Creatures of these kinds are sent away as soon as they come.");
             for (const auto &d : B::descriptors) {
                 const std::string_view section = sectionOf(d.id);
@@ -696,8 +714,30 @@ namespace aaocm {
                     b.S(d.id, E, "At most", "Only the creatures above this number are expelled, whatever the rooms.",
                         {}, "creatures").native("no limit").item(d.room);
             }
+            b.S(B::ExpelReplenishTicks, E, "Time between removals",
+                "After a creature is removed the keeper waits this long, or until a new creature has come.",
+                "Holds for the Portal and for the Temple.", "ticks").native("no wait");
             b.S(B::ExpelCheckIntervalTicks, A, "Check for unwanted creatures every",
                 "Lower: several unwanted creatures leave in quicker succession.", {}, "ticks");
+
+            // The rules that replace the ones above while the keeper has a working Temple. The language file gives the texts.
+            b.G("creatures.sacrifice", Page::Creatures, Layout::TempleRecipes, "Creature removal with a Temple",
+                "These rules replace the ones above while the keeper has a working Temple. Unwanted creatures that an "
+                "enabled recipe uses are offered in the Temple; the others leave through the Portal.");
+            b.S(B::SacEnabled, E, "Enable Temple sacrifices",
+                "Offer surplus creatures in the Keeper's own Temple to obtain the creatures of the enabled recipes.")
+                .native("Off");
+            b.S(B::SacAlways, E, "Always unwanted", "Creatures of these kinds are unwanted while there is a Temple.")
+                .native("none").dep(B::SacEnabled);
+            for (const auto &d : B::descriptors) {
+                if (sectionOf(d.id) == "creatures.sacrifice.maximum")
+                    b.S(d.id, E, "At most", "Creatures above this number are unwanted.", {}, "creatures")
+                        .native("no limit").dep(B::SacEnabled).item(d.room);
+                if (sectionOf(d.id) == "creatures.sacrifice.recipes")
+                    b.S(d.id, E, d.key, "A Temple recipe.").native("Off").dep(B::SacEnabled).item(d.room);
+            }
+            b.S(B::SacMaximumLevel, A, "Highest level offered", "Creatures above this level are never offered.", {},
+                "level").dep(B::SacEnabled);
 
             b.G("creatures.rescue", Page::Creatures, Layout::Rows, "Rescue",
                 "Unconscious creatures die unless an Imp carries them home.");
@@ -760,6 +800,11 @@ namespace aaocm {
                 {}, "ticks").dep(B::WfEnabled);
             b.S(B::WfCheckIntervalTicks, A, "Look at the creatures every",
                 "One creature is carried per look.", {}, "ticks").dep(B::WfEnabled);
+            b.S(B::WfCriticalRecovery, E, "Let creatures close to leaving recover",
+                "An angry creature, or one about to leave, is not sent into attacks or defence until it has recovered; "
+                "a hungry or unpaid one is carried to food or gold at once.",
+                "Ordinary dissatisfaction does not count. Off: such creatures are deployed like any other.")
+                .dep(B::WfEnabled);
 
             b.G("creatures.care", Page::Creatures, Layout::Rows, "Care and discipline");
             b.S(B::FnMakeHappy, E, "Look after unhappy creatures",
@@ -786,6 +831,10 @@ namespace aaocm {
                 "Carry wounded fighters out of the Combat Pit when their health falls below this level.",
                 "Works during real battles too. Unconscious fighters are rescued separately.", "% HP")
                 .native("half health");
+            b.S(B::TrnPitPairs, E, "Pair melee fighters in the Combat Pit",
+                "Melee fighters are put into the Pit in pairs, ranged fighters in a group of their own, as far apart as "
+                "the Pit allows.",
+                "Off: each fighter is dropped where there is room.").native("Off");
             b.S(B::TrnPitHeal, E, "Heal fighters in Combat Pit",
                 "Cast Heal on wounded fighters during Combat Pit training.",
                 "Off: Heal is kept for real combat and prisoners.");
@@ -839,6 +888,12 @@ namespace aaocm {
             b.S(B::AttackBreachPoints, E, "Tunnels per enemy",
                 "How many attack tunnels the keeper digs to one enemy before it reuses them.",
                 "Higher: attacks from more sides, more digging.");
+            b.S(B::AtkPrimaryOpponent, E, "One enemy at a time",
+                "The keeper attacks one rival until it is defeated, and digs no attack tunnels towards the others.",
+                "Off: the original, which may attack several rivals at once.");
+            b.S(B::AtkPrimaryUnreachableTicks, A, "Change the enemy after no progress for",
+                "Only when the attacks make no progress for this long; digging and bridge building count as progress.",
+                {}, "ticks").dep(B::AtkPrimaryOpponent);
 
             b.G("military.routes", Page::Military, Layout::Rows, "Attack routes");
             b.S(B::AtkRoutePlanner, E, "Plan attack tunnels",
@@ -952,6 +1007,10 @@ namespace aaocm {
                 "own ground.");
             b.S(B::DefBlockingResponseFix, A, "Skip creatures that cannot be lifted",
                 "Off: the retail game tries the same creature again and again.");
+            b.S(B::DefHomeRadiusTiles, A, "Home area during an attack",
+                "While the keeper attacks its enemy, it defends only this area around its Dungeon Heart.",
+                "Attacks on remote territory are accepted. The attacking army is called back only when the Heart "
+                "itself is threatened.", "tiles").dep(B::AtkPrimaryOpponent);
 
             b.G("defence.wounded", Page::Defence, Layout::Rows, "Wounded creatures");
             b.S(B::DefenceRetreatHealth, E, "Rescue the wounded below",
@@ -1022,6 +1081,8 @@ namespace aaocm {
             b.G("magic.spells", Page::Magic, Layout::Rows, "Spells and magic items",
                 "The keeper uses these by the original rules.");
             b.S(B::FnSightOfEvil, E, "Cast Sight of Evil", "The original use of the spell on hostile land.");
+            b.S(B::SplHealImps, E, "Allow healing Imps", "The keeper may cast Heal on wounded Imps in battle.",
+                "Off: Heal is kept for its fighters.").native("On");
             b.S(B::FnSpecials, E, "Use magic items", "The keeper activates the magic items it holds.");
         }
 
@@ -1034,6 +1095,10 @@ namespace aaocm {
                 .choices({"Torture", "Leave in Prison", "Combat Pit", "Temple"});
             b.S(B::ImprisonPercentage, A, "Enemies marked for capture",
                 "When attacked, the share of enemy creatures the keeper marks to be taken prisoner.", {}, "%");
+            b.S(B::PrisKillUnwanted, E, "Kill unwanted prisoners for the Graveyard",
+                "With a Graveyard, prisoners marked Never convert are slapped to death in the Prison.",
+                "Their bodies can become a Vampire. Without a Graveyard they stay in the Prison and may become Skeletons.")
+                .native("Off").dep(B::PrisConversionPriorities);
 
             b.G("prisoners.conversion", Page::Prisoners, Layout::ConversionBoards, "Whom to convert",
                 "Drag creatures between categories. The prisoner tortured first is the one of the highest category, "
@@ -1061,9 +1126,6 @@ namespace aaocm {
                 "Needs the spell researched and ready.");
             b.S(B::PrisHealBelowHealthPercent, E, "Heal below", "Healed only below this share of its health.",
                 "Higher: healed sooner, more mana spent.", "%").native("never").dep(B::PrisHealTortured);
-            b.S(B::PrisHealFromCategory, E, "Heal categories down to",
-                "Prisoners of this category and the higher ones are healed.")
-                .choices({"Very high", "High", "Medium", "Low", "Minimal", "Unlisted"}).dep(B::PrisHealTortured);
             b.S(B::PrisHealManaReserve, E, "Keep mana in reserve",
                 "Heal is cast only when this much mana is left afterwards, for the keeper's own spells.", {}, "mana")
                 .dep(B::PrisHealTortured);

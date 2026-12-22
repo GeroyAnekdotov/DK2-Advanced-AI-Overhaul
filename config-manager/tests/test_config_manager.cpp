@@ -4,9 +4,9 @@
 // operations and the game's resources. No user interface.
 //
 // Usage: aaocm_tests [<build folder>]
-//   The build folder holds the configuration to test against (AAO_Behavior.toml, its .default.toml, aao_config_check.exe
+//   The build folder holds the configuration to test against (AAO_Behavior_Normal.toml, its .default.toml, aao_config_check.exe
 //   and Data\EngineTextures.WAD); default: the newest builds\DK2_Advanced_AI_Overhaul_* of the project. The folder is only
-//   read. Every write goes to test-sandbox, test-release and test-local-art beside this executable. Exit code: 0 all passed, 1 a check
+//   read. Every write goes to the test-* folders beside this executable. Exit code: 0 all passed, 1 a check
 //   failed, 2 no build.
 // Usage: aaocm_tests --launch-cases <file>
 //   Writes the launch cases tests\test_config_manager.ps1 compares with Play-DK2-AAO.cmd, one per line,
@@ -20,7 +20,9 @@
 //   the frame of the game's Data\EngineTextures.WAD, as <picture>.png (64 px), and prints the file each was read from.
 //   For tests/check_editor_icons.py and a look at them. Exit code 0: every picture made; 1: one or more missing.
 
+#include "game_start.h"
 #include "catalog.h"
+#include "cheats.h"
 #include "config_document.h"
 #include "device_startup.h"
 #include "install.h"
@@ -30,12 +32,16 @@
 #include "local_art.h"
 #include "names.h"
 #include "resources.h"
+#include "search.h"
 #include "value_codec.h"
 #include "wad.h"
 
 #include "lodepng.h"
 
 #include <windows.h>
+#include <sddl.h>
+#include <shellapi.h>
+#include <shlobj.h>
 
 #include <algorithm>
 #include <array>
@@ -78,7 +84,7 @@ namespace {
         for (const auto &entry : fs::directory_iterator(builds, error)) {
             const std::wstring name = entry.path().filename().wstring();
             if (!entry.is_directory() || !name.starts_with(L"DK2_Advanced_AI_Overhaul_")) continue;
-            if (!fs::exists(entry.path() / L"AAO_Behavior.toml")) continue;
+            if (!fs::exists(entry.path() / L"AAO_Behavior_Normal.toml")) continue;
             if (best.empty() || name > best.filename().wstring()) best = entry.path();
         }
         return best;
@@ -155,19 +161,31 @@ namespace {
         }
         std::printf("tiers: Everyday %d, Advanced %d, Developer %d\n", tiers[0], tiers[1], tiers[2]);
         // A group drawn by a layout of its own shows its everyday settings on its page and lists the others on the
-        // Advanced page; the layouts draw no setting of another tier. Today one such setting exists, and the creature
-        // table does not draw it (it has no creature).
+        // Advanced page; the layouts draw no setting of another tier. Today four such settings exist: the creature
+        // table does not draw its interval (it has no creature), and the Temple recipes draw only the switch
+        // and the recipes, not their three advanced settings.
         for (const auto &setting : settings()) {
             const GroupInfo *group = findGroup(setting.group);
             if (group && group->layout != Layout::Rows && group->layout != Layout::Requirements &&
                 setting.tier != Tier::Everyday)
-                check(entryName(setting.id) == "creatures.expel.check_interval_ticks" && setting.item == 0,
+                check((entryName(setting.id) == "creatures.expel.check_interval_ticks" ||
+                       (setting.group == "creatures.sacrifice" &&
+                        std::string_view(B::descriptors[setting.id].section) == "creatures.sacrifice")) &&
+                          setting.item == 0,
                       "a layout of its own holds only everyday settings: " + entryName(setting.id));
         }
         // The two Combat Pit settings are Everyday; 0.9.0: the required rooms before expansion and the Combat Pit
         // preference are Everyday, their longest wait Advanced.
-        check(tiers[0] == 239 && tiers[1] == 165 && tiers[2] == 53, "the tiers: Everyday 239, Advanced 165, "
+        // The rules before and after the Temple: 27 maximums each, one list each; 18 recipes.
+        check(tiers[0] == 295 && tiers[1] == 169 && tiers[2] == 53, "the tiers: Everyday 295, Advanced 169, "
                                                                     "Developer 53");
+        check(std::string(settingInfo(B::SplHealImps).group) == "magic.spells" &&
+                  settingInfo(B::SplHealImps).label == "Allow healing Imps",
+              "the Imp healing switch: the Spells page, the owner's name");
+        check(std::string(settingInfo(B::SacAlways).group) == "creatures.sacrifice" &&
+                  std::string(settingInfo(B::ExpelAlways).group) == "creatures.expel",
+              "each rule set has its own list of unwanted creatures");
+        check(findEntry("creatures.sacrifice.recipes", "imp") < 0, "no recipe that gives an Imp");
         check(std::string(settingInfo(B::UpRequiredRooms).group) == "rooms.upkeep" &&
                   settingInfo(B::UpRequiredRooms).label == "Required rooms before expansion" &&
                   settingInfo(B::UpRequiredRooms).summary ==
@@ -178,8 +196,9 @@ namespace {
         check(findGroup("training.combat_pit") != nullptr &&
                   std::string(settingInfo(B::TrnPitEvacuateBelowPercent).group) == "training.combat_pit" &&
                   std::string(settingInfo(B::TrnPitHeal).group) == "training.combat_pit" &&
-                  std::string(settingInfo(B::TrnCombatPitFirst).group) == "training.combat_pit",
-              "the Combat Pit subsection holds its three settings");
+                  std::string(settingInfo(B::TrnCombatPitFirst).group) == "training.combat_pit" &&
+                  std::string(settingInfo(B::TrnPitPairs).group) == "training.combat_pit",
+              "the Combat Pit subsection holds its four settings");
         // The owner's reviewed launcher texts of 2026-12-21 (config-manager\lang\en.json).
         check(settingInfo(B::TrnPitEvacuateBelowPercent).label == "Evacuation health threshold" &&
                   settingInfo(B::TrnPitEvacuateBelowPercent).summary ==
@@ -539,7 +558,7 @@ namespace {
         const auto load = [&](const wchar_t *name) { return ConfigDocument::fromBytes(readAll(config / name)); };
         const int mine = differencesFromOriginal(load(L"AAO_Behavior_MyKeeper.toml"));
         const int native = differencesFromOriginal(load(L"AAO_Behavior.native-equivalent.toml"));
-        const int normal = differencesFromOriginal(load(L"AAO_Behavior.toml"));
+        const int normal = differencesFromOriginal(load(L"AAO_Behavior_Normal.toml"));
         const int easy = differencesFromOriginal(load(L"AAO_Behavior_Easy.toml"));
         std::printf("differences from the original Master Keeper: My Keeper %d, native-equivalent %d, AAO - Normal %d, "
                     "AAO - Easy %d\n", mine, native, normal, easy);
@@ -568,7 +587,7 @@ namespace {
         check(!every.items.empty() && !differsFromOriginal(B::PriAllowedCreatureRequests, every, nativeEquivalent(B::PriAllowedCreatureRequests)),
               "the same rooms in another order are the same set");
         // A reset to the profile's defaults keeps the differences the defaults have: the comparison reads the values.
-        check(differencesFromOriginal(load(L"AAO_Behavior.toml")) == normal, "the comparison depends on the values only");
+        check(differencesFromOriginal(load(L"AAO_Behavior_Normal.toml")) == normal, "the comparison depends on the values only");
     }
 
     void testMyKeeper() {
@@ -666,7 +685,7 @@ namespace {
         std::error_code error;
         fs::remove_all(sandbox, error);
         fs::create_directories(sandbox, error);
-        for (const wchar_t *name : {L"AAO_Behavior.toml", L"AAO_Behavior.default.toml", L"aao_config_check.exe",
+        for (const wchar_t *name : {L"AAO_Behavior_Normal.toml", L"AAO_Behavior_Normal.default.toml", L"aao_config_check.exe",
                                     L"BUILD_INFO.txt"})
             fs::copy_file(build / name, sandbox / name, fs::copy_options::overwrite_existing, error);
 
@@ -680,8 +699,8 @@ namespace {
         const auto offered = offeredProfiles();
         check(!offered.empty() && offered[0] == 0, "AAO - Normal is offered");
         const ProfileFiles files = profileFiles(*install, 0);
-        check(files.active.filename() == L"AAO_Behavior.toml", "active file name");
-        check(files.defaults.filename() == L"AAO_Behavior.default.toml", "default file name");
+        check(files.active.filename() == L"AAO_Behavior_Normal.toml", "active file name");
+        check(files.defaults.filename() == L"AAO_Behavior_Normal.default.toml", "default file name");
 
         const std::string original = readAll(files.active), defaults = readAll(files.defaults);
 
@@ -736,7 +755,7 @@ namespace {
         fs::remove_all(game, error);
         fs::create_directories(game / L"AAO", error);
         fs::create_directories(game / L"flame", error);
-        for (const wchar_t *name : {L"AAO_Behavior.toml", L"AAO_Behavior.default.toml", L"aao_config_check.exe",
+        for (const wchar_t *name : {L"AAO_Behavior_Normal.toml", L"AAO_Behavior_Normal.default.toml", L"aao_config_check.exe",
                                     L"BUILD_INFO.txt"})
             fs::copy_file(build / name, game / L"AAO" / name, fs::copy_options::overwrite_existing, error);
         // AAO - Easy as a release holds it before the profile is opened: its supplied default only.
@@ -752,7 +771,7 @@ namespace {
             check(install.dir == game / L"AAO" && install.game == game && install.release(),
                   "release layout: the AAO files in AAO, the game beside it (from " + toUtf8(start.wstring()) + ")");
             check(install.hasGame && !install.version.empty(), "release layout: the game and the version are found");
-            check(profileFiles(install, 0).active == game / L"AAO" / L"AAO_Behavior.toml",
+            check(profileFiles(install, 0).active == game / L"AAO" / L"AAO_Behavior_Normal.toml",
                   "release layout: AAO - Normal's file");
             check(launchPlan(install, LaunchOptions(), false).folder == game, "release layout: the game starts in its folder");
         }
@@ -777,11 +796,11 @@ namespace {
                     return missingForLaunch(install, options, false).find("AAO_Behavior_Easy") != std::string::npos;
                 };
                 check(!namesEasy(), "release layout: AAO - Easy with only its default is not missing for a start");
-                const std::string normal = readAll(game / L"AAO" / L"AAO_Behavior.toml");
+                const std::string normal = readAll(game / L"AAO" / L"AAO_Behavior_Normal.toml");
                 std::string problem;
                 check(makeProfilesFromDefaults(install, problem) && fs::is_regular_file(easyFile, error) &&
                           readAll(easyFile) == readAll(game / L"AAO" / L"AAO_Behavior_Easy.default.toml") &&
-                          readAll(game / L"AAO" / L"AAO_Behavior.toml") == normal,
+                          readAll(game / L"AAO" / L"AAO_Behavior_Normal.toml") == normal,
                       "before a start, a missing profile file is made from its default and no other changes: " + problem);
                 std::ofstream(easyFile, std::ios::binary | std::ios::app) << "# the player's change\r\n";
                 const std::string edited = readAll(easyFile);
@@ -1295,6 +1314,131 @@ namespace {
     }
     std::string valueOf(const std::string &bytes, EntryId id) { return ConfigDocument::fromBytes(bytes).valueText(id); }
 
+    // The game's process (game_start.h): the normal start, and the start through the Windows permission dialog when
+    // CreateProcess answers error 740. The dialog itself is never opened: the elevated way is replaced, and the instance it
+    // would run is run here without elevation.
+    void testGameStart() {
+        const fs::path folder = executableDir() / L"test-start (740) \u0438\u0433\u0440\u0430";
+        std::error_code error;
+        fs::remove_all(folder, error);
+        fs::create_directories(folder, error);
+        GameStart start;
+        start.folder = folder;
+        start.program = folder / L"DKII-DX.exe";
+        start.commandLine = L"\"" + start.program.wstring() + L"\" -skip-launcher -game-res 1920x1080 \"-level C:\\a b\\\"";
+        start.environment = {{"DK2_AAO_ROOM_MODE", "MENU"}, {"DK2_AAO_SEED", "RANDOM"}, {"DK2_AAO_CHEAT_KEYS", ""},
+                             {"DK2_AAO_LOG_DIR", "C:\\logs of \"AAO\"\\"}};
+        start.belowNormal = true;
+
+        // Which way is taken.
+        int direct = 0, elevated = 0;
+        GameStart asked;
+        const auto starter = [&](unsigned long first, unsigned long second) {
+            direct = elevated = 0;
+            asked = {};
+            return GameStarter{[&direct, first](const GameStart &) { return ++direct, first; },
+                               [&elevated, &asked, second](const GameStart &s) { return ++elevated, asked = s, second; }};
+        };
+        check(startProcess(start, starter(0, 0)) == 0 && direct == 1 && elevated == 0,
+              "start: the normal way asks for nothing");
+        check(startProcess(start, starter(ERROR_ELEVATION_REQUIRED, 0)) == 0 && direct == 1 && elevated == 1 && asked == start,
+              "start: error 740 asks for permission once, with the same start");
+        const unsigned long declined = startProcess(start, starter(ERROR_ELEVATION_REQUIRED, ERROR_CANCELLED));
+        check(declined == ERROR_CANCELLED && elevated == 1 &&
+                  startFailureMessage(declined) == lang::text("message.launch.permission_declined"),
+              "start: a declined permission is reported as such and not asked for again");
+        const unsigned long denied = startProcess(start, starter(ERROR_ACCESS_DENIED, 0));
+        check(denied == ERROR_ACCESS_DENIED && elevated == 0 &&
+                  startFailureMessage(denied).find("error 5") != std::string::npos,
+              "start: another error asks for no permission");
+
+        // The start on the elevated instance's command line.
+        const auto parse = [](const std::wstring &arguments, GameStart &result) {
+            int count = 0;
+            wchar_t **const words = CommandLineToArgvW((L"x.exe " + arguments).c_str(), &count);
+            const bool read = parseElevatedArguments(count, words, result);
+            LocalFree(words);
+            return read;
+        };
+        GameStart wanted = start, read;
+        wanted.environment.erase(wanted.environment.begin() + 2); // an empty value is a variable not set
+        check(parse(elevatedArguments(start), read) && read == wanted, "elevated start: everything is read back unchanged");
+        GameStart other = start;
+        other.program = folder / L"cmd.exe";
+        other.commandLine = L"\"" + other.program.wstring() + L"\"";
+        check(!parse(elevatedArguments(other), read), "elevated start: no program but the game");
+        other = start;
+        other.commandLine = L"cmd.exe /c x";
+        check(!parse(elevatedArguments(other), read), "elevated start: the command line names the game");
+        other = start;
+        other.environment = {{"PATH", "C:\\x"}};
+        check(!parse(elevatedArguments(other), read), "elevated start: no variable but the module's");
+
+        // The real processes.
+        const fs::path stub = executableDir() / L"aaocm_game_stub.exe",
+                       admin = executableDir() / L"aaocm_game_stub_admin.exe",
+                       manager = executableDir() / L"Advanced_AI_Overhaul.exe";
+        const auto record = [&] { // what the stand-in wrote about its start
+            const fs::path file = folder / L"started.txt";
+            for (int i = 0; i < 100 && !fs::exists(file); ++i) Sleep(50);
+            const std::string bytes = fs::exists(file) ? readAll(file) : std::string();
+            fs::remove(file, error);
+            return std::wstring(reinterpret_cast<const wchar_t *>(bytes.data()), bytes.size() / sizeof(wchar_t));
+        };
+        const std::wstring expected = L"command=" + start.commandLine + L"\nfolder=" + folder.wstring() + L"\npriority=" +
+            std::to_wstring(BELOW_NORMAL_PRIORITY_CLASS) +
+            L"\nDK2_AAO_LOG_DIR=C:\\logs of \"AAO\"\\\nDK2_AAO_ROOM_MODE=MENU\nDK2_AAO_SEED=RANDOM\n";
+        SetEnvironmentVariableW(L"DK2_AAO_CHEATS", L"ON"); // left in the launcher's environment: must not reach the game
+        fs::copy_file(stub, start.program, error);
+        check(!error && windowsStarter().direct(start) == 0 && record() == expected,
+              "normal start: command line, working directory, priority and variables");
+        check(fs::exists(manager), "the launcher is built beside its tests");
+        if (fs::exists(manager)) {
+            std::wstring line = L"\"" + manager.wstring() + L"\" " + elevatedArguments(start);
+            STARTUPINFOW startup{sizeof(startup)};
+            PROCESS_INFORMATION process{};
+            DWORD code = 1;
+            if (CreateProcessW(manager.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+                WaitForSingleObject(process.hProcess, 20000);
+                GetExitCodeProcess(process.hProcess, &code);
+                CloseHandle(process.hThread);
+                CloseHandle(process.hProcess);
+            }
+            check(code == 0 && record() == expected, "the elevated instance starts the game exactly as the normal way does");
+        }
+        SetEnvironmentVariableW(L"DK2_AAO_CHEATS", nullptr);
+        // A game that needs administrator rights: the error the player reported, from Windows itself.
+        fs::copy_file(admin, start.program, fs::copy_options::overwrite_existing, error);
+        if (IsUserAnAdmin()) {
+            std::printf("skipped: error 740 from Windows needs a test run without administrator rights\n");
+        } else {
+            int requests = 0;
+            const unsigned long result = startProcess(start, {windowsStarter().direct, [&](const GameStart &s) {
+                requests += s == start;
+                return (unsigned long)ERROR_CANCELLED;
+            }});
+            check(!error && result == ERROR_CANCELLED && requests == 1,
+                  "a game that needs administrator rights: Windows answers 740 and permission is asked for");
+        }
+        fs::remove_all(folder, error);
+
+        // The cheats' mailslot admits the launcher also from a game that runs as administrator.
+        SECURITY_ATTRIBUTES security{sizeof(security)};
+        const bool described = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            aao::cheats::mailslotSecurity, SDDL_REVISION_1, &security.lpSecurityDescriptor, nullptr);
+        const wchar_t *const name = L"\\\\.\\mailslot\\aaocm-test";
+        const HANDLE slot = described ? CreateMailslotW(name, 64, 0, &security) : INVALID_HANDLE_VALUE;
+        const HANDLE writer = CreateFileW(name, GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD written = 0, size = 0;
+        check(slot != INVALID_HANDLE_VALUE && writer != INVALID_HANDLE_VALUE &&
+                  WriteFile(writer, "x", 1, &written, nullptr) && GetMailslotInfo(slot, nullptr, &size, nullptr, nullptr) &&
+                  size == 1,
+              "the mailslot's access list admits the user at this computer");
+        if (writer != INVALID_HANDLE_VALUE) CloseHandle(writer);
+        if (slot != INVALID_HANDLE_VALUE) CloseHandle(slot);
+        if (described) LocalFree(security.lpSecurityDescriptor);
+    }
+
     void testImport(const std::string &shipped) {
         check(valueOf(shipped, B::FnSightOfEvil) == "false" && valueOf(shipped, B::TrnPitHeal) == "false" &&
                   valueOf(shipped, B::TrnPitEvacuateBelowPercent) == "10",
@@ -1328,6 +1472,74 @@ namespace {
                   "a file of this version keeps the Sight of Evil it names");
         }
         {
+            // A file of a version before Temple sacrifices: they are not introduced into it.
+            std::string before = shipped;
+            const size_t section = before.find("[creatures.sacrifice]\n");
+            const size_t line = section == std::string::npos ? section : before.find("\nenabled = ", section);
+            check(line != std::string::npos, "the supplied default names the sacrifice switch");
+            if (line != std::string::npos) before.erase(line + 1, before.find('\n', line + 1) - line);
+            check(!ConfigDocument::fromBytes(before).present(B::SacEnabled), "the old file names no sacrifice switch");
+            CarryReport report;
+            const std::string result = carrySettings(before, nullptr, shipped, report);
+            check(valueOf(result, B::SacEnabled) == "false" && report.sacrificesKeptOff,
+                  "upgrade: Temple sacrifices stay off in a file written before them");
+            check(valueOf(result, B::SacAlways) == valueOf(shipped, B::SacAlways) &&
+                      ConfigDocument::fromBytes(result).validate().empty(),
+                  "upgrade: the other sacrifice settings take this version's values, and the result is valid");
+            CarryReport kept;
+            check(valueOf(carrySettings(shipped, nullptr, shipped, kept), B::SacEnabled) == valueOf(shipped, B::SacEnabled) &&
+                      !kept.sacrificesKeptOff,
+                  "a file that names the sacrifice switch keeps it");
+        }
+        {
+            // A file of 0.9.6: one set of rules with a surplus action per creature becomes two.
+            std::string oldFile = withValue(withValue(shipped, B::SacEnabled, "true"), B::ExpelAlways, "[\"firefly\"]");
+            const auto id = [](const char *section, const char *key) { return EntryId(findEntry(section, key)); };
+            oldFile = withoutLine(withValue(oldFile, id("creatures.expel.if_rooms_exist", "goblin"), "[\"workshop\"]"), "always = [\"firefly\", \"rogue\"");
+            for (const char *name : {"dark_elf", "warlock"})
+                oldFile = withValue(oldFile, id("creatures.expel.maximum", name), "4");
+            std::string actions = "\n[creatures.expel.surplus_action]\n";
+            for (const auto &creature : B::creatureNames)
+                actions += std::string(creature.name) + " = " +
+                    (std::string_view(creature.name) == "warlock" ? "\"sacrifice_only\"" : "\"native\"") + "\n";
+            oldFile += actions;
+            CarryReport report;
+            const std::string result = carrySettings(oldFile, nullptr, shipped, report);
+            check(valueOf(result, B::ExpelAlways) == "[\"firefly\"]" &&
+                      valueOf(result, B::SacAlways).find("\"goblin\"") != std::string::npos &&
+                      valueOf(result, B::SacAlways).find("\"firefly\"") != std::string::npos,
+                  "two rule sets: always and the room rule go into the second one: " + valueOf(result, B::SacAlways));
+            check(valueOf(result, id("creatures.sacrifice.maximum", "dark_elf")) == "4" &&
+                      valueOf(result, id("creatures.expel.maximum", "dark_elf")) == "4",
+                  "two rule sets: a maximum holds in both");
+            check(valueOf(result, id("creatures.sacrifice.maximum", "warlock")) == "4" &&
+                      valueOf(result, id("creatures.expel.maximum", "warlock")) == "\"native\"",
+                  "two rule sets: a creature kept for the Temple alone is never expelled before it");
+            check(ConfigDocument::fromBytes(result).validate().empty() && report.notes.empty(),
+                  "two rule sets: the result is valid and nothing is reported as unknown");
+            CarryReport same;
+            check(carrySettings(oldFile, &oldFile, shipped, same) == shipped && same.carried == 0,
+                  "two rule sets: rules left as they were supplied become this version's");
+            CarryReport off;
+            check(valueOf(carrySettings(withValue(oldFile, B::SacEnabled, "false"), nullptr, shipped, off), B::SacAlways) ==
+                      valueOf(shipped, B::SacAlways),
+                  "two rule sets: with sacrifices off the supplied second set stays");
+        }
+        {
+            // The defaults 0.9.7 replaced: they arrive where the supplied file has them, not in My Keeper.
+            std::string old96 = withoutLine(withValue(withValue(shipped, B::MaxImps, "\"native\""), B::ConInitialTilesPercent, "50"),
+                                            "heal_imps");
+            CarryReport report;
+            const std::string result = carrySettings(old96, nullptr, shipped, report);
+            check(valueOf(result, B::MaxImps) == "15" && valueOf(result, B::ConInitialTilesPercent) == "100" &&
+                      valueOf(result, B::SplHealImps) == "false",
+                  "upgrade: the new default Imp limit and room funding arrive");
+            CarryReport own;
+            const std::string mine = withValue(withValue(shipped, B::ConInitialTilesPercent, "\"native\""), B::MaxImps, "\"native\"");
+            check(valueOf(carrySettings(old96, nullptr, mine, own), B::ConInitialTilesPercent) == "50",
+                  "upgrade: a value the user chose stays where the supplied file has another default");
+        }
+        {
             // Import: the other installation's own default is known, so only what differs from it is carried.
             const std::string oldDefault = withValue(shipped, B::TrnTrainToLevel, "5");
             const std::string theirs = withValue(oldDefault, B::ResTrainToLevel, "2");
@@ -1353,14 +1565,14 @@ namespace {
         fs::remove_all(other, error);
         fs::create_directories(game, error);
         fs::create_directories(other, error);
-        writeAll(game / L"AAO_Behavior.default.toml", shipped);
-        writeAll(game / L"AAO_Behavior.toml", old);
+        writeAll(game / L"AAO_Behavior_Normal.default.toml", shipped);
+        writeAll(game / L"AAO_Behavior_Normal.toml", old);
         const fs::path keptSettings = settingsFile();
         settingsFile() = game / L"AAO_ConfigManager.ini";
         writeAll(settingsFile(), "launch.seed=NATIVE\r\n");
         const Install install = describeInstall(game, {});
         auto lines = upgradeProfiles(install, readSettings());
-        check(lines.size() == 1 && readAll(game / L"AAO_Behavior.toml") == withValue(shipped, B::TrnTrainToLevel, "7"),
+        check(lines.size() == 1 && readAll(game / L"AAO_Behavior_Normal.toml") == withValue(shipped, B::TrnTrainToLevel, "7"),
               "upgrade on files: the profile is carried and reported");
         check(listBackups(install, 0).size() == 1 && readAll(listBackups(install, 0).front().path) == old,
               "upgrade on files: the previous file is backed up");
@@ -1368,6 +1580,35 @@ namespace {
               "upgrade on files: the version is recorded and the launcher's preferences stay");
         check(upgradeProfiles(install, readSettings()).empty(), "upgrade on files: nothing the second time");
         const std::string oldDefault = withValue(shipped, B::TrnTrainToLevel, "5");
+        {
+            // The earlier name: this version's archive extracted over an installation that holds AAO_Behavior.toml.
+            const fs::path earlier = executableDir() / L"test-import-earlier";
+            fs::remove_all(earlier, error);
+            fs::create_directories(earlier, error);
+            const std::string theirs = withValue(oldDefault, B::ResTrainToLevel, "2");
+            writeAll(earlier / L"AAO_Behavior.toml", theirs);
+            writeAll(earlier / L"AAO_Behavior.default.toml", oldDefault);
+            check(holdsConfiguration(earlier), "the earlier name is an AAO installation");
+            writeAll(earlier / L"AAO_Behavior_Normal.default.toml", shipped);
+            writeAll(earlier / L"AAO_Config_Backups" / L"x", "");
+            fs::create_directories(earlier / L"AAO_Config_Backups", error);
+            writeAll(earlier / L"AAO_Config_Backups" / L"AAO_Behavior.2026-12-01_10-11-12.toml", theirs);
+            const fs::path before = settingsFile();
+            settingsFile() = earlier / L"AAO_ConfigManager.ini";
+            writeAll(settingsFile(), "schema.AAO_Behavior=0.9.6\r\n");
+            const Install old = describeInstall(earlier, {});
+            const auto carried = upgradeProfiles(old, readSettings());
+            check(carried.size() == 1 && readAll(earlier / L"AAO_Behavior_Normal.toml") == withValue(shipped, B::ResTrainToLevel, "2"),
+                  "the earlier name: the user's changes are carried into the new file");
+            check(readAll(earlier / L"AAO_Behavior.toml") == theirs, "the earlier name: the old file is left as it is");
+            check(listBackups(old, 0).size() == 1, "the earlier name: its backups are listed");
+            writeAll(earlier / L"AAO_Behavior.toml", withValue(theirs, B::ResTrainToLevel, "4"));
+            check(upgradeProfiles(old, readSettings()).empty() &&
+                      valueOf(readAll(earlier / L"AAO_Behavior_Normal.toml"), B::ResTrainToLevel) == "2",
+                  "the earlier name: read once, never over the new file");
+            settingsFile() = before;
+        }
+        // An installation of an earlier version, by the earlier name.
         writeAll(other / L"AAO_Behavior.default.toml", oldDefault);
         writeAll(other / L"AAO_Behavior.toml", withValue(oldDefault, B::ResTrainToLevel, "2"));
         writeAll(other / L"AAO_ConfigManager.ini", "install=C:\\Elsewhere\r\nlaunch.seed=RANDOM\r\nlaunch.silent=1\r\ndeveloper=1\r\n");
@@ -1375,8 +1616,8 @@ namespace {
         lines.clear();
         Sleep(1100); // a backup is named by its second
         check(importSettings(install, other, lines, problem) && lines.size() == 2, "import on files: done and reported");
-        check(valueOf(readAll(game / L"AAO_Behavior.toml"), B::ResTrainToLevel) == "2" &&
-                  valueOf(readAll(game / L"AAO_Behavior.toml"), B::TrnTrainToLevel) == valueOf(shipped, B::TrnTrainToLevel),
+        check(valueOf(readAll(game / L"AAO_Behavior_Normal.toml"), B::ResTrainToLevel) == "2" &&
+                  valueOf(readAll(game / L"AAO_Behavior_Normal.toml"), B::TrnTrainToLevel) == valueOf(shipped, B::TrnTrainToLevel),
               "import on files: the other installation's changes, on this version's file");
         auto settings = readSettings();
         check(settings["launch.seed"] == "RANDOM" && settings["launch.silent"] == "1" && settings["developer"] == "1" &&
@@ -1388,6 +1629,227 @@ namespace {
               "import refuses the open installation and a folder without AAO");
         settingsFile() = keptSettings;
     }
+}
+
+// The search of the settings (search.h) against a rule written apart from it: the words of the English texts, split at every
+// other character.
+static std::vector<std::string> wordsOf(const std::string &text) {
+    std::vector<std::string> words(1);
+    for (const char c : text) {
+        const auto u = static_cast<unsigned char>(c);
+        if (std::isalnum(u)) words.back() += char(std::tolower(u));
+        else if (!words.back().empty()) words.emplace_back();
+    }
+    return words;
+}
+static bool hasWord(const std::string &text, const std::string &word) {
+    for (const auto &one : wordsOf(text)) {
+        if (one.rfind(word, 0) == 0) return true;
+        if (word.size() > 3 && word.back() == 's' && word[word.size() - 2] != 's' && one == word.substr(0, word.size() - 1))
+            return true;
+    }
+    return false;
+}
+
+static void testSearch() {
+    const auto find = [](const std::string &query) {
+        std::set<EntryId> found;
+        const SearchQuery search(query);
+        for (const auto &info : settings())
+            if (search.match(info).found) found.insert(info.id);
+        return found;
+    };
+    const auto at = [](const char *name) {
+        for (int i = 0; i < B::Count; ++i)
+            if (entryName(EntryId(i)) == name) return EntryId(i);
+        check(false, std::string("no entry ") + name);
+        return EntryId(0);
+    };
+    for (const std::string query : {"tile", "tiles", "gold", "tick", "ticks", "imp", "Imps", "portal", "hostile", "treasury",
+                                    "level", "army", "percent", "combat pit", "Treasury distance", "tiles per action"}) {
+        const SearchQuery search(query);
+        std::vector<std::string> words;
+        for (const auto &word : wordsOf(query))
+            if (!word.empty()) words.push_back(word);
+        int wrong = 0, unexplained = 0, found = 0;
+        for (const auto &info : settings()) {
+            const std::string name = info.listLabel.empty() ? info.label : info.listLabel;
+            bool all = true, visible = true;
+            for (const auto &word : words) {
+                const bool shown = hasWord(name, word) || hasWord(info.summary, word);
+                const bool unit = hasWord(info.unit, word);
+                all &= shown || unit || hasWord(info.details, word) || hasWord(B::descriptors[info.id].key, word);
+                visible &= shown || unit;
+            }
+            const SearchMatch match = search.match(info);
+            found += match.found;
+            wrong += match.found != all;
+            if (match.found && !visible) {
+                bool explained = match.fileKey || !match.details.empty();
+                if (!match.details.empty()) explained &= info.details.find(match.details) != std::string::npos;
+                unexplained += !explained;
+            }
+            if (match.found && visible) unexplained += match.fileKey || !match.details.empty();
+        }
+        check(wrong == 0 && found > 0, "search \"" + query + "\": " + std::to_string(wrong) + " wrong, " + std::to_string(found) + " found");
+        check(unexplained == 0, "search \"" + query + "\": a match beyond the visible texts says where it is");
+    }
+    const auto tile = find("tile");
+    check(tile.count(at("economy.seam_tiles_per_action")) && tile.count(at("economy.route_dig_ahead")),
+          "search \"tile\": Mining tiles per action and Mark tunnels ahead");
+    int byUnit = 0;
+    for (const auto &info : settings()) {
+        const bool measured = info.unit == "tiles" || info.unit == "gold tiles" || info.unit == "cost per tile";
+        byUnit += measured;
+        if (measured) check(tile.count(info.id) == 1, "search \"tile\": measured in tiles, " + entryName(info.id));
+    }
+    check(byUnit > 40, "settings measured in tiles: " + std::to_string(byUnit));
+    check(!tile.count(at("expansion.devices.avoid")) && !tile.count(at("profile.prisoner_action")) &&
+              !tile.count(at("rooms.captured.sell_enemy")),
+          "search \"tile\" does not find \"hostile\"");
+    check(find("TILE") == tile && find("  tile ") == tile, "search: letter case and spaces around do not matter");
+    check(find("action tiles mining") == find("mining tiles action") && !find("mining tiles action").empty(),
+          "search: every word, in any order");
+    check(find("no such words").empty() && SearchQuery("   ").empty() && SearchQuery("").empty(), "search: nothing");
+    check(find("%").count(at("construction.initial_tiles_percent")) == 1, "search: a unit that is a sign");
+    check(find("economy.route_dig_ahead") == std::set<EntryId>{at("economy.route_dig_ahead")} &&
+              find("route_dig").count(at("economy.route_dig_ahead")) && find("Economy.Local_Treasury").count(at("economy.local_treasury.min_tiles")),
+          "search: names in the file");
+    for (int i = 0; i < B::Count; ++i)
+        check(find(entryName(EntryId(i))) == std::set<EntryId>{EntryId(i)}, "search: the problems list goes to " + entryName(EntryId(i)));
+    // Other alphabets.
+    check(wordFound("\xD0\xA0\xD0\xB0\xD0\xB7\xD0\xBC\xD0\xB5\xD1\x80", "\xD1\x80\xD0\xB0\xD0\xB7") &&
+              !wordFound("\xD0\xA0\xD0\xB0\xD0\xB7\xD0\xBC\xD0\xB5\xD1\x80", "\xD0\xBC\xD0\xB5\xD1\x80"),
+          "search: Cyrillic, without letter case, at the beginning of a word");
+    check(wordFound("\xE9\x87\x91\xE5\xBA\x93", "\xE5\xBA\x93"), "search: ideographs are found anywhere");
+}
+
+// Export settings, Import settings from a file and Copy settings to profile, on files beside this program, with the
+// game's checker of the build.
+static void testTransfers(const fs::path &build) {
+    const fs::path game = executableDir() / L"test-transfer", outside = executableDir() / L"test-transfer-out";
+    std::error_code code;
+    for (const auto &folder : {game, outside}) {
+        fs::remove_all(folder, code);
+        fs::create_directories(folder, code);
+    }
+    for (const auto &entry : fs::directory_iterator(build, code)) {
+        const std::wstring name = entry.path().filename().wstring();
+        if (name.starts_with(L"AAO_Behavior") || name == L"aao_config_check.exe" || name == L"BUILD_INFO.txt")
+            fs::copy_file(entry.path(), game / name, code);
+    }
+    const fs::path keptSettings = settingsFile();
+    settingsFile() = game / L"AAO_ConfigManager.ini";
+    const Install install = describeInstall(game, {});
+    const auto snapshot = [&] {
+        std::map<std::wstring, std::string> files;
+        for (const auto &entry : fs::directory_iterator(game, code))
+            if (entry.is_regular_file()) files[entry.path().filename().wstring()] = readAll(entry.path());
+        return files;
+    };
+    const auto same = [](const ConfigDocument &a, const ConfigDocument &b) {
+        for (int i = 0; i < B::Count; ++i)
+            if (a.valueText(EntryId(i)) != b.valueText(EntryId(i))) return false;
+        return true;
+    };
+    unsigned normal = 0, easy = 0, mine = 0;
+    for (unsigned p : offeredProfiles()) {
+        const std::string name = aao::profiles::table[p].name;
+        (name == "AAO_Easy" ? easy : name == "AAO_MyKeeper" ? mine : normal) = p;
+    }
+    check(easy != normal && mine != normal && fs::exists(profileFiles(install, easy).active), "transfer: the three profiles");
+
+    // The source: the build's file with values of its own, and one setting the file does not name (it is native).
+    std::string text = withValue(readAll(profileFiles(install, normal).active), B::TrnTrainToLevel, "7");
+    text = withoutLine(withValue(text, B::ArmyMusterPercent, "61"), "stall_ticks = ");
+    const ConfigDocument source = ConfigDocument::fromBytes(text);
+    int unnamed = 0;
+    for (int i = 0; i < B::Count; ++i) unnamed += !source.present(EntryId(i));
+    check(unnamed > 0, "transfer: the source leaves a setting to the game");
+    const std::string normalDefault = readAll(profileFiles(install, normal).defaults);
+    const auto before = snapshot();
+
+    // Export.
+    const fs::path file = outside / L"My settings.toml";
+    TransferResult result = exportSettings(install, source, normalDefault, file);
+    const ConfigDocument exported = ConfigDocument::fromBytes(readAll(file));
+    bool named = true;
+    for (int i = 0; i < B::Count; ++i) named &= exported.present(EntryId(i));
+    check(result.ok && same(exported, source) && named, "export: every setting, named, as the editor has it: " + result.error);
+    check(snapshot() == before, "export: nothing in the installation changes");
+    const ConfigDocument complete = ConfigDocument::fromBytes(withValue(normalDefault, B::TrnTrainToLevel, "6"));
+    check(exportSettings(install, complete, normalDefault, file).ok && readAll(file) == complete.toBytes(),
+          "export: a complete file is exported as it is, comments included, over an earlier export");
+    writeAll(outside / L"config.toml", "[flame]\nwindowed = true\n");
+    writeAll(outside / L"notes.txt", "x");
+    for (const wchar_t *name : {L"config.toml", L"notes.txt", L"AAO_Behavior_Normal.toml", L"AAO_Behavior.toml",
+                                L"AAO_Behavior_Easy.default.toml", L"AAO_Behavior.native-equivalent.toml"}) {
+        const std::string there = readAll(outside / name);
+        const TransferResult refused = exportSettings(install, source, normalDefault, outside / name);
+        check(!refused.ok && !refused.rejected && !refused.error.empty() && readAll(outside / name) == there,
+              "export refuses " + toUtf8(name));
+    }
+    const ConfigDocument invalid = ConfigDocument::fromBytes(withValue(normalDefault, B::TrnTrainToLevel, "99"));
+    result = exportSettings(install, invalid, normalDefault, outside / L"invalid.toml");
+    check(!result.ok && result.rejected && !result.error.empty() && !fs::exists(outside / L"invalid.toml"),
+          "export: a configuration the game would reject is not written");
+
+    // Import of the exported file, into the profile it came from and into another one.
+    exportSettings(install, source, normalDefault, file);
+    for (unsigned p : {normal, easy, mine}) {
+        std::string bytes, error;
+        CarryReport report;
+        const std::string own = readAll(profileFiles(install, p).defaults);
+        check(importFile(file, own, bytes, report, error) && report.notes.empty() && !report.sacrificesKeptOff &&
+                  same(ConfigDocument::fromBytes(bytes), source) && ConfigDocument::fromBytes(bytes).validate().empty(),
+              "import from a file: every setting is back, " + profileLabel(p) + " " + error);
+    }
+    {
+        std::string bytes, error;
+        CarryReport report;
+        check(!importFile(outside / L"config.toml", normalDefault, bytes, report, error) && !error.empty(),
+              "import from a file: no keeper settings in it");
+        error.clear();
+        check(!importFile(outside / L"absent.toml", normalDefault, bytes, report, error) && !error.empty(),
+              "import from a file: no such file");
+    }
+    check(snapshot() == before, "import from a file: nothing in the installation changes before the save");
+
+    // Copy.
+    result = copySettings(install, source, easy);
+    auto after = snapshot();
+    const std::wstring easyFile = profileFiles(install, easy).active.filename().wstring();
+    const ConfigDocument copied = ConfigDocument::fromBytes(after[easyFile]);
+    check(result.ok && result.backup && same(copied, source) && copied.validate().empty(),
+          "copy: every setting is in the other profile: " + result.error);
+    bool ran = false;
+    std::string output;
+    check(acceptedByChecker(install, after[easyFile], ran, output) && ran, "copy: accepted by the game's checker " + output);
+    check(listBackups(install, easy).size() == 1 && readAll(listBackups(install, easy).front().path) == before.at(easyFile),
+          "copy: the replaced file is backed up");
+    check(readSettings()[schemaKey(easy)] == schemaVersion(), "copy: the file's version is recorded");
+    after.erase(L"AAO_ConfigManager.ini");
+    after[easyFile] = before.at(easyFile);
+    check(after == before, "copy: no other file changes, the source and the supplied defaults included");
+    // The file keeps the target's own comments and order, so that it differs from its default in values only.
+    check(completeSettings(ConfigDocument::fromBytes(readAll(profileFiles(install, easy).defaults)), readAll(profileFiles(install, easy).active)) ==
+              readAll(profileFiles(install, easy).defaults),
+          "copy: a reset of the copied profile gives its own supplied default");
+    const std::string easyNow = readAll(profileFiles(install, easy).active);
+    result = copySettings(install, invalid, easy);
+    check(!result.ok && result.rejected && readAll(profileFiles(install, easy).active) == easyNow && listBackups(install, easy).size() == 1,
+          "copy: a configuration the game would reject changes nothing");
+    fs::remove(profileFiles(install, mine).active, code);
+    result = copySettings(install, source, mine);
+    check(result.ok && !result.backup && same(ConfigDocument::fromBytes(readAll(profileFiles(install, mine).active)), source),
+          "copy: a profile without its own file gets one");
+    fs::remove(profileFiles(install, mine).defaults, code);
+    const std::string mineNow = readAll(profileFiles(install, mine).active);
+    check(!copySettings(install, complete, mine).ok && readAll(profileFiles(install, mine).active) == mineNow &&
+              !copySettings(install, source, aao::profiles::count).ok,
+          "copy: without the target's supplied default, or to no profile, nothing changes");
+    settingsFile() = keptSettings;
+    for (const auto &folder : {game, outside}) fs::remove_all(folder, code);
 }
 
 // The language files (lang.h): a translation replaces the English texts it has; a missing key, a text whose
@@ -1525,8 +1987,8 @@ int wmain(int argc, wchar_t **argv) {
     if (argc >= 5 && std::wstring(argv[1]) == L"--local-art")
         return writeLocalArt(fs::absolute(argv[2]), fs::absolute(argv[3]), std::vector<fs::path>(argv + 4, argv + argc));
     const fs::path build = argc > 1 ? fs::path(argv[1]) : newestBuild();
-    if (build.empty() || !fs::exists(build / L"AAO_Behavior.toml")) {
-        std::printf("No build with AAO_Behavior.toml found.\n");
+    if (build.empty() || !fs::exists(build / L"AAO_Behavior_Normal.toml")) {
+        std::printf("No build with AAO_Behavior_Normal.toml found.\n");
         return 2;
     }
     std::printf("Build: %s\n", toUtf8(build.wstring()).c_str());
@@ -1536,9 +1998,9 @@ int wmain(int argc, wchar_t **argv) {
     testLanguage();
     testLaunch();
     testDeviceStartup();
-    const std::string active = readAll(build / L"AAO_Behavior.toml");
+    const std::string active = readAll(build / L"AAO_Behavior_Normal.toml");
     testDocument(active, "owner's file");
-    testDocument(readAll(build / L"AAO_Behavior.default.toml"), "supplied default");
+    testDocument(readAll(build / L"AAO_Behavior_Normal.default.toml"), "supplied default");
     if (fs::exists(build / L"AAO_Behavior.native-equivalent.toml"))
         testDocument(readAll(build / L"AAO_Behavior.native-equivalent.toml"), "native-equivalent");
     testDocument("", "empty file");
@@ -1549,7 +2011,10 @@ int wmain(int argc, wchar_t **argv) {
     testReleaseLayout(build);
     testResources(build);
     testLocalArt();
-    testImport(readAll(build / L"AAO_Behavior.default.toml"));
+    testGameStart();
+    testImport(readAll(build / L"AAO_Behavior_Normal.default.toml"));
+    testSearch();
+    testTransfers(build);
 
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

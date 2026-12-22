@@ -28,7 +28,7 @@ that cannot be read is ignored and English is shown; More... > About names the l
 
 THE KEYS
 
-  setting.<section.key>.label         the name of a setting (its key in AAO_Behavior.toml)
+  setting.<section.key>.label         the name of a setting (its key in AAO_Behavior_Normal.toml)
   setting.<section.key>.list_label    its name in search results and lists, where it needs context
   setting.<section.key>.description   the line under its name
   setting.<section.key>.details       the rest of its tooltip

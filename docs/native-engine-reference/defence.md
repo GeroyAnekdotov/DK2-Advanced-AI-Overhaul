@@ -461,7 +461,7 @@ The exact order of the four draws and the spell state test is not recorded in th
 - AAO's reconstruction: [`src/native_ai_reconstruction.cpp`](../../src/native_ai_reconstruction.cpp),
   [`src/native_ai_reconstruction.h`](../../src/native_ai_reconstruction.h),
   [`src/native_ai_model.h`](../../src/native_ai_model.h); configuration entries:
-  [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml), [`src/behavior_config.h`](../../src/behavior_config.h).
+  [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml), [`src/behavior_config.h`](../../src/behavior_config.h).
 - AAO's equivalence test: [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp),
   [`tests/native_ai_equivalence_model.inc`](../../tests/native_ai_equivalence_model.inc); method:
   [Verification method](verification-method.md).

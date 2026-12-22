@@ -85,6 +85,7 @@ namespace {
         bool reconstructionOverride = false;
         std::wstring path;
         bool fromDefault = false; // the profile's own file is missing, its supplied default was read
+        bool fromLegacy = false, legacyRejected = false; // the file of the earlier name (aao_profiles.h)
         TickPolicy configured;
         bool anyRoomArea = false;
         bool noticeShown = false; // the message about an unusable file, once per match
@@ -199,8 +200,24 @@ namespace {
         own.fromDefault = false;
         own.path = configurationPath(profile);
         std::string text;
-        // A release archive holds only the supplied default of each profile (AAO_Behavior.default.toml
-        // beside AAO_Behavior.toml), so that extracting an update never replaces the player's settings; the
+        // AAO - Normal's file had another name before 0.9.7 (profiles::Profile::legacyFile). Until the launcher has
+        // carried it into the present name, the old file is read, if this version accepts it as it is; an old file with
+        // retired entries is left to the launcher, and the supplied default is read (legacyRejected).
+        own.fromLegacy = own.legacyRejected = false;
+        if (const wchar_t *const legacy = profiles::table[profile].legacyFile;
+            legacy && GetFileAttributesW(own.path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+            own.path != environmentBehaviorPath()) {
+            const auto slash = own.path.find_last_of(L"\\/");
+            const std::wstring earlier = own.path.substr(0, slash == std::wstring::npos ? 0 : slash + 1) + legacy;
+            std::string bytes;
+            if (behavior::readFile(earlier.c_str(), bytes)) {
+                own.fromLegacy = behavior::parse(bytes).ok();
+                own.legacyRejected = !own.fromLegacy;
+                if (own.fromLegacy) own.path = earlier;
+            }
+        }
+        // A release archive holds only the supplied default of each profile (AAO_Behavior_Normal.default.toml
+        // beside AAO_Behavior_Normal.toml), so that extracting an update never replaces the player's settings; the
         // configuration manager makes the profile's own file from it when the player first opens the profile. Until
         // then the default is read. A file named by DK2_AAO_BEHAVIOR has no such fallback.
         if (GetFileAttributesW(own.path.c_str()) == INVALID_FILE_ATTRIBUTES && own.path.size() > 5 &&
@@ -308,6 +325,7 @@ namespace {
         use.capacityUntagRooms = config.roomList(behavior::EcoCapacityRequestGoldUntag, recon::allRooms);
         // The Combat Pit preference of the training moves 004FF5C0.
         use.combatPitFirst = config.policySwitch(behavior::TrnCombatPitFirst);
+        use.pitPairing = config.policySwitch(behavior::TrnPitPairs) && use.trainingMoves;
         // The scattered finite gold. The batch gate and the skip of marked seams and tiles need the gold
         // search, the deposit scan and the seam dig reconstructed (a native seam dig would hand a marked tile to the
         // action handler again); without them the entry stays native.
@@ -491,12 +509,34 @@ namespace {
             use.expelLimits |= maximum;
         }
         use.expelCheckTicks = unsigned(config.policyValue(behavior::ExpelCheckIntervalTicks));
+        use.replenishTicks = unsigned(config.policyValue(behavior::ExpelReplenishTicks));
+        // [creatures.sacrifice]: the rules while the keeper has a Temple, and the recipes it may complete. Read with the
+        // expulsion (the researcher room's hand and drop).
+        std::memset(use.templeMaximum, 0, sizeof(use.templeMaximum));
+        use.sacrificeRecipes = 0;
+        use.templeAlwaysCount = 0;
+        use.templeLimits = false;
+        if (const auto &always = config[behavior::SacAlways]; always.set && use.researcherRoom)
+            for (int i = 0; i < always.value && use.templeAlwaysCount < std::size(use.templeAlways); ++i)
+                use.templeAlways[use.templeAlwaysCount++] = always.rooms[size_t(i)];
+        for (const auto &entry : behavior::descriptors) {
+            if (!use.researcherRoom) break;
+            const auto &setting = config[entry.id];
+            if (!setting.set || size_t(entry.room) >= std::size(use.templeMaximum)) continue;
+            if (std::strcmp(entry.section, "creatures.sacrifice.maximum") == 0) {
+                use.templeMaximum[entry.room] = uint8_t(setting.value);
+                use.templeLimits = true;
+            } else if (std::strcmp(entry.section, "creatures.sacrifice.recipes") == 0 && setting.value)
+                use.sacrificeRecipes |= uint64_t(1) << entry.room;
+        }
+        use.sacrifice = config.policySwitch(behavior::SacEnabled) && use.researcherRoom;
+        use.sacrificeMaxLevel = unsigned(config.policyValue(behavior::SacMaximumLevel));
         // [prisoners]: branches of the reconstructed prisoner moves 005006D0; like every policy branch
         // they are off while that function runs as its original (-Reconstruction NATIVE).
         use.prisonerPriorities = config.policySwitch(behavior::PrisConversionPriorities) && use.prisonerMoves;
         use.prisonerHealing = config.policySwitch(behavior::PrisHealTortured) && use.prisonerMoves;
+        use.killUnwanted = config.policySwitch(behavior::PrisKillUnwanted) && use.prisonerPriorities;
         use.healBelowPercent = unsigned(config.policyValue(behavior::PrisHealBelowHealthPercent));
-        use.healFromOrder = recon::healFromOrderOf(unsigned(config.policyValue(behavior::PrisHealFromCategory)));
         use.healManaReserve = unsigned(config.policyValue(behavior::PrisHealManaReserve));
         use.healRepeatTicks = unsigned(config.policyValue(behavior::PrisHealRepeatTicks));
         std::memset(use.heroCategory, 0, sizeof(use.heroCategory));
@@ -530,6 +570,7 @@ namespace {
         // The route planner and the door breach are branches of the reconstructed route dig. The
         // breach belongs to the planner's path of an objective route, so it needs the planner and the expansion step.
         use.routePlanner = config.policySwitch(behavior::RtPlanner) && use.routeDig;
+        use.heartRingRoutes = config.policySwitch(behavior::PlcOpenHeartRing) && use.routePlanner;
         use.routeCosts.openGround = unsigned(config.policyValue(behavior::RtOpenGround));
         use.routeCosts.earth = unsigned(config.policyValue(behavior::RtEarth));
         use.routeCosts.gold = unsigned(config.policyValue(behavior::RtGold));
@@ -644,6 +685,7 @@ namespace {
         use.pitEvacuateBelowPercent = use.woundedRetreat
             ? unsigned(config.policyValue(behavior::TrnPitEvacuateBelowPercent)) : 0;
         use.pitHeal = config.policySwitch(behavior::TrnPitHeal) || !config.reconstructed(behavior::ReBattleStep);
+        use.healImps = config.policySwitch(behavior::SplHealImps) || !config.reconstructed(behavior::ReBattleStep);
         // [operations.retreat] retreat covers the army's offensives too.
         use.armyRetreat = config.policySwitch(behavior::RetEnabled) && use.army;
         // Every part reads the device model of the hostile devices. Doors are devices wherever
@@ -665,8 +707,10 @@ namespace {
         use.sellCapturedEnemy = config.policySwitch(behavior::CapSellEnemy);
         use.sellCapturedNeutral = config.policySwitch(behavior::CapSellNeutral);
         use.capturedCheckTicks = unsigned(config.policyValue(behavior::CapCheckIntervalTicks));
+        // The walk a local Treasury would be built for (gemHaulTiles): a captured one serves the seam as well as that.
         use.capturedTreasuryGemTiles = config.policySwitch(behavior::CapKeepGoldTreasury) ?
-            unsigned(config.policyValue(behavior::LtMinDistance)) : 0;
+            use.nearGoldDistance && use.nearGoldDistance < use.localTreasuryMinDistance ? use.nearGoldDistance
+                                                                                        : use.localTreasuryMinDistance : 0;
         // The passage rule is the route planner's. The research policy needs both
         // functions that move creatures to training; the hero rule both that answer a fight; the Guard Room step the
         // site search, plot dig and planner it uses.
@@ -721,6 +765,13 @@ namespace {
         use.upkeepRequired = use.expandRooms ? config.roomList(behavior::UpRequiredRooms, 0) : 0;
         use.upkeepPreferPit = config.policySwitch(behavior::UpPreferCombatPit);
         use.upkeepRequiredWaitTicks = unsigned(config.policyValue(behavior::UpRequiredWaitTicks));
+        // The rebuilding of lost rooms uses the same plot dig and tile build; the route that restores access is an
+        // objective route, which the expansion step's route classification serves.
+        use.rebuildDestroyed = config.policySwitch(behavior::UpRebuildDestroyed) && upkeep;
+        use.restoreAccess = config.policySwitch(behavior::UpRestoreAccess) && upkeep && use.expansion;
+        use.disposeBridges = config.policySwitch(behavior::UpDisposeBridges) && upkeep;
+        use.rebuildIsolated = upkeep ? config.roomList(behavior::UpRebuildIsolated, 0) : 0;
+        use.rebuildElsewhereTicks = unsigned(config.policyValue(behavior::UpRebuildElsewhereTicks));
         use.upkeepRooms = 0;
         for (const auto &entry : behavior::descriptors) { // the rooms with a configurable size, and the size set
             if (entry.kind != behavior::Kind::RoomArea || entry.room >= 32) continue;
@@ -745,21 +796,28 @@ namespace {
         use.welfareCheckTicks = unsigned(config.policyValue(behavior::WfCheckIntervalTicks));
         use.welfareNeedTicks = unsigned(config.policyValue(behavior::WfNeedTicks));
         use.welfareHoldLimitTicks = unsigned(config.policyValue(behavior::WfHoldLimitTicks));
+        // The primary opponent lives in the reconstructed planner; the defence of home during its offensive in the
+        // reconstructed attack response. The recovery of creatures in critical condition is a part of the welfare step.
+        use.primaryOpponent = config.policySwitch(behavior::AtkPrimaryOpponent) && use.attackPlanning;
+        use.primaryUnreachableTicks = unsigned(config.policyValue(behavior::AtkPrimaryUnreachableTicks));
+        use.homeRadiusTiles = unsigned(config.policyValue(behavior::DefHomeRadiusTiles));
+        use.welfareCritical = use.welfare && config.policySwitch(behavior::WfCriticalRecovery);
         const bool test24 = use.fullSizeSites || use.neutralClaimTicks || use.clearDevices || use.restoreRooms ||
-            use.expandRooms || use.miningRelief || use.impRelocation || use.welfare;
+            use.expandRooms || use.miningRelief || use.impRelocation || use.welfare || use.rebuildDestroyed ||
+            use.restoreAccess || use.rebuildIsolated || use.disposeBridges;
         const bool test15 = use.routePlanner || use.stagedPortals || use.heartCentred || !use.guardRoomConstruction || use.localTreasury ||
             use.expels();
         const bool mining = use.goldMarkBatchTiles || use.depositSizeWeight || use.miningRadius != 3 ||
             use.seamTilesPerAction != 1 || use.connectingEarthTiles || use.routeDigAhead != 1;
         const bool enhanced = policy.economy.any() || use.initialTilesPercent < 100 || !use.freeRoomTiles ||
             use.creatureRequestRooms != recon::allRooms || use.expansionRequestRooms != recon::allRooms ||
-            use.basicRooms != 0 || use.capacityUntagRooms != recon::allRooms || use.combatPitFirst || mining ||
+            use.basicRooms != 0 || use.capacityUntagRooms != recon::allRooms || use.combatPitFirst || use.pitPairing || use.killUnwanted || mining ||
             use.expansion || test15 || use.trainToLevel || use.levelGrantToLevel || use.sparringIsNoFight ||
             use.callToArmsConfirmTicks || use.attackReadinessCount || use.attackRoutePlanner || use.attackRefund ||
             use.infiniteGoldCover || use.sellCapturedEnemy || use.sellCapturedNeutral || use.army || !use.evacuateWounded ||
             use.woundedPassUntakeable || // its record
             (use.attackResponse && use.responseSkipsBlocked) ||
-            use.rescue || test23 || test24;
+            use.rescue || test23 || test24 || use.primaryOpponent;
         use.memory = enhanced ? economy::memory(policy.economy) : nullptr;
         for (const auto &entry : behavior::descriptors)
             own.anyRoomArea |= entry.kind == behavior::Kind::RoomArea && config[entry.id].set;
@@ -1063,8 +1121,10 @@ namespace {
             statusName(own.status), roomModeName(), unsigned(applied), own.entries, own.config.overrides(),
             own.rejections, own.reconstructionOverride ? "native" : "none",
             profiles::table[profile == profiles::none ? profiles::defaultProfile : unsigned(profile)].name,
-            own.fromDefault ? "supplied_default" : "own");
+            own.fromLegacy ? "own_earlier_name" : own.fromDefault ? "supplied_default" : "own");
         fields += quotedPath(own.path);
+        // A file of the earlier name with entries this version retired: opening the launcher once carries it over.
+        if (own.legacyRejected) fields += " earlier_file=not_accepted";
         if (!own.errors.empty()) {
             std::string joined;
             for (const auto &error : own.errors) {
@@ -1080,7 +1140,7 @@ namespace {
             append(values, "%s%s.%s:", values.empty() ? "" : ",", entry.section, entry.key);
             if (!setting.set) values += "native";
             else if (listed(entry.kind))
-                values += roomListText(entry.kind, setting, entry.room);
+                values += roomListText(entry.kind, setting, behavior::choiceTable(entry));
             else append(values, "%d", setting.value);
         }
         // The values follow in records of their own; one record could not hold them (RECORD_CLIPPED).
@@ -1110,7 +1170,9 @@ namespace {
         for (const auto &entry : behavior::descriptors) {
             if ((entry.kind != behavior::Kind::Profile && entry.kind != behavior::Kind::ProfileSwitch) || !own.config[entry.id].set) continue;
             const int loaded = readProfile(cp, entry.id);
-            const int value = own.config[entry.id].value;
+            // The number of Imps is a limit: a map preset with fewer (Caverns, Clover) keeps its own.
+            const int value = entry.id == behavior::MaxImps && loaded >= 0 ? std::min(loaded, own.config[entry.id].value)
+                                                                         : own.config[entry.id].value;
             writeProfile(cp, entry.id, value);
             append(changes, "%s%s.%s:%d>%d", writes ? "," : "", entry.section, entry.key, loaded, value);
             ++writes;
@@ -1168,7 +1230,7 @@ namespace {
             const auto &setting = own.config[entry.id];
             if (!setting.set) continue;
             append(branches, "%s%s.%s:", none ? "" : ",", entry.section, entry.key);
-            if (listed(kind)) branches += roomListText(kind, setting, entry.room);
+            if (listed(kind)) branches += roomListText(kind, setting, behavior::choiceTable(entry));
             else append(branches, "%d", setting.value);
             none = false;
         }
@@ -1433,8 +1495,19 @@ unsigned aao::designatedKeeper() { return launch() == Launch::Active ? configure
 
 uint32_t aao::aaoKeepers() { return designatedKeepers(); }
 
+// The designation outlives the running match: the match log opens before beginKeeperMatch and closes after
+// endKeeperMatch, and its records name the keepers all the same. designateKeepers clears it at every map load.
+bool aao::keeperDesignated(unsigned logicalPlayer) {
+    return configuredRoomMode() == RoomMode::Active && logicalPlayer < keeperSlots &&
+        state.profile[logicalPlayer] != profiles::none;
+}
+
 const char *aao::keeperProfileName(unsigned logicalPlayer) {
-    return keeperControlledByAao(logicalPlayer) ? profiles::table[state.profile[logicalPlayer]].name : nullptr;
+    return keeperDesignated(logicalPlayer) ? profiles::table[state.profile[logicalPlayer]].name : nullptr;
+}
+
+const wchar_t *aao::keeperProfileLabel(unsigned logicalPlayer) {
+    return keeperControlledByAao(logicalPlayer) ? profiles::table[state.profile[logicalPlayer]].label : nullptr;
 }
 
 aao::KeeperList aao::aaoKeeperList() { return keeperList(designatedKeepers()); }
@@ -1497,8 +1570,7 @@ unsigned aao::configuredRoomKeeper() {
 }
 
 bool aao::keeperControlledByAao(unsigned logicalPlayer) {
-    return configuredRoomMode() == RoomMode::Active && logicalPlayer < keeperSlots &&
-        state.profile[logicalPlayer] != profiles::none && state.supportedMatch;
+    return keeperDesignated(logicalPlayer) && state.supportedMatch;
 }
 
 // Skirmish only: the campaign, My Pet Dungeon and network play keep the original computer player.
@@ -1693,7 +1765,8 @@ uint8_t aao::tendCreatures(dk2::MyComputerPlayer &computer, uint8_t actionsLeft,
 uint8_t aao::evacuatePit(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
     // [training] combat_pit_evacuate_below_percent: an AAO step of the tick with no native counterpart; with the entry
     // "native" (every other keeper, the native-equivalent file) it returns the budget at once.
-    return uint8_t(recon::evacuatePit(computer, char(actionsLeft), policy.reconstruction));
+    const char left = recon::evacuatePit(computer, char(actionsLeft), policy.reconstruction);
+    return uint8_t(recon::separatePitFighters(computer, left, policy.reconstruction));
 }
 
 uint8_t aao::evacuateFighters(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {

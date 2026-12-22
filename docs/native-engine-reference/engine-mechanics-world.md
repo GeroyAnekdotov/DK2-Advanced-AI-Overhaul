@@ -33,7 +33,7 @@ is therefore the dword at `006F25A4`.
 | [2. Map knowledge and fog of war](#2-map-knowledge-and-fog-of-war) | The revealed bit; level-start reveals and landmarks; readers of the bit; the reveal circle and the renderer; what the stock computer player knows |
 | [3. Rooms](#3-rooms) | Room types and room data; the buildable tile rule; sale and cleanup; captured rooms; Library storage; Workshop crates; Graveyard bodies; room slots and positions; room area limits; special map rooms |
 | [4. Economy](#4-economy) | Gold in the map; carrying and storing gold; the Treasury; the creature pool; the Portal generator, attraction and weights; the Portal creature limit |
-| [5. Creatures](#5-creatures) | Needs, pay and anger; research; research-capable creatures; training; torture; prisoners and Heal; how an Imp rescues an unconscious creature; elite creature attraction |
+| [5. Creatures](#5-creatures) | Needs, pay and anger; alignment and mixed company; research; research-capable creatures; training; torture; prisoners and Heal; how an Imp rescues an unconscious creature; elite creature attraction |
 | [6. Keeper presets on maps](#6-keeper-presets-on-maps) | The per-map preset exception table `006A30A0`; lobby and profile facts |
 
 ## 1. Map, terrain and liquids
@@ -367,6 +367,17 @@ A body is delivered to a Graveyard only while the used dead-body capacity (`+0x7
 (creature data `+0x672`) is at most the total capacity (`+0x67`) (`00467C04`, `00467C65`). The native total capacity
 matched an interior estimate (24 tiles → 8, a 3 × 3 room → 1). Status: Verified statically, Observed at runtime.
 
+- **Which creatures leave a body** (`004B321B`): the types with definition flag `0x8000`. Vampire, Skeleton, Stone
+  Knight, Imp and Horned Reaper leave none. Status: Verified statically.
+- **Vampires** (`004DD470`): 1000 points of decomposed bodies make one; a level 1 body of most types gives 200. Status:
+  Verified statically.
+- **Killing a captive.** A slap (action `0x3E`, `0048B8A0`) in the slapper's own Prison takes 100 to 182 health and costs
+  nothing. In a Prison or Torture Chamber the damage routine kills at zero health instead of knocking out (`004B2F61`), so
+  the captive leaves its body. Status: Verified statically.
+- **Starving captives.** The Prison takes 12 health per 4 seconds (`0047B7C0`; types that never eat are exempt); a
+  captive that dies of it becomes a Skeleton of the jailer while that keeper is below its Prison capacity (`004E30F0`).
+  Status: Verified statically.
+
 ### 3.8 Room slots and room positions
 
 **`00454110`, the room slot predicate.** The tile must belong to a room and its element byte `+0x0C` must be `0xFF`;
@@ -411,7 +422,7 @@ creature enters the torture state on a drop is Open.
 - **The expansion reads no area.** `004FBE00` plans the room's rectangle with one strip on each side, also in signed
   bytes of the sides: 12 × 13 for a 10 × 11 room, within range. Status: Verified statically.
 - **AAO's use.** AAO's configuration accepts room areas up to 120 and offers 9 to 100 in its configuration manager; no
-  engine counter was changed ([configuration](../../config/AAO_Behavior.toml)).
+  engine counter was changed ([configuration](../../config/AAO_Behavior_Normal.toml)).
 
 ### 3.10 Special map rooms a keeper owns
 
@@ -445,8 +456,11 @@ creature enters the torture state on a drop is Open.
   reachable (`00471630`), and takes the one with the **smallest squared straight-line distance** to the room's
   reference tile (`+0x2D`, `+0x2E`). A local Treasury nearer a deposit therefore receives the deliveries while it has
   room. Status: Verified statically.
-- **The Treasury.** A Treasury tile costs 200 and stores 1,000 gold; the capacity per tile is the dword
-  `Obj6F2550 +0x54`. Status: Verified statically.
+- **The Treasury.** A Treasury tile costs 200 and, with the standard level values, stores 3,000 gold; the capacity per
+  tile is the dword `Obj6F2550 +0x54`. A tile of the Heart's ring stores 1,000 (`+0x58`), 16,000 for the Heart
+  ([economy and routes](economy-and-routes.md#mining-and-the-treasury)). Status: the fields Verified statically; the
+  values from the game's data and runtime observation. An earlier edition gave 1,000 for a Treasury tile, which was
+  wrong.
 - **Gold taken by creatures.** The pay state takes gold from an own Treasury (type 1) or the Heart (type 5) whose gold
   `+0x49` is above 0 ([5.1](#51-needs-pay-and-anger)). Status: Verified statically.
 - **Maximum gold carried** (candidate field of `Creatures.kwd` at record byte 3,892): the Imp and the keeper creatures
@@ -488,7 +502,11 @@ generator `004DBF90` on two paths. Status: Verified statically.
    exists; other rooms return room `+0x67`.
 4. **Modifiers** per type in `creatureEntranceInfo` (`CPlayer +0xB57`, 46 × 18 bytes): `+6` equal to 10.0 multiplies the
    weight by 200, otherwise by max(1, value); `+14` equal to 10.0 excludes the type, otherwise divides by max(1, value);
-   both decay by 1.0 after each spawn. Who sets them is not mapped.
+   both decay by 1.0 at each generation attempt that has a candidate (`004DC694` to `004DC735`). **`+14` is set to 10.0
+   when a creature of the type leaves through a Portal**, sent away or on its own (`0045A0D0` calls `004DC7E0`): the type
+   cannot come at the next attempt, comes with a ninth, an eighth and so on of its weight after it, and as before from
+   the tenth attempt. The creature returns to the pool (`00488377`). An offering in the Temple does not set it. Who sets
+   `+6` is not mapped.
 5. **Choice.** One type is chosen by weighted random and spawned by `004DC9A0`. Before this ordinary choice the Portal
    tick tries the elite attraction ([5.8](#58-elite-unique-creature-attraction)).
 
@@ -498,8 +516,8 @@ spawn and the decaying entrance modifiers. A type that is allowed can still arri
 (the Combat Pit weight counts only free Pit tiles and falls by 1.0 per creature of the type owned).
 
 **Not mapped:** the callers of the pool delta `00506460` (script actions, creatures returning), the keeper fields
-`+0x7E` and `+0x82`, who sets the entrance modifiers, the spawn interval, and whether a creature that leaves or dies
-returns its count to the pool.
+`+0x7E` and `+0x82`, who sets the entrance modifier `+6`, the spawn interval, and whether a creature that dies returns its
+count to the pool.
 
 ### 4.4 The Portal creature limit
 
@@ -511,13 +529,29 @@ A Portal spawn needs fewer own creatures with `stateFlags` (`+0x3E6`) bit `0x2` 
 and is 0 without a Portal. The rooms are counted by `004DCE30(3)` and `004DCE30(0x19)`. The two values are the globals
 `006F28B4` (`+0x364`) and `006F28B5` (`+0x365`), written by `0051CD90`; they were logged as 15 and 5. When the limit is
 reached the generator stops and the keeper gets the limit message (`0xF` or `0x10`). The flag is read at `00488377`,
-`004DBE3C` and `004DC0B8`; no direct writer was found. Status: Verified statically, Observed at runtime (the two values).
+`004DBE3C` and `004DC0B8`. Human and computer keepers have the same limit: neither the count nor the two values depend
+on the keeper's kind. Status: Verified statically, Observed at runtime (the two values).
+
+**Who carries the flag.** Bit `0x2` has exactly one setter, the Portal spawn `004DC9A0` (`or al, 2` at `004DCA79`, stored
+at `004DCA7D`, after `createCreature2` and the pool decrement `005064B0`), and one clearer, `CCreature::init`
+(`and ecx, 0xFFFFFFE0` at `00487531`), which every creation through `createCreature` (`004B7900`) passes. A change of
+owner (`CCreature::fun_48D050`) unlinks and relinks the creature and leaves the flag. So:
+
+| Creature | Counts against the limit |
+|---|---|
+| A Portal arrival | yes |
+| An Imp, a Temple reward, a Graveyard Vampire, a Skeleton, a creature of the map or of a trigger, a hero | no |
+| A converted creature | as before its conversion: a converted Portal arrival of another keeper counts, a converted hero does not |
+
+When a creature is removed (`removeCreature` `004B7A20` → `CCreature::_reset` `00487C70`), it leaves its owner's list
+and, if it carried the flag and the owner has a creature pool, the pool record of its type gets one back (`00506460`,
+the current owner's pool). Status: Verified statically (every write of displacement `+0x3E6` in the code section
+checked); the creation routes of Create Imp, cheats and the elite attraction were not followed one by one.
 
 - **`CPlayer +0x10F6` is not the limit.** Flame names it `maxCreatures`, but `CPlayer` initialisation (`004B8640`)
   writes it as 0 and the only other access is a read in a debug dump (`004BD88F`); it stays 0 during a match. Status:
   Verified statically (Capstone scan of the displacement), Observed at runtime.
-- **Open:** whether Imps carry the limit flag; whether captured or converted creatures carry it; how the Skirmish
-  setting `max_creatures` (32 in the lobby) relates to the limit.
+- **Open:** how the Skirmish setting `max_creatures` (32 in the lobby) relates to the limit.
 
 ## 5. Creatures
 
@@ -537,6 +571,29 @@ reached the generator stops and the keeper gets the limit message (`0xF` or `0x1
   the leaving state 194.
 
 Status: Verified statically.
+
+**Alignment and mixed company.** DK2 1.7 has no table of creature types that hate each other; the one compatibility
+rule is alignment, the definition dword `+0x686`: bit `0x80` Is Evil (every keeper creature) and bit `0x100` Is Good
+(every hero). Every 1.7 creature has exactly one of the two, and a converted hero or a Temple reward keeps its type's.
+
+- **The mixed-room step** `004E8C60` is called only by the update steps of the Guard Room, Library, Training Room and
+  Workshop. Once every 32 turns (`(tick + room id) & 31 == 0`) it walks the room's users; when an Evil and a non-Evil
+  user are both there, every user gains anger in bucket 5: global variable 78 (150 in 1.7) × 8 through `00478B80`,
+  selector 7. A creature with definition bit `0x1000000` (Jack) is skipped; the Skeleton and Jack (definition `+0x68A`
+  bit `0x4`) never gain anger.
+- **Room choice**: the Lair finder `004E0470` and the Training Room finder `004F3560` take a room with space whose
+  occupants include none of the other alignment (the test `0045C640`), else the nearest room with space; the other
+  room finders follow the same pattern. A creature is never refused a room for its alignment.
+- **No in-fighting**: the hostility test `004BF390` never answers for a creature of the same player. The anger ends in
+  the angry jobs of the creature data (keeper creatures mostly Leave or Rebel, heroes Rebel); Rebel `00475170` walks
+  first to the keeper's own Portal.
+- **The computer player** reads no alignment bit; its make-happy step answers a grievance of bucket 5 with a wage gold
+  drop, as for bucket 0 and 4.
+
+Status: Verified statically (the step, its callers, the two finders, the test `0045C640`, the hostility test, the
+computer player's flag reads). Inference: that variable 78 is the editor's "anger in company of hated creatures per
+second" (+150 a second at 4 turns a second), and that with two rooms of a type the finders keep the alignments apart.
+Open: how much a gold drop lowers bucket 5 (`def+0x6E1`), the Lair's drain cadence, what a rebel with no Portal does.
 
 **The computer player's answer** to message 18 (an angry creature) is the disposal `004F9520` when the flag `0x20000` of
 the profile field `+0x4B6` is set, and the make-happy step `004F9710` otherwise ([creatures](creatures.md)). On Clover
@@ -622,9 +679,10 @@ health ran out; not traced.
 **Outcomes observed.** In AAO's match logs every non-Mistress prisoner whose end was recorded died under torture
 (Goblins, Fireflies, Black Knights, Salamanders, a Warlock, a Bile Demon, levels 1 to 8); all five conversions were
 Dark Mistresses, whose health stays constant under torture. Status: Observed at runtime. **Inference:** healing a
-tortured prisoner lengthens its survival, but every pass of the threshold is also a death roll, so healing makes a
-conversion likely, never certain. **Open:** the values of `Obj6F2550 +0x40` and `+0x49D` and the per-type torture data in
-the stock files; the exact removal path of a prisoner without health.
+tortured prisoner lengthens its survival. **The death roll is 0 in the stock data** (`Obj6F2550 +0x49D`, `006F29ED`),
+so the prisoners above died of the torture's damage, and one kept alive to the threshold converts. Status: Verified
+statically. **Open:** the value of `Obj6F2550 +0x40` and the per-type torture data in the stock files; the exact removal
+path of a prisoner without health.
 
 ### 5.6 Prisoners and Heal
 
@@ -787,12 +845,12 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
 - The runtime meaning of room availability 4.
 - The element byte `+0x0C` of `00454110` and the kind of thing its Graveyard branch looks for.
 - Whether a Library sale removes a spell until its book is stored again; the effect of a Workshop sale on manufacturing.
-- The keeper fields `+0x7E` and `+0x82` of attraction kinds 2 and 3; who sets the Portal entrance modifiers; the spawn
-  interval; the callers of the pool delta.
+- The keeper fields `+0x7E` and `+0x82` of attraction kinds 2 and 3; who sets the Portal entrance modifier `+6`; the
+  spawn interval; the callers of the pool delta.
 - Whether Imps, captured and converted creatures carry the Portal-limit flag; the relation of the lobby's
   `max_creatures` to the limit.
 - The amount and interval of the training charge.
-- The torture interval, death chance and per-type torture values of the stock data.
+- The torture interval and per-type torture values of the stock data.
 - Whether the Master Keeper preset sets the angry-creature disposal flag.
 - The global byte `0075AD4B` and the definition byte `+0x5B3` (elite attraction).
 - Whether the preset table matches the map file name or the map title.
@@ -809,7 +867,7 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
 - AAO's reconstruction and its test: [`src/native_ai_reconstruction.cpp`](../../src/native_ai_reconstruction.cpp),
   [`src/native_ai_reconstruction.h`](../../src/native_ai_reconstruction.h),
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp); AAO's configuration:
-  [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml).
+  [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml).
 - The game's own data files (`Data\editor\*.kwd` and the map files of the 1.7 installation) were read in place; none of
   them is reproduced here.
 

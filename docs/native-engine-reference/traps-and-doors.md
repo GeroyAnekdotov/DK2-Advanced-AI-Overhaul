@@ -211,7 +211,7 @@ addresses, are in [Engine mechanics: combat, spells, players, matches, heroes an
 - Netherhold's keeper AI overview and its records of the four functions, an independent reading of the same
   executable that AAO has not verified in detail:
   [`docs/KEEPER_AI.md`](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/KEEPER_AI.md).
-- AAO's configuration entries: [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml),
+- AAO's configuration entries: [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml),
   [`src/behavior_config.h`](../../src/behavior_config.h).
 - Related chapters: [Defence and combat](defence.md), [Engine interfaces](engine-interfaces.md),
   [Engine mechanics: combat, spells, players, matches, heroes and cheats](engine-mechanics-play.md).

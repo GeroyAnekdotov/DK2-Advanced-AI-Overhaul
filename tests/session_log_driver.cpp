@@ -9,6 +9,7 @@
 #include "match_log.h"
 #include "match_seed.h"
 #include "observer_mode.h"
+#include "observer_hud.h"
 #include "background_mode.h"
 #include "behavior_config.h"
 #include "aao_core.h"
@@ -419,7 +420,7 @@ namespace {
         const auto fail = [](const char *what) { std::printf("prisoner policy entries: %s\n", what); return false; };
         const auto set = behavior::parse(
             "[prisoners]\nconversion_priorities = true\nheal_tortured = true\nheal_below_health_percent = 35\n"
-            "heal_from_category = \"high\"\nheal_mana_reserve = 3000\nheal_repeat_ticks = 120\n"
+            "heal_mana_reserve = 3000\nheal_repeat_ticks = 120\nkill_unwanted = true\n"
             "[prisoners.heroes]\nvery_high = [\"royal_guard\", \"guard\", \"knight\", \"giant\"]\n"
             "do_not_convert = [\"dwarf\", \"thief\"]\nhigh = []\n"
             "[prisoners.keepers]\nhigh = [\"bile_demon\", \"mistress\"]\nminimal = [\"thief\"]\n");
@@ -428,7 +429,7 @@ namespace {
         const auto &config = set.config;
         if (!config.policySwitch(behavior::PrisConversionPriorities) || !config.policySwitch(behavior::PrisHealTortured) ||
             config.policyValue(behavior::PrisHealBelowHealthPercent) != 35 ||
-            config.policyValue(behavior::PrisHealFromCategory) != 1 ||
+            !config.policySwitch(behavior::PrisKillUnwanted) ||
             config.policyValue(behavior::PrisHealManaReserve) != 3000 ||
             config.policyValue(behavior::PrisHealRepeatTicks) != 120)
             return fail("values");
@@ -442,11 +443,10 @@ namespace {
         if (std::string_view(behavior::creatureName(30)) != "royal_guard" || behavior::prisonerByName("knight") != 13 ||
             behavior::creatureByName("knight") != 0 || behavior::prisonerByName("goblin") != 7)
             return fail("names");
-        // Refused: an unknown name, a hero in an expel list, a category that does not exist, a value out of range.
+        // Refused: an unknown name, a hero in an expel list, the category choice retired in 0.9.7, a value out of range.
         for (const char *invalid : {"[prisoners.heroes]\nvery_high = [\"imp\"]\n",
                                     "[creatures.expel]\nalways = [\"knight\"]\n",
-                                    "[prisoners]\nheal_from_category = \"never\"\n",
-                                    "[prisoners]\nheal_from_category = high\n",
+                                    "[prisoners]\nheal_from_category = \"high\"\n",
                                     "[prisoners]\nheal_below_health_percent = 100\n",
                                     "[prisoners.keepers]\nlow = [\"goblin\", \"goblin\"]\n"})
             if (behavior::parse(invalid).ok()) return fail(invalid);
@@ -454,19 +454,56 @@ namespace {
         const auto empty = behavior::parse("");
         if (empty.config.policySwitch(behavior::PrisConversionPriorities) ||
             empty.config.policySwitch(behavior::PrisHealTortured) ||
-            empty.config.policyValue(behavior::PrisHealBelowHealthPercent) != 0 ||
-            empty.config.policyValue(behavior::PrisHealFromCategory) != 0)
+            empty.config.policyValue(behavior::PrisHealBelowHealthPercent) != 0)
             return fail("native values");
         // The choice table and the category orders.
-        const auto choices = behavior::choiceNames(1);
-        if (choices.count != 6 || std::string_view(choices.names[1]) != "high" ||
-            std::string_view(behavior::choiceNames(0).names[1]) != "after_escalation")
-            return fail("choice tables");
+        if (std::string_view(behavior::choiceNames(0).names[1]) != "after_escalation") return fail("choice table");
+        // 0.9.7: the rules after a Temple are a list and numbers of their own beside [creatures.expel]; the recipes are
+        // switches named after the creature they give, and match the recipe table of the configuration manager.
+        {
+            const auto parsed = behavior::parse("[creatures.expel]\nalways = [\"firefly\"]\nreplenish_ticks = 480\n"
+                                                "[creatures.expel.maximum]\ntroll = 2\n"
+                                                "[creatures.sacrifice]\nenabled = true\nalways = [\"goblin\", \"troll\"]\n"
+                                                "maximum_level = 6\n[creatures.sacrifice.maximum]\nwarlock = 5\n"
+                                                "[creatures.sacrifice.recipes]\nwarlock = true\n");
+            if (!parsed.ok() || parsed.config[behavior::SacAlways].value != 2 ||
+                parsed.config[behavior::SacAlways].rooms[1] != 10 || parsed.config[behavior::ExpelAlways].value != 1 ||
+                parsed.config.policyValue(behavior::ExpelReplenishTicks) != 480 ||
+                parsed.config.policyValue(behavior::SacMaxWarlock) != 5 || parsed.config[behavior::SacMaxTroll].set ||
+                !parsed.config.policySwitch(behavior::SacEnabled) ||
+                parsed.config.policyValue(behavior::SacMaximumLevel) != 6 ||
+                !parsed.config.policySwitch(behavior::SacWarlock) || parsed.config.policySwitch(behavior::SacMistress))
+                return fail("the rules after a Temple and the recipes");
+            // The retired entries and the recipe AAO does not offer are refused, as every unknown key.
+            for (const char *invalid : {"[creatures.expel.surplus_action]\ntroll = \"expel\"\n",
+                                        "[creatures.sacrifice.recipes]\nimp = true\n",
+                                        "[creatures.sacrifice.recipes]\nblack_knight = true\n",
+                                        "[creatures.sacrifice.maximum]\nknight = 1\n",
+                                        "[creatures.sacrifice.maximum]\ntroll = 0\n",
+                                        "[creatures.sacrifice]\nmaximum_level = 11\n",
+                                        "[creatures.sacrifice]\ncheck_interval_ticks = 120\n",
+                                        "[creatures.sacrifice]\ningredient_wait_ticks = 0\n"})
+                if (behavior::parse(invalid).ok()) return fail(invalid);
+            const auto stock = behavior::parse("");
+            if (stock.config.policySwitch(behavior::SacEnabled) || stock.config.policySwitch(behavior::SacWarlock) ||
+                stock.config[behavior::SacAlways].set || stock.config.policyValue(behavior::SacMaxTroll) != 0 ||
+                stock.config.policyValue(behavior::ExpelReplenishTicks) != 0 ||
+                !stock.config.policySwitch(behavior::SplHealImps) || stock.config.policySwitch(behavior::PrisKillUnwanted) ||
+                stock.config.policySwitch(behavior::UpDisposeBridges) || stock.config.policySwitch(behavior::TrnPitPairs))
+                return fail("native values of 0.9.7");
+            unsigned recipes = 0;
+            for (const auto &entry : behavior::descriptors) {
+                if (std::string_view(entry.section) != "creatures.sacrifice.recipes") continue;
+                ++recipes;
+                bool listed = false;
+                for (const auto &recipe : behavior::sacrificeRecipes)
+                    listed |= recipe.reward == entry.room && std::string_view(recipe.key) == entry.key;
+                if (!listed) return fail("a recipe entry without its recipe");
+            }
+            if (recipes != std::size(behavior::sacrificeRecipes) || recipes != 18) return fail("recipe count");
+        }
         using aao::recon::PrisonerCategory;
-        if (aao::recon::healFromOrderOf(0) != aao::recon::prisonerCategoryOrder(PrisonerCategory::VeryHigh) ||
-            aao::recon::healFromOrderOf(4) != aao::recon::prisonerCategoryOrder(PrisonerCategory::Minimal) ||
-            aao::recon::healFromOrderOf(5) != aao::recon::prisonerCategoryOrder(PrisonerCategory::Unlisted) ||
-            aao::recon::prisonerRank(PrisonerCategory::Low, 10) <= aao::recon::prisonerRank(PrisonerCategory::Minimal, 10) ||
+        if (aao::recon::prisonerRank(PrisonerCategory::Low, 10) <= aao::recon::prisonerRank(PrisonerCategory::Minimal, 10) ||
             aao::recon::prisonerRank(PrisonerCategory::High, 2) <= aao::recon::prisonerRank(PrisonerCategory::High, 1) ||
             aao::recon::prisonerRank(PrisonerCategory::High, 99) != aao::recon::prisonerRank(PrisonerCategory::High, 63))
             return fail("ranks");
@@ -1073,7 +1110,7 @@ namespace {
                 key == "return_after_combat" || key == "evacuate_wounded_in_combat" || key == "take_guarded" ||
                 key == "keep_gold_treasury" || key == "during_combat" || key == "response_to_threat_fix" ||
                 key == "blocking_response_to_threat_fix" ||
-                key == "combat_pit_heal"; // the battle step heals fighters of the Pit natively
+                key == "combat_pit_heal" || key == "heal_imps"; // the battle step heals fighters of the Pit and Imps natively
             if (entry.kind == behavior::Kind::PolicySwitch && entry.stock != (onNatively ? 1 : 0)) return false;
             // An entry of [creatures.expel.if_rooms_exist] is a room list that carries its creature type
             // in the room field; the type is one the creature lists may name.
@@ -1083,21 +1120,31 @@ namespace {
                 return false;
             // So does a population limit.
             const bool expelLimit = std::string_view(entry.section) == "creatures.expel.maximum" ||
-                std::string_view(entry.section) == "creatures.expel.keep";
+                std::string_view(entry.section) == "creatures.expel.keep" ||
+                std::string_view(entry.section) == "creatures.sacrifice.maximum"; // 0.9.7
             if (expelLimit && (entry.kind != behavior::Kind::PolicyValue || behavior::creatureName(entry.room) == nullptr ||
                                std::string_view(behavior::creatureName(entry.room)) != entry.key || entry.stock != 0 ||
                                entry.minimum != 1 || entry.maximum > 255))
                 return false;
-            // A prisoner list and the category choice of [prisoners] carry their name table (1) there.
-            const bool prisonerTable = (entry.kind == behavior::Kind::CreatureList &&
-                std::string_view(entry.section).starts_with("prisoners.")) ||
-                (entry.kind == behavior::Kind::PolicyChoice && std::string_view(entry.section) == "prisoners");
+            // A prisoner list carries its name table (1) there.
+            const bool prisonerTable = entry.kind == behavior::Kind::CreatureList &&
+                std::string_view(entry.section).starts_with("prisoners.");
             if (prisonerTable && entry.room != 1) return false;
             // The researcher list carries its name table (2) there.
             const bool researcherTable = entry.kind == behavior::Kind::CreatureList &&
                 std::string_view(entry.section) == "training.research";
             if (researcherTable && entry.room != 2) return false;
-            if ((entry.kind == behavior::Kind::RoomArea || expelRule || expelLimit || prisonerTable || researcherTable) !=
+            // 0.9.5: a recipe is a switch, off natively, carrying the type of the creature it gives, one of the
+            // recipe table.
+            const bool recipe = std::string_view(entry.section) == "creatures.sacrifice.recipes";
+            if (recipe) {
+                bool listed = false;
+                for (const auto &known : behavior::sacrificeRecipes)
+                    listed |= known.reward == entry.room && std::string_view(known.key) == entry.key;
+                if (entry.kind != behavior::Kind::PolicySwitch || entry.stock != 0 || !listed) return false;
+            }
+            if ((entry.kind == behavior::Kind::RoomArea || expelRule || expelLimit || prisonerTable || researcherTable ||
+                 recipe) !=
                 (entry.room != 0))
                 return false;
             if (entry.kind == behavior::Kind::RoomArea && !behavior::roomAreaApplies(entry.room)) return false;
@@ -2136,9 +2183,9 @@ namespace {
             // level_grant_to_level, which are policy values counted above.
             else if (entry.id == behavior::AttackMinimumCreatureLevel && check == FileCheck::Shipped)
                 expected &= setting.set;
-            // 0.9.0: the owner's approved release defaults (2026-12-19) set the attack's creature count and the retreat
+            // 0.9.0: the release defaults set the attack's creature count and the retreat
             // health (tuning values, not pinned), and AAO - Normal takes two actions per game turn.
-            else if ((entry.id == behavior::AttackMinimumCreatures || entry.id == behavior::DefenceRetreatHealth ||
+            else if ((entry.id == behavior::MaxImps || entry.id == behavior::AttackMinimumCreatures || entry.id == behavior::DefenceRetreatHealth ||
                       entry.id == behavior::ActionsPerTick) && check == FileCheck::Shipped) {
                 // Not pinned: set or "native" in either profile; the loader has checked the range.
             }
@@ -2164,7 +2211,10 @@ namespace {
     }
 }
 
+#include "observer_hud_test.inc"
+
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--hud-preview") return hudtest::preview(argv[2]);
     if (argc == 3 && std::wstring_view(argv[1]) == L"--behavior-config")
         return reportBehaviorFile(argv[2], FileCheck::None);
     if (argc == 3 && std::wstring_view(argv[1]) == L"--shipped-behavior-config")
@@ -2192,6 +2242,7 @@ int wmain(int argc, wchar_t **argv) {
         {"gameplay corrections and rejection details", [] { return bool(gameplayCorrectionsTest()); }},
         {"room area resolution", [] { return bool(roomAreaResolutionTest()); }},
         {"Observer mode", [] { return bool(observerModeRegression()); }},
+        {"Observer HUD", [] { return bool(observerHudTest()); }},
         {"Action budget", [] { return bool(actionBudgetRegression()); }},
         {"Background mode", [] { return bool(backgroundModeRegression()); }},
         {"TOML tables", [] { return bool(tomlTablesRegression()); }},

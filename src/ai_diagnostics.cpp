@@ -187,11 +187,12 @@ namespace {
             ? ticks * 1000000ull / uint64_t(frequency.QuadPart) : 0ull;
     }
 
-    // The record's keeper field is the player's tag; the Core identifies its keeper by logical number.
+    // The record's keeper field is the player's tag; the Core identifies its keeper by logical number. The designation,
+    // not the running match, decides: MATCH_SLOT and KEEPER_RESULT are written before and after it as well.
     bool aaoControlled(unsigned keeperTag) {
         const auto *player = aao::sceneObject<dk2::CPlayer>(keeperTag);
         return player && player->plist == &dk2::CWorld_instance.playerList && player->computerPlayerOn &&
-            aao::keeperControlledByAao(player->playerNumber);
+            aao::keeperDesignated(player->playerNumber);
     }
 
     void emit(const char *event, unsigned match, unsigned tick, int keeper,
@@ -209,7 +210,7 @@ namespace {
         } else if (kind == "DIAGNOSTIC_GAP" || kind == "DIAGNOSTIC_REPEATS") {
             category = "integrity";
             provenance = "observer";
-        } else if (kind == "OBSERVER_MODE") {
+        } else if (kind == "OBSERVER_MODE" || kind == "OBSERVER_HUD") {
             category = "observer";
             provenance = "local_presentation";
         } else if (kind == "CHEAT") {
@@ -231,7 +232,7 @@ namespace {
         } else if (kind == "BEHAVIOR_CONFIG" || kind == "BEHAVIOR_APPLIED" || kind == "AAO_ROOM_AREA" ||
                    kind == "BEHAVIOR_VALUES" || kind == "BEHAVIOR_CONFIG_ERROR" ||
                    kind == "NATIVE_AI_FUNCTION" || kind == "AAO_KEEPER") {
-            // AAO_Behavior.toml as read, the profile fields written, each room area resolution, and which
+            // AAO_Behavior_Normal.toml as read, the profile fields written, each room area resolution, and which
             // implementation of a reconstructed function runs.
             category = kind == "AAO_ROOM_AREA" ? "strategy" : "lifecycle";
             provenance = "aao_configuration";
@@ -1323,6 +1324,10 @@ void aao::emitPolicyBranch(const char *event, const dk2::MyComputerPlayer &compu
 void aao::emitObserverEvent(unsigned tick, const char *fields) {
     // Outside an observed skirmish (campaign, My Pet Dungeon) the record carries match=0.
     emit("OBSERVER_MODE", matchActive ? matchNumber : 0, tick, -1, fields);
+}
+
+void aao::emitObserverHudEvent(unsigned tick, const char *fields) {
+    emit("OBSERVER_HUD", matchActive ? matchNumber : 0, tick, -1, fields);
 }
 
 void aao::emitCheatEvent(unsigned player, unsigned tick, const char *fields) {

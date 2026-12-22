@@ -36,6 +36,11 @@
 #include <string_view>
 
 namespace aao::cheats {
+    // Who may write to the game's mailslot: the user at this computer, also when the game runs as administrator and the
+    // launcher does not. The default would then admit administrators only.
+    inline constexpr const wchar_t *mailslotSecurity =
+        L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)S:(ML;;NW;;;ME)";
+
     // In the order of the original table: the value is the index applyCheatCode takes.
     enum class Cheat : unsigned { Gold, Reveal, Level, Rooms, TrapsDoors, Spells, Win, Mana, Count };
     inline constexpr unsigned count = unsigned(Cheat::Count);

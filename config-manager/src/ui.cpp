@@ -9,6 +9,7 @@
 #include "import.h"
 #include "lang.h"
 #include "names.h"
+#include "search.h"
 #include "textures.h"
 #include "theme.h"
 #include "value_codec.h"
@@ -113,6 +114,8 @@ namespace aaocm {
         // Navigation. The application opens on Launch game (0.9.2); --page chooses another.
         Page page = Page::Launch;
         char search[128] = {};
+        std::string searched;                          // the text searchMatches was made for
+        std::map<EntryId, SearchMatch> searchMatches;  // every setting it finds, whatever the filter
         // The sidebar's filter of every page, the Advanced and Developer cards and the search. Its two comparisons are
         // independent: with the original Master Keeper (differsOriginal), with the profile's supplied defaults
         // (changedFromDefault, with the unsaved changes).
@@ -126,8 +129,10 @@ namespace aaocm {
         unsigned messageColor = theme::textDim;
         std::string checkerOutput;
         bool openProblems = false, openBackups = false, openAbout = false, openClose = false, openRestoreAll = false,
-             openOriginalAll = false, openCheckFailed = false, openExternal = false, openProfile = false;
+             openOriginalAll = false, openCheckFailed = false, openExternal = false, openProfile = false,
+             openCopy = false;
         unsigned pendingProfile = 0;
+        unsigned copyTarget = 0; // the profile "Copy settings to profile" asks about
         bool setFailed = false; // a --set option named no entry
         std::map<ImGuiID, int> pendingNumbers;
 
@@ -172,7 +177,9 @@ namespace aaocm {
             const auto remembered = readSettings();
             if (const auto last = remembered.find("profile"); last != remembered.end())
                 for (unsigned p : offered)
-                    if (toUtf8(aao::profiles::table[p].file) == last->second) profile = p;
+                    if (toUtf8(aao::profiles::table[p].file) == last->second ||
+                        (aao::profiles::table[p].legacyFile && toUtf8(aao::profiles::table[p].legacyFile) == last->second))
+                        profile = p;
             upgradeNotes = upgradeProfiles(*install, remembered);
             if (!command.profile.empty())
                 for (unsigned p : offered)
@@ -409,17 +416,10 @@ namespace aaocm {
         }
 
         bool write(const std::string &bytes) {
-            const CheckResult check = runChecker(*install, bytes);
-            if (check.ran && check.exitCode != 0) {
-                checkerOutput = check.output.empty() ? std::string(lang::text("ui.save.checker_no_message")) : check.output;
+            bool ran = false;
+            if (!acceptedByChecker(*install, bytes, ran, checkerOutput)) {
                 openCheckFailed = true;
                 say(lang::text("ui.status.not_saved_checker"), theme::red);
-                return false;
-            }
-            if (!check.ran && install->version != AAOCM_SCHEMA_VERSION) {
-                checkerOutput =
-                    lang::format("ui.save.checker_missing_version", {install->version, AAOCM_SCHEMA_VERSION});
-                openCheckFailed = true;
                 return false;
             }
             std::string error;
@@ -438,8 +438,8 @@ namespace aaocm {
             saved = current;
             dirty = false;
             externalChange = false;
-            say(lang::text(check.ran ? (backup ? "ui.status.saved_verified_backup" : "ui.status.saved_verified")
-                                     : (backup ? "ui.status.saved_backup" : "ui.status.saved")),
+            say(lang::text(ran ? (backup ? "ui.status.saved_verified_backup" : "ui.status.saved_verified")
+                               : (backup ? "ui.status.saved_backup" : "ui.status.saved")),
                 theme::green);
             return true;
         }
@@ -855,9 +855,21 @@ namespace aaocm {
                                 {label});
         }
 
+        // Why the search found a setting, when its name, description and shown unit do not say it.
+        std::string matchReason(const SettingInfo &info, const SearchMatch &match) const {
+            std::string reason;
+            const auto add = [&](const std::string &text) { reason += (reason.empty() ? "" : "  ") + text; };
+            if (match.unit && current[info.id].native && !effective(info.id).valid) // no number, so no unit in the control
+                add(lang::format("ui.search.found_unit", {info.unit}));
+            if (!match.details.empty()) add(lang::format("ui.search.found_details", {match.details}));
+            if (match.fileKey) add(lang::format("ui.search.found_file", {entryName(info.id)}));
+            return reason;
+        }
+
         // One row of a settings table: the label and description, the control, the reset menu. Listed: outside its
-        // page (search, the Advanced page), with the label that names its context.
-        void row(const SettingInfo &info, bool listed = false) {
+        // page (search, the Advanced page), with the label that names its context. With a match of the search, an Advanced
+        // or Developer setting is tagged, and a match that the row's own texts do not show is explained.
+        void row(const SettingInfo &info, bool listed = false, const SearchMatch *match = nullptr) {
             const EntryId id = info.id;
             ImGui::PushID(int(id));
             ImGui::TableNextRow();
@@ -872,7 +884,17 @@ namespace aaocm {
             if (off) details += (details.empty() ? "" : "\n\n") + inactiveText(info);
             ui::tooltip(label, details.empty() ? info.summary : info.summary + "\n\n" + details, footer(info));
             markers(id);
+            if (match && info.tier != Tier::Everyday)
+                ui::tag(lang::text(info.tier == Tier::Advanced ? "ui.search.tag_advanced" : "ui.search.tag_developer"),
+                        info.tier == Tier::Advanced ? theme::textDim : theme::orange);
             if (!info.summary.empty()) ui::wrappedSmall(info.summary, theme::textDim);
+            if (match) {
+                const std::string reason = matchReason(info, *match);
+                if (!reason.empty()) {
+                    ui::wrappedSmall(reason, theme::textFaint);
+                    mark("reason:" + entryName(id));
+                }
+            }
             ImGui::TableSetColumnIndex(1);
             control(info, std::max(px(200), ImGui::GetContentRegionAvail().x * 0.8f));
             if (changedFromDefault(id))
@@ -1286,62 +1308,193 @@ namespace aaocm {
                              theme::textDim);
         }
 
+        // One row per creature type: always unwanted, (before the Temple) the rooms and the number kept, the maximum.
+        void creatureTable(const GroupInfo &group, EntryId alwaysId, bool rooms, bool elites) {
+            if (!ImGui::BeginTable(elites ? "elites" : "creatures", rooms ? 5 : 3,
+                                   ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+                return;
+            ImGui::TableSetupColumn(lang::text("ui.expel.creature"),
+                                    rooms ? ImGuiTableColumnFlags_WidthFixed : ImGuiTableColumnFlags_WidthStretch,
+                                    rooms ? px(190) : 1.0f);
+            ImGui::TableSetupColumn(lang::text("ui.expel.always"), ImGuiTableColumnFlags_WidthFixed, px(rooms ? 64.0f : 110.0f));
+            if (rooms) {
+                ImGui::TableSetupColumn(lang::text("ui.expel.if_rooms_exist"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn(lang::text("ui.expel.keep"), ImGuiTableColumnFlags_WidthFixed, px(80));
+            }
+            ImGui::TableSetupColumn(lang::text("ui.expel.at_most"), ImGuiTableColumnFlags_WidthFixed, px(rooms ? 80.0f : 110.0f));
+            ImGui::TableHeadersRow();
+            for (const auto &named : B::creatureNames) {
+                const int creature = named.type;
+                if (isEliteCreature(creature) != elites) continue;
+                ImGui::PushID(creature);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                const std::string name = itemDisplayName(ItemSpace::Creatures, creature);
+                ui::picture(itemIcon(ItemSpace::Creatures, creature), px(30), ui::fallbackLabel(name));
+                if (elites) eliteMark();
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ui::text(name, theme::text);
+                ImGui::TableSetColumnIndex(1);
+                const Value always = effective(alwaysId);
+                bool unwanted = contains(always.items, creature);
+                if (ImGui::Checkbox("##always", &unwanted)) {
+                    std::vector<int> items = always.items;
+                    if (unwanted) items.push_back(creature);
+                    else items.erase(std::find(items.begin(), items.end(), creature));
+                    set(alwaysId, explicitItems(items));
+                }
+                for (const auto *info : settingsOf(group, Tier::Everyday)) {
+                    if (info->item != creature) continue;
+                    const std::string_view section = B::descriptors[info->id].section;
+                    if (section.ends_with("recipes")) continue;
+                    const bool roomRule = section.ends_with("if_rooms_exist");
+                    ImGui::TableSetColumnIndex(roomRule ? 2 : section.ends_with("keep") ? 3 : rooms ? 4 : 2);
+                    cell(info->id, roomRule ? px(70) : -FLT_MIN);
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+
+        void creatureTables(const GroupInfo &group, EntryId alwaysId, bool rooms) {
+            creatureTable(group, alwaysId, rooms, false);
+            if (ImGui::TreeNode("Elite creatures", "%s", lang::text("ui.expel.elites"))) { // the English title stays the ID
+                creatureTable(group, alwaysId, rooms, true);
+                ImGui::TreePop();
+            }
+        }
+
         void creatureRulesLayout(const GroupInfo &group) {
             if (beginRows("always")) {
                 row(settingInfo(B::ExpelAlways));
+                row(settingInfo(B::ExpelReplenishTicks));
                 ImGui::EndTable();
             }
             ImGui::Spacing();
-            std::vector<int> creatures;
-            for (const auto &creature : B::creatureNames) creatures.push_back(creature.type);
-            const auto table = [&](bool elites) {
-                if (!ImGui::BeginTable(elites ? "elites" : "creatures", 5,
-                                       ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp |
-                                           ImGuiTableFlags_RowBg))
-                    return;
-                ImGui::TableSetupColumn(lang::text("ui.expel.creature"), ImGuiTableColumnFlags_WidthFixed, px(190));
-                ImGui::TableSetupColumn(lang::text("ui.expel.always"), ImGuiTableColumnFlags_WidthFixed, px(64));
-                ImGui::TableSetupColumn(lang::text("ui.expel.if_rooms_exist"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
-                ImGui::TableSetupColumn(lang::text("ui.expel.keep"), ImGuiTableColumnFlags_WidthFixed, px(80));
-                ImGui::TableSetupColumn(lang::text("ui.expel.at_most"), ImGuiTableColumnFlags_WidthFixed, px(80));
+            creatureTables(group, B::ExpelAlways, true);
+            ui::wrappedSmall(lang::text("ui.expel.hint"), theme::textDim);
+        }
+
+        // The rules while the keeper has a working Temple: the switch, which creatures are unwanted then, and one row per
+        // recipe of the 1.7 data: its offerings and the creature it gives, with pictures where the game has them, its
+        // checkbox, and the warnings that apply to it.
+        void templeRecipesLayout(const GroupInfo &group) {
+            if (beginRows("switch")) {
+                row(settingInfo(B::SacEnabled));
+                row(settingInfo(B::SacAlways));
+                ImGui::EndTable();
+            }
+            const bool enabled = on(B::SacEnabled);
+            if (!enabled) ui::wrappedSmall(lang::text("ui.temple.warning.off"), theme::orange);
+            ImGui::Spacing();
+            if (!enabled) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
+            creatureTables(group, B::SacAlways, false);
+            if (!enabled) ImGui::PopStyleVar();
+            ImGui::Spacing();
+            const Value always = effective(B::SacAlways);
+            const auto unwantedRule = [&](int type) {
+                if (contains(always.items, type)) return true;
+                for (const auto &d : B::descriptors)
+                    if (d.room == type && std::string_view(d.section) == "creatures.sacrifice.maximum") {
+                        const Value value = effective(d.id);
+                        return !value.native && value.number > 0;
+                    }
+                return false;
+            };
+            const auto isHero = [](int type) {
+                for (const auto &hero : B::heroNames)
+                    if (hero.type == type) return true;
+                return false;
+            };
+            const auto creatureName = [&](int type) { return itemDisplayName(ItemSpace::CreaturesAndHeroes, type); };
+            if (ImGui::BeginTable("recipes", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp |
+                                                    ImGuiTableFlags_RowBg)) {
+                ImGui::TableSetupColumn(lang::text("ui.temple.ingredients"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+                ImGui::TableSetupColumn(lang::text("ui.temple.reward"), ImGuiTableColumnFlags_WidthFixed, px(200));
+                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, px(40));
                 ImGui::TableHeadersRow();
-                for (int creature : creatures) {
-                    if (isEliteCreature(creature) != elites) continue;
-                    ImGui::PushID(creature);
+                for (const auto &recipe : B::sacrificeRecipes) {
+                    const SettingInfo *info = nullptr;
+                    for (const auto *candidate : settingsOf(group, Tier::Everyday))
+                        if (std::string_view(B::descriptors[candidate->id].section) == "creatures.sacrifice.recipes" &&
+                            std::string_view(B::descriptors[candidate->id].key) == recipe.key)
+                            info = candidate;
+                    if (!info) continue;
+                    ImGui::PushID(recipe.key);
                     ImGui::TableNextRow();
                     ImGui::TableSetColumnIndex(0);
-                    const std::string name = itemDisplayName(ItemSpace::Creatures, creature);
-                    ui::picture(itemIcon(ItemSpace::Creatures, creature), px(30), ui::fallbackLabel(name));
-                    if (elites) eliteMark();
+                    const bool active = on(info->id);
+                    if (!enabled) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
+                    std::vector<std::string> warnings;
+                    for (unsigned k = 0; k < recipe.count; ++k) {
+                        if (k) {
+                            ImGui::SameLine();
+                            ImGui::AlignTextToFramePadding();
+                            ui::text("+", theme::textDim);
+                            ImGui::SameLine();
+                        }
+                        if (recipe.kinds[k] == 1) {
+                            const std::string name = creatureName(recipe.ids[k]);
+                            ui::picture(itemIcon(ItemSpace::CreaturesAndHeroes, recipe.ids[k]), px(30),
+                                        ui::fallbackLabel(name));
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", name.c_str());
+                            ImGui::SameLine();
+                            ImGui::AlignTextToFramePadding();
+                            ui::text(name, theme::text);
+                            if (const std::string warning = lang::format("ui.temple.warning.never_surplus", {name});
+                                active && !unwantedRule(recipe.ids[k]) &&
+                                std::find(warnings.begin(), warnings.end(), warning) == warnings.end())
+                                warnings.push_back(warning);
+                        } else {
+                            const std::string name = itemDisplayName(ItemSpace::Spells, recipe.ids[k]);
+                            ui::picture(itemIcon(ItemSpace::Spells, recipe.ids[k]), px(30), ui::fallbackLabel(name));
+                            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", name.c_str());
+                            ImGui::SameLine();
+                            ImGui::AlignTextToFramePadding();
+                            ui::text(lang::format("ui.temple.spell", {name}), theme::text);
+                        }
+                    }
+                    ImGui::TableSetColumnIndex(1);
+                    const std::string reward = creatureName(recipe.reward);
+                    ui::picture(itemIcon(ItemSpace::CreaturesAndHeroes, recipe.reward), px(30), ui::fallbackLabel(reward));
                     ImGui::SameLine();
                     ImGui::AlignTextToFramePadding();
-                    ui::text(name, theme::text);
-                    ImGui::TableSetColumnIndex(1);
-                    const Value always = effective(B::ExpelAlways);
-                    bool expelled = contains(always.items, creature);
-                    if (ImGui::Checkbox("##always", &expelled)) {
-                        std::vector<int> items = always.items;
-                        if (expelled) items.push_back(creature);
-                        else items.erase(std::find(items.begin(), items.end(), creature));
-                        set(B::ExpelAlways, explicitItems(items));
+                    ui::boldText(reward, theme::gold);
+                    // Unless another enabled recipe uses it in turn (Rogue + Rogue, then Salamander + Salamander).
+                    const bool goesOn = std::any_of(std::begin(B::sacrificeRecipes), std::end(B::sacrificeRecipes),
+                                                    [&](const auto &other) {
+                        const int id = findEntry("creatures.sacrifice.recipes", other.key);
+                        if (id < 0 || !on(EntryId(id))) return false;
+                        for (unsigned k = 0; k < other.count; ++k)
+                            if (other.kinds[k] == 1 && other.ids[k] == recipe.reward) return true;
+                        return false;
+                    });
+                    if (active && !goesOn && contains(always.items, recipe.reward))
+                        warnings.push_back(lang::format("ui.temple.warning.reward_surplus", {reward}));
+                    // A hero among keeper creatures: they anger each other in shared work rooms (alignment).
+                    if (active && isHero(recipe.reward))
+                        warnings.push_back(lang::format("ui.temple.warning.hero_reward", {reward}));
+                    ImGui::TableSetColumnIndex(2);
+                    bool checked = active;
+                    if (ImGui::Checkbox("##recipe", &checked)) {
+                        Value value;
+                        value.native = false;
+                        value.number = checked ? 1 : 0;
+                        set(info->id, value);
                     }
-                    for (const auto *info : settingsOf(group, Tier::Everyday)) {
-                        if (info->item != creature) continue;
-                        const std::string_view section = B::descriptors[info->id].section;
-                        const bool rooms = section.ends_with("if_rooms_exist");
-                        ImGui::TableSetColumnIndex(rooms ? 2 : section.ends_with("keep") ? 3 : 4);
-                        cell(info->id, rooms ? px(70) : -FLT_MIN);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", info->summary.c_str());
+                    if (!enabled) ImGui::PopStyleVar();
+                    for (const auto &warning : warnings) {
+                        ImGui::TableNextRow();
+                        ImGui::TableSetColumnIndex(0);
+                        ui::wrappedSmall(warning, theme::orange);
                     }
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
-            };
-            table(false);
-            if (ImGui::TreeNode("Elite creatures", "%s", lang::text("ui.expel.elites"))) { // the English title stays the ID
-                table(true);
-                ImGui::TreePop();
             }
-            ui::wrappedSmall(lang::text("ui.expel.hint"), theme::textDim);
+            ui::wrappedSmall(lang::text("ui.temple.hint"), theme::textDim);
         }
 
         // Conversion boards: creatures dragged between the categories of one board.
@@ -1550,6 +1703,7 @@ namespace aaocm {
             case Layout::PortalStages: portalStagesLayout(group); break;
             case Layout::Requirements: requirementsLayout(group, Tier::Everyday); break;
             case Layout::CreatureRules: creatureRulesLayout(group); break;
+            case Layout::TempleRecipes: templeRecipesLayout(group); break;
             case Layout::ConversionBoards: conversionLayout(group); break;
             case Layout::Overview: overviewLayout(); break;
             }
@@ -2021,37 +2175,78 @@ namespace aaocm {
             if (launchSettings(launch) != before) writeSettings(launchSettings(launch));
         }
 
+        // Whether the search field holds a query (spaces alone are none).
+        bool searching() const { return std::string_view(search).find_first_not_of(" \t") != std::string_view::npos; }
+
+        // The results of the search by category: the settings of a page, its Advanced and (while shown) Developer ones
+        // among them, under their groups. The filter applies; what it or hidden Developer options leave out is counted.
         void drawSearch() {
-            const std::string query = lower(search);
-            ui::heading(lang::format("ui.search.heading", {std::string(search)}), theme::headingSize, theme::gold);
-            int found = 0;
+            if (searched != search) {
+                searched = search;
+                searchMatches.clear();
+                const SearchQuery query(searched);
+                for (const auto &info : settings())
+                    if (SearchMatch match = query.match(info); match.found) searchMatches.emplace(info.id, std::move(match));
+            }
+            int shown = 0, filtered = 0, hidden = 0;
+            const auto wanted = [&](const SettingInfo &info) {
+                return searchMatches.count(info.id) && (info.tier != Tier::Developer || developer) && visible(info);
+            };
+            for (const auto &info : settings()) {
+                if (!searchMatches.count(info.id)) continue;
+                if (info.tier == Tier::Developer && !developer) ++hidden;
+                else if (!visible(info)) ++filtered;
+                else ++shown;
+            }
+            ui::heading(lang::format("ui.search.heading", {searched}), theme::headingSize, theme::gold);
+            if (shown) ui::wrappedSmall(lang::format("ui.search.count", {std::to_string(shown)}), theme::textDim);
+            else ui::wrapped(lang::text("ui.search.no_match"), theme::textDim);
+            if (filtered) {
+                ui::wrappedSmall(lang::format("ui.search.filtered",
+                                              {std::to_string(filtered), lang::text(filter == Filter::Original
+                                                                                        ? "ui.filter.original"
+                                                                                        : "ui.filter.defaults")}),
+                                 theme::orange);
+                mark("search:filtered");
+            }
+            if (hidden) {
+                ui::wrappedSmall(lang::format("ui.search.hidden_developer", {std::to_string(hidden)}), theme::textDim);
+                mark("search:hidden");
+            }
+            ImGui::Spacing();
             for (const auto &pageEntry : pages()) {
-                std::vector<const SettingInfo *> matches;
-                for (const auto &info : settings()) {
-                    if (editingPage(info) != pageEntry.page || !visible(info)) continue;
-                    if (info.tier == Tier::Developer && !developer) continue; // hidden until Developer options are on
-                    const std::string haystack = lower(info.listLabel + " " + info.label + " " + info.summary + " " +
-                                                       info.details + " " + B::descriptors[info.id].section + " " +
-                                                       B::descriptors[info.id].key);
-                    if (haystack.find(query) != std::string::npos) matches.push_back(&info);
+                std::vector<const GroupInfo *> found;
+                for (const auto &group : groups()) {
+                    if (group.page != pageEntry.page) continue;
+                    for (const auto &info : settings())
+                        if (info.group == group.key && wanted(info)) {
+                            found.push_back(&group);
+                            break;
+                        }
                 }
-                if (matches.empty()) continue;
-                found += int(matches.size());
+                if (found.empty()) continue;
                 ImGui::PushID(int(pageEntry.page));
                 ui::beginCard("card");
                 ui::heading(pageEntry.title, theme::headingSize, theme::gold);
-                if (beginRows("rows")) {
-                    for (const auto *info : matches) row(*info, true);
-                    ImGui::EndTable();
+                mark(std::string("result:") + pageKey(pageEntry.page));
+                for (const auto *group : found) {
+                    ImGui::PushID(group->key.c_str());
+                    ui::boldText(group->title, theme::goldDim);
+                    if (beginRows("rows")) {
+                        for (const auto &info : settings())
+                            if (info.group == group->key && wanted(info)) row(info, true, &searchMatches.at(info.id));
+                        ImGui::EndTable();
+                    }
+                    ImGui::PopID();
+                    ImGui::Spacing();
                 }
                 ui::endCard();
                 ImGui::PopID();
             }
-            if (!found) ui::wrapped(lang::text("ui.search.no_match"), theme::textDim);
         }
 
         void drawContent() {
-            if (search[0]) {
+            if (searching()) {
                 drawSearch();
                 return;
             }
@@ -2171,12 +2366,33 @@ namespace aaocm {
             ImGui::EndDisabled();
             ImGui::SameLine();
             if (ImGui::Button(lang::text("ui.top.more"), ImVec2(px(80), 0))) ImGui::OpenPopup("more");
+            mark("more");
             if (ImGui::BeginPopup("more")) {
                 if (ImGui::MenuItem(lang::text("ui.menu.backups"))) openBackups = true;
                 if (ImGui::MenuItem(lang::text("ui.menu.restore_all"), nullptr, false, hasDefaults)) openRestoreAll = true;
                 if (ImGui::MenuItem(lang::text("ui.menu.original_all"))) openOriginalAll = true;
                 if (ImGui::MenuItem(lang::text("ui.menu.import"))) importFromFolder();
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.menu.import_tooltip"));
+                if (ImGui::MenuItem(lang::text("ui.menu.import_file"))) importFromFile();
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", lang::format("ui.menu.import_file_tooltip", {profileLabel(profile)}).c_str());
+                if (ImGui::MenuItem(lang::text("ui.menu.export"))) exportToFile();
+                mark("more:export");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("%s", lang::format("ui.menu.export_tooltip", {profileLabel(profile)}).c_str());
+                const bool copyOpen = ImGui::BeginMenu(lang::text("ui.menu.copy"));
+                mark("more:copy");
+                if (copyOpen) {
+                    for (unsigned p : offeredProfiles()) {
+                        if (p == profile) continue;
+                        if (ImGui::MenuItem(profileLabel(p).c_str()) && transferable()) {
+                            copyTarget = p;
+                            openCopy = true;
+                        }
+                        mark(std::string("more:copy:") + aao::profiles::table[p].name);
+                    }
+                    ImGui::EndMenu();
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem(lang::text("ui.menu.open_game_folder"))) openFolder(install->dir);
                 if (ImGui::MenuItem(lang::text("ui.menu.choose_game_folder"))) chooseInstall();
@@ -2222,7 +2438,8 @@ namespace aaocm {
             ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgb(theme::panel));
             ImGui::BeginChild("navigation", ImVec2(width, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
             ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##search", lang::text("ui.nav.search_hint"), search, sizeof(search));
+            if (ImGui::InputTextWithHint("##search", lang::text("ui.nav.search_hint"), search, sizeof(search)))
+                scrollTop = true; // other results: from the first one
             mark("search");
             const char *filters[] = {lang::text("ui.filter.all"), lang::text("ui.filter.original"),
                                      lang::text("ui.filter.defaults")};
@@ -2267,7 +2484,7 @@ namespace aaocm {
                     fromOriginal += differsOriginal(setting.id);
                     unsaved |= modified(setting.id);
                 }
-                const bool selected = !search[0] && page == info.page;
+                const bool selected = !searching() && page == info.page;
                 const float rowHeight = px(38);
                 const ImVec2 min = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##page", selected, 0, ImVec2(0, rowHeight))) goTo(info.page);
@@ -2366,7 +2583,8 @@ namespace aaocm {
                                 theme::text);
                     if (problem.id >= 0) {
                         if (ImGui::SmallButton(lang::text("ui.dialog.problems.go_to"))) {
-                            std::snprintf(search, sizeof(search), "%s", B::descriptors[problem.id].key);
+                            std::snprintf(search, sizeof(search), "%s", entryName(EntryId(problem.id)).c_str());
+                            scrollTop = true;
                             ImGui::CloseCurrentPopup();
                         }
                         ImGui::SameLine();
@@ -2503,6 +2721,24 @@ namespace aaocm {
                 load();
             });
 
+            if (beginModal(dialogName("ui.dialog.copy.title", "Copy settings").c_str(), openCopy, px(600))) {
+                const std::string from = profileLabel(profile), to = profileLabel(copyTarget);
+                ui::wrapped(lang::format("ui.dialog.copy.question", {from, to}), theme::text);
+                ImGui::Spacing();
+                ui::wrapped(lang::format("ui.dialog.copy.effect", {from, to}), theme::textDim);
+                if (dirty) ui::wrapped(lang::format("ui.dialog.copy.unsaved", {from}), theme::orange);
+                ImGui::Spacing();
+                if (ImGui::Button(lang::format("ui.dialog.copy.confirm", {to}).c_str())) {
+                    copyToProfile(copyTarget);
+                    ImGui::CloseCurrentPopup();
+                }
+                mark("copy:confirm");
+                ImGui::SameLine();
+                if (ImGui::Button(lang::text("ui.common.cancel"))) ImGui::CloseCurrentPopup();
+                mark("copy:cancel");
+                ImGui::EndPopup();
+            }
+
             if (!upgradeNotes.empty() && !openImportResult) { // shown once, after the start
                 importTitle = lang::text("ui.dialog.settings.carried");
                 importLines = std::move(upgradeNotes);
@@ -2598,6 +2834,10 @@ namespace aaocm {
 
         void queue(std::function<void()> step) { queueInto->push_back(std::move(step)); }
         void queueCall(std::function<void()> call) { queue(std::move(call)); }
+        fs::path testPicture; // --ui-test: saved after the frame it was asked in (App::takeTestPicture)
+        void queuePicture(const wchar_t *name) {
+            queueCall([this, name] { testPicture = command.uiTest.parent_path() / name; });
+        }
         void queueWait(int frames) {
             for (int i = 0; i < frames; ++i) queue([] {});
         }
@@ -2727,6 +2967,166 @@ namespace aaocm {
                            "held by lane " + std::to_string(held));
                 });
             });
+        }
+
+        // The search: every setting the model finds is drawn, by the filter and Developer options, and no other; Advanced
+        // ones stand in their category; a match the row does not show has its reason.
+        // Cards out of view are not drawn, so the results are scrolled through and what each view drew is collected.
+        float testScroll = -1; // the content's scroll position while the test scrolls; -1: the window's own
+        void searchScenario() {
+            const auto results = [this](const std::string &query, Filter wanted, bool withDeveloper) {
+                auto seen = std::make_shared<std::set<std::string>>();
+                queueCall([this, query, wanted, withDeveloper] {
+                    std::snprintf(search, sizeof(search), "%s", query.c_str());
+                    filter = wanted;
+                    developer = withDeveloper;
+                });
+                queueWait(3);
+                for (int view = 0; view < 8; ++view) {
+                    queueCall([this, view] { testScroll = float(view) * px(1000); });
+                    queueWait(2);
+                    queueCall([this, seen] {
+                        for (const auto &[name, area] : marks) seen->insert(name);
+                    });
+                }
+                queueCall([this] { testScroll = 0; });
+                queueWait(3);
+                queueCall([this, query, wanted, withDeveloper, seen] {
+                    testScroll = -1;
+                    int expected = 0, drawn = 0, wrong = 0, left = 0, hidden = 0;
+                    std::string detail;
+                    const SearchQuery model{query};
+                    for (const auto &info : settings()) {
+                        const std::string name = entryName(info.id);
+                        const SearchMatch match = model.match(info);
+                        const bool offered = info.tier != Tier::Developer || withDeveloper;
+                        const bool want = match.found && offered && visible(info), there = seen->count("row:" + name) == 1;
+                        hidden += match.found && !offered;
+                        left += match.found && offered && !visible(info);
+                        expected += want;
+                        drawn += there;
+                        const bool explained = !want || (match.details.empty() && !match.fileKey) || seen->count("reason:" + name);
+                        if ((want != there || !explained) && wrong++ < 3)
+                            detail += " " + name + (want != there ? (want ? " missing" : " shown") : " without its reason");
+                    }
+                    expect("search \"" + query + "\"" + (wanted == Filter::All ? "" : ", filtered") +
+                               (withDeveloper ? ", with Developer options" : ""),
+                           wrong == 0 && expected > 0 && (left > 0) == (seen->count("search:filtered") == 1) &&
+                               (hidden > 0) == (seen->count("search:hidden") == 1),
+                           std::to_string(drawn) + " of " + std::to_string(expected) + ", filtered out " + std::to_string(left) +
+                               ", Developer hidden " + std::to_string(hidden) + detail);
+                });
+            };
+            results("tile", Filter::All, false);
+            queueCall([this] {
+                const auto before = marks.find("result:economy"), after = marks.find("result:rooms");
+                bool grouped = before != marks.end() && after != marks.end();
+                for (const char *name : {"row:economy.seam_tiles_per_action", "row:economy.route_dig_ahead"}) {
+                    const auto at = marks.find(name);
+                    grouped &= at != marks.end() && at->second.Min.y > before->second.Min.y && at->second.Min.y < after->second.Min.y;
+                }
+                expect("search: Advanced settings stand in their category (Mining tiles per action, Mark tunnels ahead)", grouped);
+            });
+            results("tile", Filter::All, true);
+            results("tile", Filter::Original, false);
+            results("tile", Filter::Defaults, true);
+            results("Treasury distance", Filter::All, false);
+            results("economy.route_dig_ahead", Filter::All, false);
+            queueCall([this] {
+                search[0] = 0;
+                filter = Filter::All;
+                developer = false;
+            });
+            queueWait(2);
+        }
+
+        // Export, import of the exported file and copying to another profile, with the menu and the question as a user
+        // has them; the file dialogs of Windows are left out (their result is given).
+        void transferScenario() {
+            struct Files {
+                std::string source, target, targetDefault, sourceDefault, shown;
+                unsigned other = 0;
+                size_t backups = 0;
+            };
+            auto files = std::make_shared<Files>();
+            const auto read = [](const fs::path &path) {
+                std::string bytes, error;
+                readFile(path, bytes, error);
+                return bytes;
+            };
+            const fs::path exported = command.uiTest.parent_path() / L"10-exported settings.toml";
+            queueCall([this, files, read, exported] {
+                for (unsigned p : offeredProfiles())
+                    if (std::string_view(aao::profiles::table[p].name) == "AAO_Easy") files->other = p;
+                const ProfileFiles other = profileFiles(*install, files->other);
+                *files = {read(this->files.active), read(other.active), read(other.defaults), read(this->files.defaults),
+                          document.toBytes(), files->other, listBackups(*install, files->other).size()};
+                expect("export: the settings shown, unsaved changes included", exportTo(exported), message);
+                expect("export: the file holds every setting as shown", completeSettings(ConfigDocument::fromBytes(read(exported)),
+                                                                                        defaults.toBytes()) ==
+                                                                            completeSettings(document, defaults.toBytes()));
+                expect("export: the profile's file and its default are unchanged",
+                       read(this->files.active) == files->source && read(this->files.defaults) == files->sourceDefault);
+                expect("export: never over a profile's own file", !exportTo(other.active) && read(other.active) == files->target,
+                       message);
+            });
+            queueClick("more");
+            queueClick("more:copy");
+            queuePicture(L"10-menu.png");
+            queueClick("more:copy:AAO_Easy");
+            queuePicture(L"10-copy.png");
+            queueClick("copy:cancel");
+            queueCall([this, files, read] {
+                expect("copy: cancelled, nothing is written",
+                       read(profileFiles(*install, files->other).active) == files->target &&
+                           listBackups(*install, files->other).size() == files->backups);
+            });
+            queueClick("more");
+            queueClick("more:copy");
+            queueClick("more:copy:AAO_Easy");
+            queueClick("copy:confirm");
+            queueCall([this, files, read] {
+                const ProfileFiles other = profileFiles(*install, files->other);
+                const ConfigDocument copy = ConfigDocument::fromBytes(read(other.active));
+                int differing = 0;
+                for (int i = 0; i < B::Count; ++i) differing += copy.valueText(EntryId(i)) != document.valueText(EntryId(i));
+                expect("copy: every setting is in the other profile's file", differing == 0, std::to_string(differing) + " differ; " + message);
+                const auto backups = listBackups(*install, files->other);
+                expect("copy: the replaced file is backed up",
+                       backups.size() == files->backups + 1 && read(backups.front().path) == files->target);
+                expect("copy: the source and the supplied defaults are unchanged",
+                       read(this->files.active) == files->source && document.toBytes() == files->shown &&
+                           read(this->files.defaults) == files->sourceDefault && read(other.defaults) == files->targetDefault);
+            });
+            // Independent editing: the other profile gets a value of its own; its reset brings back its own default.
+            queueCall([this, files, read] {
+                const ConfigDocument shownDocument = document;
+                const unsigned first = profile;
+                profile = files->other;
+                load();
+                const bool loadedCopy = loaded && problems.empty();
+                const int own = current[B::ArmyMusterPercent].number == 61 ? 62 : 61;
+                set(B::ArmyMusterPercent, explicitValue(own));
+                const bool savedCopy = save();
+                expect("copy: the other profile is edited and saved on its own",
+                       loadedCopy && savedCopy && read(this->files.active) != files->target && read(profileFiles(*install, first).active) == files->source,
+                       message);
+                restoreAllDefaults();
+                bool ownDefaults = true;
+                const ConfigDocument itsDefault = ConfigDocument::fromBytes(files->targetDefault);
+                for (int i = 0; i < B::Count; ++i)
+                    ownDefaults &= document.valueText(EntryId(i)) == itsDefault.valueText(EntryId(i));
+                expect("copy: a reset of the other profile still brings back its own defaults", ownDefaults);
+                profile = first;
+                load();
+                // The exported file, imported into the profile it came from.
+                const fs::path exported = command.uiTest.parent_path() / L"10-exported settings.toml";
+                expect("import from a file: loaded into the editor", importFrom(exported), message);
+                expect("import from a file: every setting is back, nothing is saved yet",
+                       completeSettings(document, defaults.toBytes()) == completeSettings(shownDocument, defaults.toBytes()) &&
+                           read(this->files.active) == files->source && importLines.empty());
+            });
+            queueWait(2);
         }
 
         void buildTest() {
@@ -2918,6 +3318,8 @@ namespace aaocm {
                 expect("Developer options: hiding them changes no value", !developer && same);
                 search[0] = 0;
             });
+            searchScenario();
+            transferScenario();
 
             // Save and read again.
             auto snapshot = std::make_shared<std::vector<std::string>>();
@@ -2990,7 +3392,7 @@ namespace aaocm {
             queueCall([this] {
                 expect("the Local Keeper profile: AAO - Normal at first", launch.localProfile == "NORMAL" &&
                        launchOutput.find("aao_profile=NORMAL;") != std::string::npos &&
-                       launchOutput.find("AAO profile of the AAO keeper: AAO - Normal [AAO_Behavior.toml") != std::string::npos,
+                       launchOutput.find("AAO profile of the AAO keeper: AAO - Normal [AAO_Behavior_Normal.toml") != std::string::npos,
                        launchOutput.substr(0, 900));
                 const auto aiVsAi = marks.find("launch:ai_vs_ai"), profile = marks.find("launch:local_profile");
                 expect("the Local Keeper profile is drawn immediately below AI vs AI",
@@ -3117,6 +3519,80 @@ namespace aaocm {
             load();
         }
 
+        // "Import settings from a file...": one settings file, such as an exported one, into the editor. Save makes it
+        // active, with its backup and the game's checker; until then nothing is written.
+        void importFromFile() {
+            if (dirty) {
+                say(lang::text("ui.status.import_unsaved"), theme::orange);
+                return;
+            }
+            const fs::path chosen = chooseSettingsFile(window, toWide(lang::text("ui.import.choose_file")).c_str());
+            if (!chosen.empty()) importFrom(chosen);
+        }
+        bool importFrom(const fs::path &file) {
+            std::string bytes, error;
+            CarryReport carried;
+            const std::string name = toUtf8(file.filename().wstring());
+            if (!importFile(file, hasDefaults ? defaults.toBytes() : std::string(), bytes, carried, error)) {
+                say(lang::format("ui.status.not_imported", {name, error}), theme::red);
+                return false;
+            }
+            document = ConfigDocument::fromBytes(bytes);
+            refreshAll();
+            pendingNumbers.clear();
+            say(lang::format(dirty ? "ui.status.imported_file" : "ui.status.imported_same", {name, profileLabel(profile)}),
+                dirty ? theme::orange : theme::textDim);
+            importLines = carried.notes;
+            if (carried.sacrificesKeptOff)
+                importLines.push_back(lang::format("message.import.sacrifices_kept_off", {profileLabel(profile)}));
+            importTitle = lang::format("ui.import.file_left_out", {name});
+            openImportResult = !importLines.empty();
+            return true;
+        }
+
+        // Export and copying take the settings as the editor shows them, unsaved changes included; not a configuration
+        // the game would reject.
+        bool transferable() {
+            if (problems.empty()) return true;
+            say(lang::text("ui.status.transfer_rejected"), theme::red);
+            openProblems = true;
+            return false;
+        }
+        void transferFailed(const TransferResult &result, const char *status) {
+            if (result.rejected) {
+                checkerOutput = result.error;
+                openCheckFailed = true;
+            }
+            say(lang::format(status, {result.rejected ? std::string(lang::text("ui.status.transfer_checker")) : result.error}),
+                theme::red);
+        }
+
+        // "Export settings...": the edited profile's settings into a new file of the user's choice.
+        void exportToFile() {
+            if (!transferable()) return;
+            const std::wstring name = toWide(lang::format("ui.export.file_name", {profileLabel(profile)})) + L".toml";
+            const fs::path chosen = chooseExportFile(window, toWide(lang::text("ui.export.choose_file")).c_str(), name);
+            if (!chosen.empty()) exportTo(chosen);
+        }
+        bool exportTo(const fs::path &file) {
+            const TransferResult result =
+                exportSettings(*install, document, hasDefaults ? defaults.toBytes() : std::string(), file);
+            if (result.ok)
+                say(lang::format("ui.status.exported", {profileLabel(profile), toUtf8(file.wstring())}), theme::green);
+            else transferFailed(result, "ui.status.not_exported");
+            return result.ok;
+        }
+
+        // "Copy settings to profile": the edited profile's settings into another profile's file, after the question.
+        void copyToProfile(unsigned target) {
+            const TransferResult result = copySettings(*install, document, target);
+            if (result.ok)
+                say(lang::format(result.backup ? "ui.status.copied_backup" : "ui.status.copied",
+                                 {profileLabel(profile), profileLabel(target)}),
+                    theme::green);
+            else transferFailed(result, "ui.status.not_copied");
+        }
+
         void chooseInstall() {
             const fs::path chosen = chooseFolder(window, toWide(lang::text("ui.install.choose_folder")).c_str());
             if (chosen.empty()) return;
@@ -3194,6 +3670,7 @@ namespace aaocm {
                     ImGui::SetScrollY(0);
                     scrollTop = false;
                 }
+                if (testScroll >= 0) ImGui::SetScrollY(testScroll);
                 drawContent();
                 ImGui::Dummy(ImVec2(0, px(20)));
                 ImGui::EndChild();
@@ -3267,6 +3744,8 @@ namespace aaocm {
     bool App::testFinished() const { return s_->testFinished; }
 
     int App::writeTestReport() { return s_->writeReport(); }
+
+    std::filesystem::path App::takeTestPicture() { return std::exchange(s_->testPicture, {}); }
 
     int App::writeLaunchPlan() {
         std::string text;

@@ -503,7 +503,7 @@ with the same arguments in the same order and to react alike to its answers, but
   [`src/native_ai_reconstruction.h`](../../src/native_ai_reconstruction.h), the equivalence test
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp) and
   [`tests/native_ai_equivalence_model.inc`](../../tests/native_ai_equivalence_model.inc), and the configuration
-  [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml).
+  [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml).
 
 ---
 

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 GeroyAnekdotov.
 // AAO behaviour configuration check: aao_config_check.exe <file>
 //
-// Reads AAO_Behavior.toml with the table and the reader the game uses (behavior_config.h) and prints every reason for
+// Reads AAO_Behavior_Normal.toml with the table and the reader the game uses (behavior_config.h) and prints every reason for
 // which the game would reject it. The launcher runs it before the game, so an invalid file stops the launch with a
 // clear message instead of a match played by the original computer player. It writes nothing.
 // Exit codes: 0 the file is valid; 1 usage; 2 the file is invalid or cannot be read.
@@ -12,7 +12,7 @@
 int wmain(int argc, wchar_t **argv) {
     namespace behavior = aao::behavior;
     if (argc != 2) {
-        std::puts("Usage: aao_config_check.exe <AAO_Behavior.toml>");
+        std::puts("Usage: aao_config_check.exe <AAO_Behavior_Normal.toml>");
         return 1;
     }
     std::string text;

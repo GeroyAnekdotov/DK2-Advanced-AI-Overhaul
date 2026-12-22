@@ -104,7 +104,7 @@
 // here is new behaviour.
 //
 // The original functions stay in the game executable untouched. A call site chooses one implementation per call
-// through `Use` (AAO_Behavior.toml, [reconstruction]); the two are never run on the same state.
+// through `Use` (AAO_Behavior_Normal.toml, [reconstruction]); the two are never run on the same state.
 //
 // Equivalence with the original bytes is checked by tests/native_ai_equivalence.cpp, which is why this file depends on
 // the engine headers only, never on diagnostics or on the rest of AAO.
@@ -238,10 +238,10 @@ namespace aao::recon {
         KeptRecaptured,    // the tile was the keeper's own room tile before it was lost
         KeptUnsellable,    // a type the native sale refuses: not Buildable (Portal, Heart, hero gates and rooms, Crypt)
         KeptUnbuildable,   // a type the keeper cannot build under the map (availability 1 or 4)
-        KeptBridge,        // a bridge: no bridge disposal (its conditions cannot be met)
+        KeptBridge,        // a bridge: dispose_bridges judges it as the keeper's own
         KeptConfiguration, // sell_enemy or sell_neutral (for its previous owner) is off
         SaleRefused,       // the step's own outcome: the tile was still the keeper's room after its sale attempts
-        KeptInfiniteGold,  // a Treasury near a gem seam (keep_gold_treasury)
+        KeptInfiniteGold,  // a Treasury that serves a gem seam (keep_gold_treasury); judged again later
     };
     // The previous owner of a captured tile, as the ownership memory classes it.
     enum class CapturedFrom : uint8_t { None = 0, Own = 1, Neutral = 2, Enemy = 3 };
@@ -249,6 +249,16 @@ namespace aao::recon {
     // The memory the enhanced policy branches read and write, supplied by the caller (the economy module,
     // economic_stability.cpp, which also records what happened). The reconstructions call it only from inside an
     // enhanced branch; with the native policy it is never touched (Use::memory may then be null).
+    // The Temple's ring of its newest three offerings, declared here for the memory; see sacrificeOffer.
+    struct SacrificeItem {
+        uint32_t kind = 0;
+        uint8_t id = 0;
+    };
+    struct SacrificeRing {
+        SacrificeItem slots[3];
+        int8_t newest = -1, next = 0;
+        uint8_t count = 0;
+    };
     struct Memory {
         // How a gold route (task phase 7 with the seam dig as its next phase) ended when it
         // did not reach its target.
@@ -326,7 +336,11 @@ namespace aao::recon {
         virtual void seamTileConnected(dk2::MyComputerPlayer &computer, unsigned x, unsigned y, unsigned earthTiles) = 0;
 
         // [expansion]: the objectives of the expansion step.
-        enum class Objective : uint8_t { Portal = 1, InfiniteGold, FiniteGold, ManaVault, NeutralCreature, MagicItem };
+        // Reconnect ([rooms.upkeep] restore_access) is no objective of the step: the route that restores access to
+        // a room of the keeper's that its creatures cannot reach. It uses the objective route's planner and memory, and
+        // is outside every table of the step's objectives (objectiveKinds).
+        enum class Objective : uint8_t { Portal = 1, InfiniteGold, FiniteGold, ManaVault, NeutralCreature, MagicItem,
+                                         Reconnect };
         static constexpr unsigned objectiveKinds = 6;
         enum class Ineligible : uint8_t {
             OutOfRange,          // outside the build area or farther than the objective's distance from every own room
@@ -382,6 +396,8 @@ namespace aao::recon {
         virtual bool objectiveRoute(dk2::MyComputerPlayer &computer) = 0;
         // The kind of the objective last started (the route dig asks it for an objective route).
         virtual Objective objectiveKind(dk2::MyComputerPlayer &computer) = 0;
+        // The running objective's target moved (a neutral creature that walked on): the same route goes to the new tile.
+        virtual void objectiveMoved(dk2::MyComputerPlayer &computer, unsigned x, unsigned y) = 0;
         // True when the objective route's cursor has not moved for `stallTicks` ticks.
         virtual bool objectiveStalled(dk2::MyComputerPlayer &computer, unsigned stallTicks) = 0;
         // The objective route ended: OpenLine is an arrival, every other end a failure (remembered unless EnemyLand or
@@ -498,6 +514,7 @@ namespace aao::recon {
             // The first tile of the path inside the reach of a hostile device when the path
             // was made (0: none). Until the cursor has passed it the route is not finished by the arrival query.
             uint16_t threatIndex = 0;
+            bool heartRing = false; // the path opens the ring of the keeper's own Heart
             uint16_t x[capacity] = {}, y[capacity] = {};
         };
         struct DoorBreach {
@@ -628,6 +645,22 @@ namespace aao::recon {
             uint32_t obstacleTicks = 0;
             // The passage to the running site may open the Heart's own wall ring, or cross the heroes' land.
             bool joinHeartRing = false, joinHeroLand = false;
+            // [expansion]: the tile the running objective's route began at, and how often it followed its creature. An
+            // interrupted route (it gave its turn to room planning or a local Treasury): its objective, target, first tile
+            // and tick; `asked`: judged again since.
+            uint16_t routeFromX = 0, routeFromY = 0;
+            unsigned follows = 0;
+            struct Resume {
+                bool active = false, asked = false;
+                uint8_t kind = 0;
+                uint16_t x = 0, y = 0, fromX = 0, fromY = 0;
+                uint32_t tick = 0;
+            } resume;
+            // [attack] resume_first_tunnel: the target of the last halted tunnel that was kept, and how often.
+            struct TunnelTry {
+                uint8_t number = 0, count = 0;
+                uint16_t x = 0, y = 0;
+            } tunnelTry;
             // [attack] use_open_route: the last tick the native attack front 004FE9C0 (or an attack route that arrived)
             // showed a way to the enemy that is open.
             bool frontKnown = false;
@@ -667,6 +700,28 @@ namespace aao::recon {
                 uint16_t attacked = 0;
                 uint32_t tick = 0, holdUntil = 0, defence = 0, enemyThen = 0;
             } recovery;
+            // [attack] primary_opponent: the one rival keeper the offensives concentrate on (its player
+            // number), since when, the last progress against it (a route's new least, a stored tunnel or an arrival, an
+            // army at it) and the last tick the keeper was not trying to attack (not ready, held, or an operation ran).
+            // Released only when the rival is defeated or no longer hostile, or after primary_unreachable_ticks of trying
+            // without progress; an unreachable one is passed over until avoidUntil while another rival stands.
+            struct Primary {
+                bool set = false;
+                uint8_t number = 0;
+                uint32_t since = 0, progressTick = 0, idleTick = 0;
+                bool avoid = false;
+                uint8_t avoidNumber = 0;
+                uint32_t avoidUntil = 0;
+            } primary;
+            // [defence] home_radius_tiles: the army's fighters the attack response took for a threat at home, so that
+            // the army does not carry them back to the front before redeploy_ticks.
+            struct Defenders {
+                static constexpr unsigned slots = 16;
+                struct Entry {
+                    uint16_t tag = 0;
+                    uint32_t tick = 0;
+                } entries[slots];
+            } defenders;
             // [economy.local_treasury] before_objectives: when a running route last asked for a local Treasury.
             uint32_t treasuryTick = 0;
             // [training.research]: the required research still open at the last look, and the watch of its
@@ -763,6 +818,96 @@ namespace aao::recon {
                 uint32_t tick = 0;
                 unsigned carriedHungry = 0, carriedUnpaid = 0, held = 0, satisfied = 0, left = 0; // of the match
             } welfare;
+            // [rooms.upkeep] rebuild_destroyed, restore_access, rebuild_isolated. Kept by the room upkeep's look.
+            // `isolated`: the keeper's rooms its creatures cannot walk to from the Heart (a Treasury: its Imps), by tag:
+            // the tick each was first found so, the routes tried to it (`tries`, the last at `tryTick`, to tryX, tryY) and
+            // when it was last built again elsewhere (`rebuiltTick`). `lost`: the rooms it lost completely: their place
+            // (the rectangle and the tiles they had at most), the tick of the loss, the tiles of the type the keeper had
+            // with them (`before`), and the rebuilds started for them (`starts`, the last at startTick with startTiles of
+            // the type).
+            struct Infrastructure {
+                static constexpr unsigned isolatedSlots = 32, lostSlots = 16;
+                struct Isolated {
+                    uint16_t tag = 0; // 0: a free slot
+                    uint8_t type = 0;
+                    uint8_t tries = 0;
+                    uint16_t tiles = 0, x = 0, y = 0, tryX = 0, tryY = 0;
+                    uint32_t since = 0, tryTick = 0, rebuiltTick = 0;
+                    bool seen = false;
+                } isolated[isolatedSlots];
+                struct Lost {
+                    bool used = false, main = false; // main: the Treasury nearest the Heart when it was lost
+                    uint8_t type = 0, starts = 0;
+                    uint16_t x0 = 0, y0 = 0, x1 = 0, y1 = 0, tiles = 0;
+                    uint32_t lossTick = 0, startTick = 0;
+                    unsigned before = 0, startTiles = 0;
+                } lost[lostSlots];
+                unsigned rebuilt = 0, rebuiltElsewhere = 0, reconnects = 0, replaced = 0; // of the match
+            } infrastructure;
+            // [rooms.upkeep] dispose_bridges: the bridge tiles (x | y << 8) of the sale under way, sold from the last; the
+            // tiles sold in this match (one bridged again is never sold again: something needs it); the targets of the last
+            // objective routes, whose way may still need a bridge.
+            struct Bridges {
+                static constexpr unsigned saleSlots = 64, targetSlots = 8;
+                uint16_t tiles[saleSlots] = {};
+                unsigned count = 0, total = 0, attempts = 0, nextTarget = 0, sold = 0;
+                uint32_t waitTick = 0, first = 0; // since when a creature stands in the way; the group judged first
+                int goldBefore = 0;
+                struct Target {
+                    uint16_t x = 0, y = 0;
+                } targets[targetSlots];
+                uint32_t soldTiles[2048] = {};
+            } bridges;
+            // [creatures.welfare] critical_recovery: the creatures in critical condition, kept out of deliberate
+            // deployments until they have recovered. `cause`: CriticalCause; `since`: the tick it was first found;
+            // `better`: the first tick of its recovery (0: not recovering); it is available again once it has stayed
+            // recovered for need_ticks, so that it is not lifted back and forth.
+            struct Resting {
+                static constexpr unsigned slots = 48;
+                struct Creature {
+                    uint16_t tag = 0; // 0: a free slot
+                    uint8_t cause = 0;
+                    uint32_t since = 0, better = 0, seen = 0;
+                } creatures[slots];
+                unsigned rested = 0, recovered = 0; // of the match
+            } resting;
+            // [creatures.sacrifice]: the offering under way (`active`) in the Temple `temple` (its room tag): its kind
+            // (1 creature, 3 keeper spell), id and creature tag, the tick it was made at, the recipe it brings on
+            // (0xFF: none), whether it completes it, and the Temple's ring as it must stand after it.
+            struct Sacrifice {
+                bool active = false, completes = false;
+                uint16_t temple = 0, tag = 0;
+                uint8_t kind = 0, item = 0, recipe = 0xFF, reward = 0;
+                uint32_t tick = 0;
+                SacrificeRing ring;
+                unsigned rewardBefore = 0;
+                unsigned completed = 0, abandoned = 0, offered = 0; // of the match
+            } sacrifice;
+            // [prisoners] kill_unwanted: the prisoner being slapped, its health at the last slap, and the slaps that did
+            // nothing in a row.
+            struct PrisonerCull {
+                uint16_t tag = 0;
+                uint8_t idle = 0;
+                int32_t health = 0;
+                uint32_t tick = 0, holdUntil = 0;
+                unsigned slaps = 0, killed = 0;
+            } cull;
+            // [training] combat_pit_pairs: the melee fighters of the Pit that fight a ranged one, each since when.
+            struct PitDuel {
+                uint16_t tag = 0;
+                uint32_t since = 0;
+            };
+            static constexpr unsigned pitDuelSlots = 16;
+            PitDuel pitDuels[pitDuelSlots];
+            // [creatures.expel], [creatures.sacrifice]: which rules are in force at the tick of the last look (`temple`:
+            // those of the Temple) and the creature types its enabled recipes use; the last removal, and how many
+            // creatures (no workers) the keeper had before it.
+            struct Removal {
+                bool looked = false, temple = false, removed = false;
+                uint32_t lookTick = 0, tick = 0;
+                uint64_t offered = 0;
+                unsigned populationBefore = 0;
+            } removal;
         };
         virtual Development &development(dk2::MyComputerPlayer &computer) = 0;
         // The keeper's route state (never null for a keeper with a memory).
@@ -876,6 +1021,9 @@ namespace aao::recon {
             bool progressKnown = false, stalled = false;
             uint16_t bestLeft = 0;
             uint32_t progressTick = 0, progressReportTick = 0;
+            // [attack] primary_opponent: the attacked player is no longer the primary opponent (defeated, released);
+            // the route was ended (AttackEnd::Superseded).
+            bool superseded = false;
         };
         virtual AttackRoute &attackRoute(dk2::MyComputerPlayer &computer) = 0;
         // How an attack route ended. TunnelStored is the native success of a launched route (the enemy-land test stored
@@ -886,6 +1034,7 @@ namespace aao::recon {
             Ended,   // another end of the route task (the line walker's answer 0 on open ground)
             Guarded, // guards other than the attacked keeper's, and the keeper not ready for them
             Stalled, // no path tile gained for [expansion] stall_ticks
+            Superseded, // [attack] primary_opponent: the attacked player is no longer the primary opponent
         };
         // The planner handed a route to the route dig; `budget` the attacked player's tunnels left after it.
         virtual void attackRouteStarted(dk2::MyComputerPlayer &computer, const AttackRoute &route, unsigned budget) = 0;
@@ -978,6 +1127,7 @@ namespace aao::recon {
             uint16_t width = 0, height = 0;
             bool baseline = false;     // the first scan after a reset (or a new map size) has been made
             uint32_t scannedTick = 0;
+            uint32_t keptTick = 0, keptLook = 0; // the last Treasury kept for a gem seam (0: none), and its last judgment
             struct Sale {
                 uint16_t x = 0, y = 0;
                 uint8_t type = 0, from = 0, attempts = 0;
@@ -1021,6 +1171,7 @@ namespace aao::recon {
             unsigned ready = 0, deployed = 0, reinforced = 0, returned = 0;
             // without_call_to_arms: the army fights without a Call to Arms; when the call was last tried.
             bool byHand = false;
+            bool clearing = false; // it clears the way of the running attack route of a third player's fighters
             uint32_t castTryTick = 0;
             // [attack.army] contact_limit_ticks: the last tick a fit fighter of the hand's army fought an
             // enemy at the front, and whether one ever did; the drop tile's walking steps from the front point at the
@@ -1207,6 +1358,10 @@ namespace aao::recon {
         // [training] combat_pit_first: the training moves 004FF5C0 send a fighter of the Training Room
         // path to an available Combat Pit first, and to the Training Room when the Pit's native tests refuse it.
         bool combatPitFirst = false;
+        // [training] combat_pit_pairs: the hand puts melee fighters into the Combat Pit in pairs of their own and ranged
+        // fighters as far from them as it can (pitPlacement); a melee fighter that spars with a ranged one is taken out
+        // for a while (separatePitFighters).
+        bool pitPairing = false;
 
         // [economy]: the scattered finite gold. The defaults are the native policy.
         // gold_mark_batch_tiles: the gold gate (the tick's two gold triggers and the two dig-list waits of room
@@ -1366,8 +1521,21 @@ namespace aao::recon {
         // [creatures.expel.maximum]), and how many stay when the type's room rule applies ([creatures.expel.keep]).
         uint8_t expelMaximum[64] = {}, expelKeep[64] = {};
         bool expelLimits = false; // a maximum is set
-        bool expels() const { return expelAlwaysCount || expelIfRoomsCount || expelLimits; }
+        bool expels() const {
+            return expelAlwaysCount || expelIfRoomsCount || expelLimits || (sacrifice && (templeAlwaysCount || templeLimits));
+        }
         unsigned expelCheckTicks = 100;
+        // replenish_ticks: the longest wait after a removal for the army to replenish (0: none).
+        unsigned replenishTicks = 0;
+        // [creatures.sacrifice]: while the keeper has a Temple its creatures can reach, these name the unwanted creatures
+        // in place of the rules above: the types that always leave and the most of a type that stay (0: no limit). The
+        // recipes the keeper may complete, by the creature each rewards (bit: creature type), and the highest level a
+        // creature is offered at.
+        bool sacrifice = false, templeLimits = false;
+        uint8_t templeAlways[32] = {}, templeAlwaysCount = 0;
+        uint8_t templeMaximum[64] = {};
+        uint64_t sacrificeRecipes = 0;
+        unsigned sacrificeMaxLevel = 10;
 
         // [expansion.route] planner: the route dig 004FDC50 takes the cursor's next tile of an
         // objective route and of a gold route from the least-cost path (planRoute) instead of the line walker 00502230.
@@ -1387,8 +1555,16 @@ namespace aao::recon {
             unsigned tileLength = 0;
             // How many tiles longer an existing passage may be that replaces a wall breach (0: nothing).
             unsigned passageDetour = 0;
+            // A tile of the keeper's own closed Heart ring (routeHeartRing), besides the cost of digging it: what a new
+            // passage through the ring has to save. 60 is the way over ten tiles of the keeper's floor under the
+            // shipped tile_length, so the ring is opened where the way round is clearly longer and stays closed else.
+            unsigned heartRing = 60;
         };
         RouteCosts routeCosts;
+        // [rooms.placement] open_heart_ring for the planned routes (gold, objectives, attacks, passages to a site): a
+        // route may open the ring at that cost, on any side, one tile wide. Without it the ring is closed to them, a
+        // gold route that has no other way apart.
+        bool heartRingRoutes = false;
         // [expansion.door_breach]: acts only with the route planner. The path of an objective route may cross hero
         // floor and a hero door; the route waits at the door while fighters are dropped beside it.
         bool doorBreach = false;
@@ -1446,6 +1622,17 @@ namespace aao::recon {
         // tunnel is resumed before another is launched. An attack route is judged at its path, doors and devices by the
         // guarded objectives like any route, the attacked keeper's own forces apart.
         bool attackOpenRoute = false, attackPlanResumed = false, attackResumeFirst = false;
+        // primary_opponent (Concentration of force): the planner 004FAEF0 attacks, resumes tunnels of and answers as an
+        // attacker only the primary opponent (Development::Primary) while it stands; the attacked bits (+0x9B) keep only
+        // its bit, so the attack front 004FE9C0 and the army go nowhere else. The primary is the player of the first
+        // route the planner hands over; it is released when defeated or no longer hostile, or after
+        // primaryUnreachableTicks of trying to attack without progress against it.
+        bool primaryOpponent = false;
+        unsigned primaryUnreachableTicks = 3600;
+        // [defence] home_radius_tiles, with primary_opponent: while an offensive against the primary runs (its route,
+        // or the army gathered or fighting), the attack response 004FE0B0 answers no threat farther than this many tiles
+        // from the Dungeon Heart, and at home takes the army's fighters only when no other creature can answer.
+        unsigned homeRadiusTiles = 20;
 
         // [rooms.captured]: rooms captured during the match from a hostile keeper or the heroes
         // (sell_enemy) and from the neutral player (sell_neutral) are sold; capturedCheckTicks spaces the scans of the
@@ -1515,6 +1702,7 @@ namespace aao::recon {
         // creature that only spars.
         unsigned pitEvacuateBelowPercent = 0;
         bool pitHeal = true;
+        bool healImps = true; // [spells] heal_imps: the battle step's Heal may choose an Imp
 
         // [creatures.rescue]: the hand drops an Imp beside an unconscious creature of the keeper; the Imp's own job search
         // (00469240, the tiles within two of where it was dropped) then takes the creature to its Lair. rescueDistance:
@@ -1530,11 +1718,14 @@ namespace aao::recon {
         //     path stay the original's.
         //   - prisonerHealing (heal_tortured): before the moves, the keeper's Heal (spell 10) is cast at the prisoner in
         //     its Torture Chamber of the highest category, then the lowest health share, whose health share is below
-        //     healBelowPercent and whose category order (prisonerCategoryOrder) is at least healFromOrder; only while the
-        //     engine accepts the cast (004BAFA0, 004BE390, 004BBA40) and the mana after it keeps healManaReserve. A
+        //     healBelowPercent and that is to be converted (every category but do_not_convert); only while the engine
+        //     accepts the cast (004BAFA0, 004BE390, 004BBA40) and the mana after it keeps healManaReserve. A
         //     prisoner is healed again after healRepeatTicks at the earliest. A cast spends one action.
         bool prisonerPriorities = false, prisonerHealing = false;
-        unsigned healBelowPercent = 0, healFromOrder = 7, healManaReserve = 0, healRepeatTicks = 0;
+        // [prisoners] kill_unwanted: with a Graveyard, a prisoner that is not to be converted (do_not_convert) is slapped
+        // to death in the Prison, so that its body can go to the Graveyard.
+        bool killUnwanted = false;
+        unsigned healBelowPercent = 0, healManaReserve = 0, healRepeatTicks = 0;
         // [training.research]. While research the configuration requires
         // is open (a spell, a spell upgrade or a room that can be researched), a creature of researchCreatures (bit: type
         // id) at researchLevel or above is not sent to train (the training moves 004FF5C0, the job moves 00503690), and
@@ -1589,7 +1780,15 @@ namespace aao::recon {
         // plot dig and tile build with the expansion token. roomTargetArea: the configured area by room type (0: the
         // profile's own, +0x97); upkeepRooms: the types that have an area.
         bool restoreRooms = false, expandRooms = false;
+        bool disposeBridges = false; // [rooms.upkeep] dispose_bridges
         unsigned upkeepCheckTicks = 240, upkeepQuietTicks = 600, upkeepSafeTiles = 8;
+        // [rooms.upkeep] rebuild_destroyed, restore_access, rebuild_isolated, rebuild_elsewhere_after_ticks: a room
+        // lost completely is built again at its place (its whole price), elsewhere after rebuildElsewhereTicks; a room
+        // creatures cannot reach gets a route from the keeper's reachable ground (an objective route of the kind
+        // Reconnect); a room of a type of rebuildIsolated that stays cut off is built again in the connected dungeon.
+        bool rebuildDestroyed = false, restoreAccess = false;
+        uint32_t rebuildIsolated = 0;
+        unsigned rebuildElsewhereTicks = 1200;
         // [rooms.upkeep] required_rooms, prefer_combat_pit, required_rooms_wait_ticks: the rooms (a mask of room types;
         // bit behavior::trainingOrPit for a Training Room or a Combat Pit) whose absence holds back the growth of
         // undersized rooms (expandRooms), for at most upkeepRequiredWaitTicks each. Repairs never wait.
@@ -1616,6 +1815,10 @@ namespace aao::recon {
         // Portal. Combat and emergency moves are never held. Nothing is created: the food and the gold are the keeper's.
         bool welfare = false, welfareHold = false, welfareFeed = false, welfarePay = false, welfareKeepAngry = false;
         unsigned welfareCheckTicks = 60, welfareNeedTicks = 300, welfareHoldLimitTicks = 2400;
+        // critical_recovery: a creature in critical condition (angry, leaving, or angry for hunger or pay;
+        // Development::Resting) is passed over by the army and by the attack response until it has recovered, and the
+        // welfare step carries it to its food or pay at once, the army notwithstanding.
+        bool welfareCritical = false;
 
         // The conversion category of a creature type (index: the type id, CCreature +0x36F) when the prisoner belongs to
         // the hero player ([prisoners.heroes]) or to a keeper ([prisoners.keepers]); 0 is Unlisted.
@@ -1637,17 +1840,9 @@ namespace aao::recon {
     constexpr unsigned prisonerRank(PrisonerCategory category, unsigned level) {
         return prisonerCategoryOrder(category) * 64u + (level < 63u ? level : 63u);
     }
-    // [prisoners] heal_from_category by its index in behavior::prisonerCategoryNames (very_high .. unlisted): the lowest
-    // category order that is healed.
-    constexpr unsigned healFromOrderOf(unsigned index) {
-        constexpr unsigned orders[] = {7, 6, 5, 4, 3, 1};
-        return index < 6 ? orders[index] : 7u;
-    }
     static_assert(prisonerRank(PrisonerCategory::VeryHigh, 1) > prisonerRank(PrisonerCategory::High, 63) &&
                   prisonerRank(PrisonerCategory::Minimal, 1) > prisonerRank(PrisonerCategory::Unlisted, 63) &&
-                  prisonerRank(PrisonerCategory::Unlisted, 1) > prisonerRank(PrisonerCategory::DoNotConvert, 63) &&
-                  healFromOrderOf(1) == prisonerCategoryOrder(PrisonerCategory::High) &&
-                  healFromOrderOf(5) == prisonerCategoryOrder(PrisonerCategory::Unlisted),
+                  prisonerRank(PrisonerCategory::Unlisted, 1) > prisonerRank(PrisonerCategory::DoNotConvert, 63),
                   "the category comes before the level");
     // The name of a category for the records.
     inline const char *prisonerCategoryName(PrisonerCategory category) {
@@ -1851,6 +2046,8 @@ namespace aao::recon {
     // (`rooms` 0 when it is the lower one). The creatures above the limit are expelled, the lowest levels first.
     constexpr unsigned populationUnlimited = 0xFFFFFFFFu;
     unsigned populationLimit(const Use &use, unsigned creatureType, uint32_t owned, uint32_t &rooms);
+    // The same under [creatures.sacrifice]: 0 for its always list, else its maximum.
+    unsigned templeLimit(const Use &use, unsigned creatureType);
 
     // The ground of a tile as the route planner sees it.
     // A ground byte may carry this bit beside its RouteGround: the tile lies inside the reach
@@ -1858,9 +2055,11 @@ namespace aao::recon {
     constexpr uint8_t routeThreatened = 0x80;
     // Set beside the ground: within guard_reach_tiles of a hostile fighter (RouteCosts::guarded).
     constexpr uint8_t routeGuarded = 0x40;
+    // Set beside the ground: a solid tile that touches the keeper's own Heart (RouteCosts::heartRing).
+    constexpr uint8_t routeHeartRing = 0x20;
     enum class RouteGround : uint8_t {
-        Blocked,      // rock, gems, the map border, the ring of the Heart, a hostile keeper's land, hero walls, a liquid
-                      // without its bridge
+        Blocked,      // rock, gems, the map border, the ring of the Heart while closed to the route, a hostile keeper's
+                      // land, hero walls, a liquid without its bridge
         OwnFloor,     // the keeper's own ground a creature walks
         OpenGround,   // other ground a creature walks
         Earth,        // a tile the keeper may mark to dig
@@ -1947,6 +2146,35 @@ namespace aao::recon {
 
     // The expulsion step of the tick: returns the budget that is left. Unchanged under the native policy.
     char expelCreatures(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    // [creatures.sacrifice]. The Temple's ring of its newest three offerings (CRoom +0x49: three
+    // slots of 6 bytes, a dword kind (1 creature, 2 object, 3 keeper spell), the id byte and the level byte; +0x5B the
+    // newest slot (signed), +0x5C the next, +0x5D the count) and the world's recipes (CWorld +0x2E70, records of 34
+    // bytes: three items of 6 bytes, the item count at +0x12, the reward's kind at +0x16 and data at +0x1A; the count
+    // byte +0x731B), as the record 004F1600 and the match 004F1660 read them; the offering handlers (00472930, 005133A0)
+    // take the recipes in their order and pay the first that matches.
+    struct SacrificeRecipe {
+        SacrificeItem items[3];
+        uint32_t count = 0, rewardKind = 0, rewardData = 0;
+    };
+    // 004F1600: the item goes into the next slot, which becomes the newest; the next slot steps back by one (mod 3); the
+    // count grows to at most 3.
+    void sacrificeOffer(SacrificeRing &ring, SacrificeItem item);
+    // 004F1660: the recipe's item count is at most the ring's count, and the i-th newest offering is the recipe's item
+    // count-1-i in kind and id (the level is never compared).
+    bool sacrificeMatches(const SacrificeRing &ring, const SacrificeRecipe &recipe);
+    // The first recipe of the table the ring completes (-1: none), as 00472930 and 005133A0 take them.
+    int sacrificeMatch(const SacrificeRing &ring, const SacrificeRecipe *recipes, unsigned count);
+    // What an offering would do. score 0: it is not made (it would complete a recipe that is not `useful`, or it is a
+    // spell that completes none). `completes`: it completes `recipe`. From `ready`: the rest of `recipe` is at hand.
+    // Else 1 + 10 for each of the newest offerings that are the first ones of `recipe`; 1: it only sends a creature away.
+    // `creatures`: how many creatures of each type can be offered now (the item included), `spells`: the castable ones.
+    struct OfferingVerdict {
+        static constexpr unsigned ready = 500, completes = 1000;
+        int recipe = -1;
+        unsigned score = 0;
+    };
+    OfferingVerdict judgeOffering(const SacrificeRing &ring, SacrificeItem item, const SacrificeRecipe *recipes,
+                                  unsigned count, const bool *useful, const uint8_t *creatures, uint32_t spells);
     // [rooms.captured]: the disposal of captured rooms, a step of the tick with no native counterpart,
     // after the expulsion. At most once per capturedCheckTicks it scans the map's room tiles into the ownership memory
     // (reading only; with no budget too); a room tile that became the keeper's since the last scan, of the same type,
@@ -1965,6 +2193,8 @@ namespace aao::recon {
     // The ownership word of a tile in CapturedRooms::tiles.
     struct CapturedTile {
         static constexpr uint16_t typeMask = 0x1F, classShift = 5, classMask = 0x60, everOwn = 0x80, pending = 0x100;
+        // A captured Treasury tile kept for a gem seam: its previous owner's class stays, and it is judged again.
+        static constexpr uint16_t kept = 0x200;
         static uint16_t make(unsigned type, CapturedFrom from, bool ever, bool waits) {
             return uint16_t((type & typeMask) | (unsigned(from) << classShift) | (ever ? everOwn : 0) |
                             (waits ? pending : 0));
@@ -1983,6 +2213,10 @@ namespace aao::recon {
     // [training] combat_pit_evacuate_below_percent: the Combat Pit's own evacuation, the tick's first
     // use of the hand. Returns the budget unchanged with the entry "native" or when no fighter was taken.
     char evacuatePit(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+
+    // [training] combat_pit_pairs: takes a melee fighter that spars with a ranged one out of the Pit for a while. No
+    // native counterpart; one action per fighter.
+    char separatePitFighters(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     // [tick] sparring_is_no_fight: asked by the tick while the keeper's fight
     // flag is set, at its one reader (00500E8E). True: the flag stands for sparring alone, so the tick runs the Imp
     // creation instead of the fight branch 00503060. Reads only; the flag is not written. Always false with the entry
@@ -2035,6 +2269,8 @@ namespace aao::recon {
     // [prisoners] heal_tortured: no native counterpart; see Use::prisonerHealing. Returns the budget,
     // less one after a cast.
     char healPrisoners(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    // [prisoners] kill_unwanted: one slap at a do_not_convert prisoner of the Prison while a Graveyard stands.
+    char killUnwantedPrisoner(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     // The conversion category of a creature for the keeper's policy (its owner the hero player or a keeper).
     PrisonerCategory prisonerCategory(const Use &use, const dk2::CCreature &creature);
     // The Use carries the training level of the Combat Pit release.

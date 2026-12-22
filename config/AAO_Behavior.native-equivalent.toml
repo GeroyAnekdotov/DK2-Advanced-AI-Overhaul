@@ -8,7 +8,7 @@
 # so. The file serves to compare an AAO keeper with the original computer player in AI vs AI matches.
 #
 # It is used only when the launcher is asked to (Testing mode, Developer options: native behaviour file). The settings
-# are explained in AAO_Behavior.default.toml.
+# are explained in AAO_Behavior_Normal.default.toml.
 
 [profile]
 gold_search_threshold = "native"
@@ -38,6 +38,8 @@ route_hero_land = "native"
 use_open_route = "native"
 plan_resumed_tunnels = "native"
 resume_first_tunnel = "native"
+primary_opponent = "native"
+primary_unreachable_ticks = "native"
 
 [attack.army]
 enabled = "native"
@@ -72,6 +74,7 @@ evacuate_wounded_in_combat = "native"
 recall_when_outnumbered = "native"
 response_to_threat_fix = "native"
 blocking_response_to_threat_fix = "native"
+home_radius_tiles = "native"
 
 [rooms.size]
 treasury = "native"
@@ -107,6 +110,9 @@ defensive_placement = "native"
 sight_of_evil = "native"
 slap = "native"
 make_happy = "native"
+
+[spells]
+heal_imps = "native"
 
 [advantages]
 level_grant = "native"
@@ -178,6 +184,7 @@ allowed_expansion_requests = "native"
 
 [training]
 combat_pit_first = "native"
+combat_pit_pairs = "native"
 combat_pit_evacuate_below_percent = "native"
 combat_pit_heal = "native"
 train_to_level = "native"
@@ -319,6 +326,7 @@ guard_room = "native"
 [creatures.expel]
 always = "native"
 check_interval_ticks = "native"
+replenish_ticks = "native"
 
 [creatures.expel.if_rooms_exist]
 bile_demon = "native"
@@ -407,6 +415,60 @@ elite_vampire = "native"
 elite_black_knight = "native"
 elite_dark_angel = "native"
 
+[creatures.sacrifice]
+enabled = "native"
+always = "native"
+maximum_level = "native"
+
+[creatures.sacrifice.maximum]
+bile_demon = "native"
+mistress = "native"
+warlock = "native"
+dark_elf = "native"
+goblin = "native"
+vampire = "native"
+skeleton = "native"
+troll = "native"
+salamander = "native"
+firefly = "native"
+black_knight = "native"
+dark_angel = "native"
+rogue = "native"
+maiden_of_the_nest = "native"
+elite_firefly = "native"
+elite_goblin = "native"
+elite_warlock = "native"
+elite_troll = "native"
+elite_dark_elf = "native"
+elite_skeleton = "native"
+elite_mistress = "native"
+elite_salamander = "native"
+elite_rogue = "native"
+elite_bile_demon = "native"
+elite_vampire = "native"
+elite_black_knight = "native"
+elite_dark_angel = "native"
+
+[creatures.sacrifice.recipes]
+bile_demon = "native"
+warlock = "native"
+mistress = "native"
+troll = "native"
+goblin = "native"
+salamander = "native"
+dark_elf = "native"
+vampire = "native"
+rogue = "native"
+skeleton = "native"
+knight = "native"
+dwarf = "native"
+giant = "native"
+wizard = "native"
+elven_archer = "native"
+thief = "native"
+fairy = "native"
+guard = "native"
+
 [creatures.rescue]
 enabled = "native"
 during_combat = "native"
@@ -417,9 +479,9 @@ max_distance_tiles = "native"
 
 [prisoners]
 conversion_priorities = "native"
+kill_unwanted = "native"
 heal_tortured = "native"
 heal_below_health_percent = "native"
-heal_from_category = "native"
 heal_mana_reserve = "native"
 heal_repeat_ticks = "native"
 
@@ -541,6 +603,11 @@ safe_distance_tiles = "native"
 required_rooms = "native"
 prefer_combat_pit = "native"
 required_rooms_wait_ticks = "native"
+rebuild_destroyed = "native"
+dispose_bridges = "native"
+restore_access = "native"
+rebuild_isolated = "native"
+rebuild_elsewhere_after_ticks = "native"
 
 [economy.mining_relief]
 enabled = "native"
@@ -564,3 +631,4 @@ keep_angry_with_remedy = "native"
 check_interval_ticks = "native"
 need_ticks = "native"
 hold_limit_ticks = "native"
+critical_recovery = "native"

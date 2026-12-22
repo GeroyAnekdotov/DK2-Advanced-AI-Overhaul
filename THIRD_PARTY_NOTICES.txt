@@ -1,4 +1,4 @@
-Dungeon Keeper II - Advanced AI Overhaul 0.9.3
+Dungeon Keeper II - Advanced AI Overhaul 0.9.7
 THIRD-PARTY NOTICES
 
 Advanced AI Overhaul was created and is maintained by GeroyAnekdotov. Copyright (c) 2026 GeroyAnekdotov. Its source

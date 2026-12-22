@@ -21,7 +21,7 @@
 namespace dk2 { struct MyComputerPlayer; }
 
 namespace aao::economy {
-    // [economy] of AAO_Behavior.toml as far as this module needs it. The defaults are the native behaviour.
+    // [economy] of AAO_Behavior_Normal.toml as far as this module needs it. The defaults are the native behaviour.
     struct Settings {
         // failed_gold_route_handling (branch of the route dig).
         bool failedGoldRoute = false;

@@ -14,7 +14,7 @@ namespace dk2 { struct CRoom; struct CWorld; struct MyComputerPlayer; }
 // The keeper AAO plays IS the original DK2 1.7 computer player: the reconstructed tick 00500C20 in
 // Flame/src/dk2/MyComputerPlayer.cpp runs the original sequence and calls the original sub-handlers in the EXE. AAO
 // adds no decision of its own. What it adds is control over values the original implementation already has
-// (behavior_config.h, AAO_Behavior.toml):
+// (behavior_config.h, AAO_Behavior_Normal.toml):
 //   - loaded keeper profile fields, written once when the keeper first ticks in a match;
 //   - the room area argument per room type, set only around the two native readers (RoomAreaScope);
 //   - constants and calls of the reconstructed tick (TickPolicy).
@@ -25,7 +25,7 @@ namespace dk2 { struct CRoom; struct CWorld; struct MyComputerPlayer; }
 // them through planRoom, selectRoomSite and searchGold below, which run exactly one of the two.
 namespace aao {
     // DK2_AAO_ROOM_MODE (the launcher variable):
-    //   Off     the original computer player; AAO_Behavior.toml is not applied.
+    //   Off     the original computer player; AAO_Behavior_Normal.toml is not applied.
     //   Shadow  the original computer player; the configuration is read and reported, never applied.
     //   Active  the configuration is applied to the designated keeper (DK2_AAO_ROOM_KEEPER, 3 to 9, default 4; 3 is
     //           the local slot, a computer keeper only in the AI vs AI mode) and to the keepers chosen in the lobby.
@@ -51,10 +51,15 @@ namespace aao {
     KeeperList aaoKeeperList();
     // The profile AAO plays this keeper with, as the diagnostics name it; null for any other keeper.
     const char *keeperProfileName(unsigned logicalPlayer);
+    // The same profile's label as the lobby shows it ("AAO - Normal"); null for any other keeper. For presentation.
+    const wchar_t *keeperProfileLabel(unsigned logicalPlayer);
     // After the level or the save is loaded, before the match records begin: which keepers AAO plays.
     void designateKeepers(bool loadedFromSave);
+    // A keeper of an AAO profile, from the map load to the next one: also before the first tick and after the match has
+    // ended, when the match log is opened and closed. Diagnostics label its records controller_family=aao and name its
+    // profile; every other computer keeper is the stock AI.
+    bool keeperDesignated(unsigned logicalPlayer);
     // True for a keeper AAO plays this match (Active mode, a designated keeper, a supported match).
-    // Diagnostics label its records controller_family=aao; every other computer keeper is the stock AI.
     bool keeperControlledByAao(unsigned logicalPlayer);
 
     // Read-only native room capacity for diagnostics (native_room_capacity.cpp).

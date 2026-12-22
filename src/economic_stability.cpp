@@ -292,7 +292,7 @@ namespace {
 
     const char *objectiveName(unsigned kind) {
         static const char *const names[] = {"none", "portal", "infinite_gold", "finite_gold", "mana_vault",
-            "neutral_creature", "magic_item"};
+            "neutral_creature", "magic_item", "reconnect"};
         return kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "other";
     }
 
@@ -727,6 +727,13 @@ namespace {
             return keeper ? Objective(keeper->objectiveKind) : Objective(0);
         }
 
+        void objectiveMoved(dk2::MyComputerPlayer &computer, unsigned x, unsigned y) override {
+            Keeper *const keeper = keeperOf(computer);
+            if (!keeper || !keeper->objectiveActive) return;
+            keeper->objectiveX = uint16_t(x);
+            keeper->objectiveY = uint16_t(y);
+        }
+
         bool objectiveStalled(dk2::MyComputerPlayer &computer, unsigned stallTicks) override {
             Keeper *const keeper = keeperOf(computer);
             if (!keeper || !keeper->objectiveActive) return false;
@@ -766,8 +773,10 @@ namespace {
             // A neutral creature and a magic item are not the keeper's when the route arrives (the
             // Imps that follow the route convert the creature and claim the item's tile), so the target is remembered
             // on arrival as well and is not chosen again before the retry time.
+            // A route that restored access (Reconnect) arrived when it reached its room.
             const bool arrived = end == RouteEnd::OpenLine &&
-                keeper->objectiveKind < uint8_t(Objective::NeutralCreature);
+                (keeper->objectiveKind < uint8_t(Objective::NeutralCreature) ||
+                 keeper->objectiveKind == uint8_t(Objective::Reconnect));
             const bool remember = !arrived && end != RouteEnd::EnemyLand && !taken && end != RouteEnd::Yielded;
             const unsigned hold = remember ? holdOf(*keeper, tickOf(computer)) : 0;
             if (remember) {
@@ -953,7 +962,7 @@ namespace {
                               unsigned budget, unsigned failures, unsigned pause) override {
             if (!keeperOf(computer)) return;
             static const char *const ends[] = {"TUNNEL_STORED", "ARRIVED", "TIMED_OUT", "NO_ROUTE", "WALK_GAVE_UP",
-                "WATER_WITHOUT_BRIDGE", "LAVA_WITHOUT_BRIDGE", "ENDED", "GUARDED", "STALLED"};
+                "WATER_WITHOUT_BRIDGE", "LAVA_WITHOUT_BRIDGE", "ENDED", "GUARDED", "STALLED", "SUPERSEDED"};
             const unsigned index = unsigned(end);
             char fields[420];
             std::snprintf(fields, sizeof(fields),

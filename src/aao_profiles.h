@@ -13,7 +13,9 @@
 //   id      stays with the profile for ever and is never given to another one: a saved game names the profile by it.
 //   name    the profile in the diagnostics and in the launcher's DK2_AAO_PROFILE; no spaces.
 //   label   the profile in the lobby. The hyphen instead of a dash: the game's fonts are not certain to have the dash.
-//   file    its behaviour configuration, in the format of config/AAO_Behavior.toml.
+//   file    its behaviour configuration, in the format of config/AAO_Behavior_Normal.toml.
+//   legacyFile  the name the file had in earlier versions, or null: read while the profile has no file of the present
+//           name (native_keeper.cpp), and carried into it by the launcher, which never changes the old one (import.cpp).
 //   offered the lobby shows it. A profile not offered still plays in the saves that name it.
 // The first row is the default: the launcher's keeper gets it unless the launcher names another one (DK2_AAO_PROFILE),
 // and a saved game that names an unknown profile.
@@ -31,13 +33,14 @@ namespace aao::profiles {
         const char *name;
         const wchar_t *label;
         const wchar_t *file;
+        const wchar_t *legacyFile;
         bool offered;
     };
 
     inline constexpr Profile table[] = {
-        {1, "AAO_Normal", L"AAO - Normal", L"AAO_Behavior.toml", true},
-        {2, "AAO_Easy", L"AAO - Easy", L"AAO_Behavior_Easy.toml", true},
-        {3, "AAO_MyKeeper", L"My Keeper", L"AAO_Behavior_MyKeeper.toml", true},
+        {1, "AAO_Normal", L"AAO - Normal", L"AAO_Behavior_Normal.toml", L"AAO_Behavior.toml", true},
+        {2, "AAO_Easy", L"AAO - Easy", L"AAO_Behavior_Easy.toml", nullptr, true},
+        {3, "AAO_MyKeeper", L"My Keeper", L"AAO_Behavior_MyKeeper.toml", nullptr, true},
     };
     inline constexpr unsigned count = unsigned(std::size(table));
     inline constexpr unsigned defaultProfile = 0;

@@ -12,11 +12,12 @@ Installation
 The program is Advanced_AI_Overhaul.exe. It finds the game by itself:
 - The release layout: Advanced_AI_Overhaul.exe in the game folder (beside DKII-DX.exe), the AAO files in its AAO
   folder. The release archive is extracted into the game folder as it is; see AAO\README.txt there.
-- A development build: the program in the build folder (beside DKII-DX.exe, Play-DK2-AAO.cmd and AAO_Behavior.toml)
+- A development build: the program in the build folder (beside DKII-DX.exe, Play-DK2-AAO.cmd and AAO_Behavior_Normal.toml)
   or in a folder inside it.
 If it cannot find the game, it asks for the folder once and remembers it in AAO_ConfigManager.ini, with the launch
-options: in the AAO folder in the release layout, else beside the program. Nothing else is installed; no
-administrator rights are needed.
+options: in the AAO folder in the release layout, else beside the program. Nothing else is installed.
+The program needs no administrator rights. Where Windows runs the game only as administrator, it asks for them with the
+usual Windows prompt when it starts the game, and passes on every option of that start.
 
 Its pictures and texts are files of its resource folder, AAO\Launcher in the release layout and Launcher beside the
 program otherwise: art (AAO's own icons), icons (the original icons described under Pictures) and lang (the
@@ -26,7 +27,7 @@ English texts built into the program.
 Keeper profiles
 ---------------
 Three profiles, each with its own file and supplied default, chosen at the top of the window:
-- AAO - Normal: AAO_Behavior.toml (AAO_Behavior.default.toml).
+- AAO - Normal: AAO_Behavior_Normal.toml (AAO_Behavior_Normal.default.toml).
 - AAO - Easy: AAO_Behavior_Easy.toml (AAO_Behavior_Easy.default.toml). Its own defaults, with the original room
   construction order (the Guard Room last), standard rooms of 25 tiles, and no creature expelled but Flies.
 - My Keeper: AAO_Behavior_MyKeeper.toml (AAO_Behavior_MyKeeper.default.toml). Your own computer opponent: every
@@ -67,11 +68,20 @@ What it changes
   version's files by its name (a backup is made first); new settings start with the supplied values.
 - "More... > Import settings..." copies the profiles and the launcher's choices from another AAO installation
   (its game folder or its AAO folder).
+- "More... > Export settings..." saves the profile you are editing to a new file; "Import settings from a file..." loads
+  such a file into the profile you are editing.
+- "More... > Copy settings to profile" replaces all settings of another profile with those you are editing, after a
+  question and a backup. Each profile keeps its own AAO defaults.
 - Comments, the order of the file and every value you did not touch stay exactly as they were.
 - The supplied files (*.default.toml, AAO_Behavior.native-equivalent.toml), the game's files and the build's checksum
   list are never changed.
 - A configuration the game would reject cannot be saved: every save is checked with the game's own checker
   (aao_config_check.exe). Changes apply from the next match.
+
+Search
+------
+- The search looks through every setting, Advanced ones included: names, descriptions, units and tooltips. When a match
+  is in the tooltip only, the result says where. The sidebar's filter applies to the results.
 
 Values
 ------

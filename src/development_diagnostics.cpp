@@ -112,6 +112,86 @@ namespace {
         }
         emit("GOLD_TARGET", target.finish());
     }
+
+    template <class T>
+    T rawField(const void *object, size_t offset) {
+        T value{};
+        std::memcpy(&value, static_cast<const char *>(object) + offset, sizeof(value));
+        return value;
+    }
+
+    // Good and Evil creatures of one keeper: the grievances their company can bring and the rooms both use. Empty while
+    // the keeper has one alignment only and nobody holds such a grievance. The anger record is six dwords from creature
+    // +0x26E and the mood +0x28A; bucket 5 grows in a Guard Room, Library, Training Room or Workshop used by both
+    // alignments (004E8C60), but also in the Casino and by the hand, and buckets 0 and 3 have other causes: the record
+    // states which grievance is the greatest, not why. Alignment is the type's definition +0x686: 0x80 Evil, 0x100 Good.
+    struct AlignmentText {
+        char data[1024]{};
+    };
+    AlignmentText alignmentFields(const dk2::CPlayer &player) {
+        constexpr unsigned evilFlag = 0x80, goodFlag = 0x100, buckets = 6;
+        AlignmentText text;
+        unsigned good = 0, evil = 0, unhappy[buckets]{}, angry[buckets]{};
+        std::bitset<sceneSize> visited;
+        unsigned tag = player.ownedCreature_first;
+        while (tag) {
+            const auto *creature = sceneObject<dk2::CCreature>(tag, visited);
+            if (!creature || creature->f24_playerId != player.f0_tagId) break;
+            tag = creature->fC_playerNodeY;
+            if (creature->f3C_health <= 0 || !creature->creatureData) continue;
+            const auto flags = rawField<uint32_t>(creature->creatureData, 0x686);
+            if (flags & 1) continue; // a worker
+            good += (flags & goodFlag) != 0;
+            evil += (flags & evilFlag) != 0;
+            const auto mood = rawField<uint32_t>(creature, 0x28A);
+            if (!mood) continue;
+            unsigned greatest = 0;
+            for (unsigned i = 1; i < buckets; ++i)
+                if (rawField<int32_t>(creature, 0x26E + 4 * i) > rawField<int32_t>(creature, 0x26E + 4 * greatest)) greatest = i;
+            ++(mood >= 2 ? angry : unhappy)[greatest];
+        }
+        const bool complete = tag == 0;
+        const bool grievance = unhappy[0] || unhappy[3] || unhappy[5] || angry[0] || angry[3] || angry[5];
+        if (!(good && evil) && !grievance) return text;
+        size_t used = 0;
+        const auto add = [&](const char *format, auto... values) {
+            if (used + 1 >= sizeof(text.data)) return;
+            const int written = std::snprintf(text.data + used, sizeof(text.data) - used, format, values...);
+            if (written > 0) used = std::min(sizeof(text.data) - 1, used + size_t(written));
+        };
+        add("visibility=owner creature_list_complete=%u good=%u evil=%u", unsigned(complete), good, evil);
+        for (const unsigned bucket : {0u, 3u, 5u})
+            add(" unhappy_grievance_%u=%u angry_grievance_%u=%u", bucket, unhappy[bucket], bucket, angry[bucket]);
+        add("%s", " mixed_rooms=");
+        // The room types of the engine's mixed-room step; the users are the list from room +0xA through creature +0x238.
+        unsigned mixed = 0;
+        visited.reset();
+        tag = player.roomList;
+        while (tag) {
+            const auto *room = sceneObject<dk2::CRoom>(tag, visited);
+            if (!room || room->playerId != player.f0_tagId) break;
+            tag = room->playerRoomListNodeY;
+            if ((room->destroyed & 1) || room->beingDeleted) continue;
+            if (room->typeId != CRoom_typeId_Library && room->typeId != CRoom_typeId_unk_7 /* the Training Room */ &&
+                room->typeId != CRoom_typeId_GuardPost && room->typeId != CRoom_typeId_Workshop) continue;
+            unsigned goodUsers = 0, evilUsers = 0;
+            std::bitset<sceneSize> users;
+            for (unsigned user = rawField<uint16_t>(room, 0xA); user;) {
+                const auto *creature = sceneObject<dk2::CCreature>(user, users);
+                if (!creature || !creature->creatureData) break;
+                user = rawField<uint16_t>(creature, 0x238);
+                const auto flags = rawField<uint32_t>(creature->creatureData, 0x686);
+                goodUsers += (flags & goodFlag) != 0;
+                evilUsers += (flags & evilFlag) != 0;
+            }
+            if (!goodUsers || !evilUsers) continue;
+            add("%s%u:%u:%u:%u:%u:%u", mixed ? "," : "", unsigned(room->typeId), unsigned(room->f0_tagId),
+                unsigned(room->centrePos.x), unsigned(room->centrePos.y), goodUsers, evilUsers);
+            ++mixed;
+        }
+        add("%s mixed_room_count=%u", mixed ? "" : "-", mixed);
+        return text;
+    }
 }
 
 void aao::sampleDevelopment(const dk2::CPlayer &player, const dk2::CWorld &world,
@@ -298,6 +378,8 @@ void aao::sampleDevelopment(const dk2::CPlayer &player, const dk2::CWorld &world
     }
     if (first) army.add("-");
     emit("ARMY", army.finish());
+
+    if (const auto text = alignmentFields(player); text.data[0]) emit("ALIGNMENT", text.data);
 
     unsigned researchActive = 0;
     for (unsigned state : researchStates) researchActive += states[state];

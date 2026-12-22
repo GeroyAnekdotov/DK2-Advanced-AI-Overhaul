@@ -31,7 +31,7 @@ game, independently of AAO's own features, so that other mod developers can use 
 | [Traps and doors placement](traps-and-doors.md) | The native traps and doors step (not reconstructed) |
 | [Engine interfaces](engine-interfaces.md) | The engine functions, virtual slots and data tables the keeper AI uses, with their verified calling contracts |
 | [Engine mechanics: map, rooms, economy and creatures](engine-mechanics-world.md) | Terrain and liquids, map knowledge, rooms and their limits, gold, creatures, elite attraction, per-map presets |
-| [Engine mechanics: combat, spells, players, matches, heroes and cheats](engine-mechanics-play.md) | Fight flag and sparring, Call to Arms, spells, doors and traps, players and alliances, the random state, Hero Gates, the original cheat codes |
+| [Engine mechanics: combat, spells, players, matches, heroes and cheats](engine-mechanics-play.md) | Fight flag and sparring, Call to Arms, spells, doors and traps, players and alliances, the random state, keeper statistics (Heart health, territory, colour) and drawing over the frame, Hero Gates, the original cheat codes |
 
 ## The target executable
 

@@ -21,6 +21,7 @@
 #include <cwchar>
 #include <iterator>
 #include <Windows.h>
+#include <sddl.h>
 #include <dk2/CDefaultPlayerInterface.h>
 #include <dk2/CWorld.h>
 #include <dk2/entities/CCreature.h>
@@ -99,8 +100,12 @@ namespace {
                                 variable(L"DK2_AAO_CHEAT_KEYS"));
         if (!config.enabled) return;
         // The launcher's requests. A second game started with cheats finds the name taken and takes no requests.
-        mailslot = CreateMailslotW(c::mailslotName, DWORD(c::messageLimit), 0, nullptr);
+        SECURITY_ATTRIBUTES security{sizeof(security)};
+        const bool described = ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            c::mailslotSecurity, SDDL_REVISION_1, &security.lpSecurityDescriptor, nullptr);
+        mailslot = CreateMailslotW(c::mailslotName, DWORD(c::messageLimit), 0, described ? &security : nullptr);
         if (mailslot == INVALID_HANDLE_VALUE) mailslotError = GetLastError();
+        if (described) LocalFree(security.lpSecurityDescriptor);
     }
 
     void enqueue(c::Cheat cheat, Source source) {

@@ -411,7 +411,7 @@ values of each preset are tables of the executable read by `004F8C60`.
 ### How AAO applies its configuration
 
 AAO does not change the presets or the preset setter. At its configured keeper's first tick in a match, AAO records the
-profile the engine filled and writes each configured field of `AAO_Behavior.toml` over it. An entry `"native"` leaves
+profile the engine filled and writes each configured field of `AAO_Behavior_Normal.toml` over it. An entry `"native"` leaves
 the field as the preset left it. On the maps of the [exception table](#006a30a0--per-map-preset-exception-table) the
 filled profile is the replacement preset's, so `"native"` there means that preset's value.
 
@@ -725,7 +725,7 @@ Looks up a string of the game's text list and converts it to a wide string. Whic
   [`src/native_ai_reconstruction.h`](../../src/native_ai_reconstruction.h),
   [`src/behavior_config.h`](../../src/behavior_config.h), the equivalence test
   [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp) and the configuration
-  [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml).
+  [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml).
 
 ---
 

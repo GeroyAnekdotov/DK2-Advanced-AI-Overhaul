@@ -4,7 +4,7 @@
 
 // The catalogue of the user interface: every entry of the behaviour configuration schema, placed on a page and in a
 // group, with a short player-facing description. The texts are written for players; the technical reference stays the
-// comments of AAO_Behavior.toml and docs/AAO_BEHAVIOR_CONFIGURATION.md, which the manager never changes.
+// comments of AAO_Behavior_Normal.toml and docs/AAO_BEHAVIOR_CONFIGURATION.md, which the manager never changes.
 //
 // The catalogue names schema entries only by their behavior::Id, so it cannot hold a parameter the gameplay module does
 // not support; the test suite checks that it places every entry exactly once.
@@ -39,6 +39,7 @@ namespace aaocm {
         PortalStages,     // room groups before each further Portal
         Requirements,     // the table of requirements per goal
         CreatureRules,    // the table of creature limits
+        TempleRecipes,    // the switch of Temple sacrifices and its recipes
         ConversionBoards, // creatures dragged between conversion categories
         Overview,         // the profile overview of the General page
     };

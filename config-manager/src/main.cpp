@@ -37,6 +37,7 @@
 // Every start of the device, with its parameters and HRESULTs, is written to AAO_Launcher.log beside
 // AAO_ConfigManager.ini (device_startup.h).
 
+#include "game_start.h"
 #include "app_version.h"
 #include "device_startup.h"
 #include "install.h"
@@ -66,6 +67,7 @@
 #include <fstream>
 #include <functional>
 #include <string>
+#include <string_view>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
@@ -570,6 +572,13 @@ namespace {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    // --start-elevated: the instance the launcher asks Windows to run as administrator when the game needs it
+    // (game_start.h). It starts the game and ends; its exit code is 0 or the Windows error code.
+    if (argc > 1 && std::wstring_view(argv[1]) == aaocm::elevatedOption) {
+        const unsigned long error = aaocm::runElevatedStart(argc, argv);
+        LocalFree(argv);
+        return int(error);
+    }
     const aaocm::CommandLine command = aaocm::parseCommandLine(argc, argv);
     LocalFree(argv);
     // --cheat: one request to the running game, nothing else (exit code 0 delivered, 1 no game with cheats enabled,
@@ -749,6 +758,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
             exitCode = saveBackBuffer(command.screenshot) ? 0 : 1;
             break;
         }
+        if (uiTest)
+            if (const auto picture = manager.takeTestPicture(); !picture.empty()) saveBackBuffer(picture);
         if (uiTest && (manager.testFinished() || ++frames > 20000)) {
             exitCode = manager.writeTestReport();
             break;

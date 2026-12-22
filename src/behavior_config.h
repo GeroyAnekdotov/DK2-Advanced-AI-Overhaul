@@ -3,7 +3,7 @@
 #pragma once
 
 // AAO behaviour configuration (Native Foundation): the one table of controllable parameters of the native DK2 1.7
-// computer player as AAO runs it, and the reader of AAO_Behavior.toml.
+// computer player as AAO runs it, and the reader of AAO_Behavior_Normal.toml.
 //
 // Every entry is a value the original implementation already has: a loaded keeper profile field, a constant of the
 // reconstructed tick 00500C20, or a call the tick makes. "native" (or an absent key) keeps what the engine itself
@@ -75,7 +75,7 @@
 // corrections of the strategic expansion and the room placement. A rejected file is reported precisely: every error
 // names its line, the entry, the value and the reason.
 //
-// The parameter reference for people is config/AAO_Behavior.toml and docs/AAO_BEHAVIOR_CONFIGURATION.md.
+// The parameter reference for people is config/AAO_Behavior_Normal.toml and docs/AAO_BEHAVIOR_CONFIGURATION.md.
 
 #include <array>
 #include <cstdint>
@@ -188,18 +188,13 @@ namespace aao::behavior {
     // The values of [expansion.door_breach] call_to_arms, by index.
     inline constexpr const char *callToArmsNames[] = {"never", "after_escalation"};
 
-    // The values of [prisoners] heal_from_category, by index, highest category first: the lowest conversion category
-    // whose tortured prisoners are healed. "unlisted" is a type that no list of [prisoners.heroes] or
-    // [prisoners.keepers] names. Index 0 is the stock value.
-    inline constexpr const char *prisonerCategoryNames[] = {"very_high", "high", "medium", "low", "minimal", "unlisted"};
-    // A PolicyChoice names its values from one of these tables, by the `room` byte of its descriptor (0, 1).
+    // A PolicyChoice names its values from one of these tables, by the `room` byte of its descriptor.
     struct ChoiceNames {
         const char *const *names;
         unsigned count;
     };
-    constexpr ChoiceNames choiceNames(unsigned table) {
-        return table == 1 ? ChoiceNames{prisonerCategoryNames, unsigned(std::size(prisonerCategoryNames))}
-                          : ChoiceNames{callToArmsNames, unsigned(std::size(callToArmsNames))};
+    constexpr ChoiceNames choiceNames(unsigned) {
+        return ChoiceNames{callToArmsNames, unsigned(std::size(callToArmsNames))};
     }
 
     // The heroes a prisoner list ([prisoners.heroes], [prisoners.keepers]) may name besides
@@ -257,7 +252,7 @@ namespace aao::behavior {
         // [rooms.priority]
         PriOrder, PriBasicRooms, PriAllowedCreatureRequests, PriAllowedExpansionRequests,
         // [training]
-        TrnCombatPitFirst,
+        TrnCombatPitFirst, TrnPitPairs,
         // [economy]: the scattered finite gold
         EcoGoldMarkBatchTiles, EcoDepositSizeWeight, EcoMiningAreaRadius, EcoSeamTilesPerAction,
         EcoConnectingEarthTiles, EcoRouteDigAhead,
@@ -363,7 +358,7 @@ namespace aao::behavior {
         RtTileLength, // the length of a route
         // [prisoners], the conversion categories of
         // [prisoners.heroes] and [prisoners.keepers]
-        PrisConversionPriorities, PrisHealTortured, PrisHealBelowHealthPercent, PrisHealFromCategory,
+        PrisConversionPriorities, PrisKillUnwanted, PrisHealTortured, PrisHealBelowHealthPercent,
         PrisHealManaReserve, PrisHealRepeatTicks,
         PrisHeroVeryHigh, PrisHeroHigh, PrisHeroMedium, PrisHeroLow, PrisHeroMinimal, PrisHeroDoNotConvert,
         PrisKeeperVeryHigh, PrisKeeperHigh, PrisKeeperMedium, PrisKeeperLow, PrisKeeperMinimal, PrisKeeperDoNotConvert,
@@ -393,6 +388,28 @@ namespace aao::behavior {
         DevDropInSight, ArmyDropInSight,
         // The Combat Pit's own evacuation threshold and its Heal
         TrnPitEvacuateBelowPercent, TrnPitHeal,
+        // One primary opponent (Concentration of force), the defence of home during its offensive, the
+        // recovery of creatures in critical condition
+        AtkPrimaryOpponent, AtkPrimaryUnreachableTicks, DefHomeRadiusTiles, WfCriticalRecovery,
+        // Infrastructure recovery (rooms lost completely, rooms creatures cannot reach)
+        UpRebuildDestroyed, UpRestoreAccess, UpDisposeBridges, UpRebuildIsolated, UpRebuildElsewhereTicks,
+        // Temple sacrifices: the removal rules that replace those of [creatures.expel] while the keeper has a Temple.
+        // The recipes by the creature each rewards: the creature rewards of the 1.7 data but the Black Knight and the
+        // Monk, whose recipes need a Guard (a hero, which no rule names), and the Imp. The population limits
+        // [creatures.sacrifice.maximum] in the order of creatureNames.
+        SacEnabled, SacAlways, SacMaximumLevel,
+        SacBileDemon, SacWarlock, SacMistress, SacTroll, SacGoblin, SacSalamander, SacDarkElf, SacVampire, SacRogue,
+        SacSkeleton, SacKnight, SacDwarf, SacGiant, SacWizard, SacElvenArcher, SacThief, SacFairy, SacGuard,
+        SacMaxBileDemon, SacMaxMistress, SacMaxWarlock, SacMaxDarkElf, SacMaxGoblin, SacMaxVampire,
+        SacMaxSkeleton, SacMaxTroll, SacMaxSalamander, SacMaxFirefly, SacMaxBlackKnight, SacMaxDarkAngel,
+        SacMaxRogue, SacMaxEliteFirefly, SacMaxEliteGoblin, SacMaxEliteWarlock, SacMaxEliteTroll,
+        SacMaxEliteDarkElf, SacMaxEliteSkeleton, SacMaxEliteMistress, SacMaxEliteSalamander, SacMaxEliteRogue,
+        SacMaxEliteBileDemon, SacMaxEliteVampire, SacMaxEliteBlackKnight, SacMaxEliteDarkAngel,
+        SacMaxMaidenOfTheNest,
+        // The army replenishes between two removals
+        ExpelReplenishTicks,
+        // The keeper's Heal on its Imps
+        SplHealImps,
         Count
     };
 
@@ -566,6 +583,8 @@ namespace aao::behavior {
         // first, and to the Training Room when the Pit's native health test or its slot search refuses it (native: the
         // original paths, false).
         {TrnCombatPitFirst, "training", "combat_pit_first", Kind::PolicySwitch, 0, 1, 0, 0},
+        // Melee fighters are put into the Combat Pit in pairs of their own, ranged fighters away from them.
+        {TrnPitPairs, "training", "combat_pit_pairs", Kind::PolicySwitch, 0, 1, 0, 0},
         // Scattered finite gold. Policy branches of the tick's gold gate
         // and of room planning's dig-list waits (the batch of marked finite gold tiles; native: an empty dig list), the
         // deposit scan 00501C10 (size weight; native 0), the seam dig 004FD750 (mining area radius, native 3; tiles per
@@ -982,9 +1001,10 @@ namespace aao::behavior {
         {RtTileLength, "expansion.route", "tile_length", Kind::PolicyValue, 1, 100, 0, 0}, // the length of a route
         // A prisoner list (room byte 1) may also name heroNames.
         {PrisConversionPriorities, "prisoners", "conversion_priorities", Kind::PolicySwitch, 0, 1, 0, 0},
+        // A do_not_convert prisoner is killed in the Prison for the Graveyard (never without a Graveyard).
+        {PrisKillUnwanted, "prisoners", "kill_unwanted", Kind::PolicySwitch, 0, 1, 0, 0},
         {PrisHealTortured, "prisoners", "heal_tortured", Kind::PolicySwitch, 0, 1, 0, 0},
         {PrisHealBelowHealthPercent, "prisoners", "heal_below_health_percent", Kind::PolicyValue, 1, 99, 0, 0},
-        {PrisHealFromCategory, "prisoners", "heal_from_category", Kind::PolicyChoice, 0, 5, 0, 1},
         {PrisHealManaReserve, "prisoners", "heal_mana_reserve", Kind::PolicyValue, 0, 1000000, 0, 0},
         {PrisHealRepeatTicks, "prisoners", "heal_repeat_ticks", Kind::PolicyValue, 1, 100000, 0, 0},
         {PrisHeroVeryHigh, "prisoners.heroes", "very_high", Kind::CreatureList, 0, creatureNameCount, 0, 1},
@@ -1083,7 +1103,118 @@ namespace aao::behavior {
         // (stock 1: the original).
         {TrnPitEvacuateBelowPercent, "training", "combat_pit_evacuate_below_percent", Kind::PolicyValue, 1, 90, 0, 0},
         {TrnPitHeal, "training", "combat_pit_heal", Kind::PolicySwitch, 0, 1, 1, 0},
+        // primary_opponent: policy branches of the attack planner 004FAEF0 (only the primary is attacked or has its
+        // tunnels resumed), of the attack management (the attacked bits +0x9B keep only its bit) and of the route dig
+        // (a route towards a player that is no longer the primary ends). primary_unreachable_ticks: trying to attack for
+        // this long without progress against the primary releases it. home_radius_tiles: with primary_opponent, the
+        // attack response 004FE0B0 answers no threat farther than this from the Heart while the offensive runs.
+        // critical_recovery: a creature that is angry (mood 2 or more) or leaving, or angry for hunger or pay, is kept
+        // out of the army and the attack response until it has recovered, and is carried to its food or pay at once.
+        {AtkPrimaryOpponent, "attack", "primary_opponent", Kind::PolicySwitch, 0, 1, 0, 0},
+        {AtkPrimaryUnreachableTicks, "attack", "primary_unreachable_ticks", Kind::PolicyValue, 600, 100000, 3600, 0},
+        {DefHomeRadiusTiles, "defence", "home_radius_tiles", Kind::PolicyValue, 4, 128, 20, 0},
+        {WfCriticalRecovery, "creatures.welfare", "critical_recovery", Kind::PolicySwitch, 0, 1, 0, 0},
+        // [rooms.upkeep]: rebuild_destroyed builds a room the keeper lost completely again, at its place while
+        // that ground is the keeper's, reachable, quiet and usable, else elsewhere after rebuild_elsewhere_after_ticks,
+        // until the type has the tiles it had; restore_access gives a room creatures cannot reach a route from the
+        // reachable dungeon; rebuild_isolated names the rooms built again in the connected dungeon when that fails.
+        {UpRebuildDestroyed, "rooms.upkeep", "rebuild_destroyed", Kind::PolicySwitch, 0, 1, 0, 0},
+        {UpRestoreAccess, "rooms.upkeep", "restore_access", Kind::PolicySwitch, 0, 1, 0, 0},
+        // The keeper's bridges that serve nothing any more are sold (BRIDGE_DISPOSED).
+        {UpDisposeBridges, "rooms.upkeep", "dispose_bridges", Kind::PolicySwitch, 0, 1, 0, 0},
+        {UpRebuildIsolated, "rooms.upkeep", "rebuild_isolated", Kind::RoomList, 0, requestableRooms, 0, 0},
+        {UpRebuildElsewhereTicks, "rooms.upkeep", "rebuild_elsewhere_after_ticks", Kind::PolicyValue, 0, 100000, 1200, 0},
+        // Temple sacrifices. With `enabled`, [creatures.sacrifice] is the second set of removal rules: while the keeper has a
+        // Temple its creatures can reach, `always` and [creatures.sacrifice.maximum] name the unwanted creatures in place of
+        // every rule of [creatures.expel]. A type that an enabled recipe uses is offered in the Temple, one creature at a
+        // time and at most maximum_level; any other type leaves through a Portal. A recipe entry's `room` is the creature it
+        // rewards (Creatures.kwd id).
+        {SacEnabled, "creatures.sacrifice", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {SacAlways, "creatures.sacrifice", "always", Kind::CreatureList, 0, creatureNameCount, 0, 0},
+        {SacMaximumLevel, "creatures.sacrifice", "maximum_level", Kind::PolicyValue, 1, 10, 10, 0},
+        {SacBileDemon, "creatures.sacrifice.recipes", "bile_demon", Kind::PolicySwitch, 0, 1, 0, 3},
+        {SacWarlock, "creatures.sacrifice.recipes", "warlock", Kind::PolicySwitch, 0, 1, 0, 5},
+        {SacMistress, "creatures.sacrifice.recipes", "mistress", Kind::PolicySwitch, 0, 1, 0, 4},
+        {SacTroll, "creatures.sacrifice.recipes", "troll", Kind::PolicySwitch, 0, 1, 0, 10},
+        {SacGoblin, "creatures.sacrifice.recipes", "goblin", Kind::PolicySwitch, 0, 1, 0, 7},
+        {SacSalamander, "creatures.sacrifice.recipes", "salamander", Kind::PolicySwitch, 0, 1, 0, 11},
+        {SacDarkElf, "creatures.sacrifice.recipes", "dark_elf", Kind::PolicySwitch, 0, 1, 0, 6},
+        {SacVampire, "creatures.sacrifice.recipes", "vampire", Kind::PolicySwitch, 0, 1, 0, 8},
+        {SacRogue, "creatures.sacrifice.recipes", "rogue", Kind::PolicySwitch, 0, 1, 0, 24},
+        {SacSkeleton, "creatures.sacrifice.recipes", "skeleton", Kind::PolicySwitch, 0, 1, 0, 9},
+        {SacKnight, "creatures.sacrifice.recipes", "knight", Kind::PolicySwitch, 0, 1, 0, 13},
+        {SacDwarf, "creatures.sacrifice.recipes", "dwarf", Kind::PolicySwitch, 0, 1, 0, 14},
+        {SacGiant, "creatures.sacrifice.recipes", "giant", Kind::PolicySwitch, 0, 1, 0, 15},
+        {SacWizard, "creatures.sacrifice.recipes", "wizard", Kind::PolicySwitch, 0, 1, 0, 16},
+        {SacElvenArcher, "creatures.sacrifice.recipes", "elven_archer", Kind::PolicySwitch, 0, 1, 0, 17},
+        {SacThief, "creatures.sacrifice.recipes", "thief", Kind::PolicySwitch, 0, 1, 0, 18},
+        {SacFairy, "creatures.sacrifice.recipes", "fairy", Kind::PolicySwitch, 0, 1, 0, 20},
+        {SacGuard, "creatures.sacrifice.recipes", "guard", Kind::PolicySwitch, 0, 1, 0, 25},
+        {SacMaxBileDemon, "creatures.sacrifice.maximum", "bile_demon", Kind::PolicyValue, 1, 200, 0, 3},
+        {SacMaxMistress, "creatures.sacrifice.maximum", "mistress", Kind::PolicyValue, 1, 200, 0, 4},
+        {SacMaxWarlock, "creatures.sacrifice.maximum", "warlock", Kind::PolicyValue, 1, 200, 0, 5},
+        {SacMaxDarkElf, "creatures.sacrifice.maximum", "dark_elf", Kind::PolicyValue, 1, 200, 0, 6},
+        {SacMaxGoblin, "creatures.sacrifice.maximum", "goblin", Kind::PolicyValue, 1, 200, 0, 7},
+        {SacMaxVampire, "creatures.sacrifice.maximum", "vampire", Kind::PolicyValue, 1, 200, 0, 8},
+        {SacMaxSkeleton, "creatures.sacrifice.maximum", "skeleton", Kind::PolicyValue, 1, 200, 0, 9},
+        {SacMaxTroll, "creatures.sacrifice.maximum", "troll", Kind::PolicyValue, 1, 200, 0, 10},
+        {SacMaxSalamander, "creatures.sacrifice.maximum", "salamander", Kind::PolicyValue, 1, 200, 0, 11},
+        {SacMaxFirefly, "creatures.sacrifice.maximum", "firefly", Kind::PolicyValue, 1, 200, 0, 12},
+        {SacMaxBlackKnight, "creatures.sacrifice.maximum", "black_knight", Kind::PolicyValue, 1, 200, 0, 22},
+        {SacMaxDarkAngel, "creatures.sacrifice.maximum", "dark_angel", Kind::PolicyValue, 1, 200, 0, 23},
+        {SacMaxRogue, "creatures.sacrifice.maximum", "rogue", Kind::PolicyValue, 1, 200, 0, 24},
+        {SacMaxEliteFirefly, "creatures.sacrifice.maximum", "elite_firefly", Kind::PolicyValue, 1, 200, 0, 32},
+        {SacMaxEliteGoblin, "creatures.sacrifice.maximum", "elite_goblin", Kind::PolicyValue, 1, 200, 0, 33},
+        {SacMaxEliteWarlock, "creatures.sacrifice.maximum", "elite_warlock", Kind::PolicyValue, 1, 200, 0, 34},
+        {SacMaxEliteTroll, "creatures.sacrifice.maximum", "elite_troll", Kind::PolicyValue, 1, 200, 0, 35},
+        {SacMaxEliteDarkElf, "creatures.sacrifice.maximum", "elite_dark_elf", Kind::PolicyValue, 1, 200, 0, 36},
+        {SacMaxEliteSkeleton, "creatures.sacrifice.maximum", "elite_skeleton", Kind::PolicyValue, 1, 200, 0, 37},
+        {SacMaxEliteMistress, "creatures.sacrifice.maximum", "elite_mistress", Kind::PolicyValue, 1, 200, 0, 38},
+        {SacMaxEliteSalamander, "creatures.sacrifice.maximum", "elite_salamander", Kind::PolicyValue, 1, 200, 0, 39},
+        {SacMaxEliteRogue, "creatures.sacrifice.maximum", "elite_rogue", Kind::PolicyValue, 1, 200, 0, 40},
+        {SacMaxEliteBileDemon, "creatures.sacrifice.maximum", "elite_bile_demon", Kind::PolicyValue, 1, 200, 0, 41},
+        {SacMaxEliteVampire, "creatures.sacrifice.maximum", "elite_vampire", Kind::PolicyValue, 1, 200, 0, 42},
+        {SacMaxEliteBlackKnight, "creatures.sacrifice.maximum", "elite_black_knight", Kind::PolicyValue, 1, 200, 0, 43},
+        {SacMaxEliteDarkAngel, "creatures.sacrifice.maximum", "elite_dark_angel", Kind::PolicyValue, 1, 200, 0, 44},
+        {SacMaxMaidenOfTheNest, "creatures.sacrifice.maximum", "maiden_of_the_nest", Kind::PolicyValue, 1, 200, 0, 45},
+        // The wait after a removal, by either set of rules: the next creature leaves once as many creatures (workers left
+        // out) are there again as before the last one left, or after this long. 0, the stock value: no wait.
+        {ExpelReplenishTicks, "creatures.expel", "replenish_ticks", Kind::PolicyValue, 0, 100000, 0, 0},
+        // The battle step 00503060 passes over a worker when it chooses whom to heal (stock 1: the original).
+        {SplHealImps, "spells", "heal_imps", Kind::PolicySwitch, 0, 1, 1, 0},
     }};
+
+    static_assert([] {
+        for (unsigned i = 0; i < Count; ++i)
+            if (unsigned(descriptors[i].id) != i) return false;
+        return true;
+    }(), "the descriptors stand in the order of the ids: descriptors[id] is the entry of id");
+
+    // The configurable Temple recipes as the 1.7 data holds them (Data/editor/GlobalVariables.kwd, variable id 43; the
+    // decoder of logs/investigations/temple-sacrifice-20261221), for the configuration manager and the documents: the
+    // creature each rewards and its items in their order (kind 1 a creature type, 3 a keeper spell). The game reads the
+    // loaded level's own table (CWorld +0x2E70) and matches a [creatures.sacrifice.recipes] entry by its reward.
+    struct SacrificeRecipeInfo {
+        const char *key;
+        uint8_t reward;
+        uint8_t count;
+        uint8_t kinds[3];
+        uint8_t ids[3];
+    };
+    inline constexpr SacrificeRecipeInfo sacrificeRecipes[] = {
+        {"bile_demon", 3, 2, {1, 1, 0}, {8, 8, 0}},      {"warlock", 5, 2, {1, 1, 0}, {10, 10, 0}},
+        {"mistress", 4, 2, {1, 1, 0}, {11, 11, 0}},      {"troll", 10, 2, {1, 1, 0}, {6, 6, 0}},
+        {"goblin", 7, 2, {1, 1, 0}, {5, 5, 0}},          {"salamander", 11, 2, {1, 1, 0}, {24, 24, 0}},
+        {"dark_elf", 6, 3, {1, 1, 1}, {9, 9, 12}},       {"vampire", 8, 2, {1, 1, 0}, {22, 22, 0}},
+        {"rogue", 24, 2, {1, 1, 0}, {3, 3, 0}},          {"skeleton", 9, 2, {1, 1, 0}, {4, 4, 0}},
+        {"knight", 13, 2, {1, 3, 0}, {22, 7, 0}},        {"dwarf", 14, 2, {1, 3, 0}, {7, 4, 0}},
+        {"giant", 15, 3, {1, 1, 3}, {3, 11, 8}},         {"wizard", 16, 2, {1, 3, 0}, {5, 9, 0}},
+        {"elven_archer", 17, 2, {1, 3, 0}, {6, 1, 0}},   {"thief", 18, 2, {1, 3, 0}, {4, 13, 0}},
+        {"fairy", 20, 3, {1, 1, 3}, {4, 12, 6}},         {"guard", 25, 3, {1, 1, 3}, {24, 6, 3}},
+    };
+
+    // The value table of a PolicyChoice (choiceNames).
+    constexpr unsigned choiceTable(const Descriptor &entry) { return unsigned(entry.room); }
 
     // The keeper profile's creature skill level ([attack] minimum_creature_level): bits 19 to 22 of the dword at
     // MyComputerPlayer +0x4B2 (the readers shift right by 0x13 and mask 0xF: 004FAB43, 004FF6FB, 004FF478; the writer is
@@ -1483,7 +1614,7 @@ namespace aao::behavior {
             } else if (entry->kind == Kind::PolicyCount && value == "\"all\"") {
                 setting.value = 0; // every one
             } else if (entry->kind == Kind::PolicyChoice) { // a quoted name of its table
-                const ChoiceNames table = choiceNames(entry->room); // one of two tables
+                const ChoiceNames table = choiceNames(choiceTable(*entry));
                 int index = -1;
                 for (int i = 0; i < int(table.count); ++i)
                     if (value == "\"" + std::string(table.names[i]) + "\"") index = i;

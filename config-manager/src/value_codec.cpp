@@ -131,7 +131,7 @@ namespace aaocm {
 
     std::vector<std::string> choiceValues(EntryId id) {
         std::vector<std::string> values;
-        const auto table = behavior::choiceNames(descriptorOf(id).room);
+        const auto table = behavior::choiceNames(behavior::choiceTable(descriptorOf(id)));
         for (unsigned i = 0; i < table.count; ++i) values.emplace_back(table.names[i]);
         return values;
     }
@@ -194,7 +194,7 @@ namespace aaocm {
         case Kind::PolicyChoice: value.number = 0; return value;
         case Kind::PolicyCount: value.number = 0; return value;     // "all"
         case Kind::RoomOrder:
-            // The Master Keeper's room order, the same in all nine Skirmish profiles (config/AAO_Behavior.toml).
+            // The Master Keeper's room order, the same in all nine Skirmish profiles (config/AAO_Behavior_Normal.toml).
             for (const char *name : {"treasury", "lair", "hatchery", "library", "training_room", "workshop", "prison",
                                      "torture_chamber", "temple", "graveyard", "casino", "combat_pit"})
                 value.items.push_back(int(behavior::roomByName(name)));

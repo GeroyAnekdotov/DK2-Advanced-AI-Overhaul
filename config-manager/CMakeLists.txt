@@ -1,7 +1,7 @@
 # Created and maintained by GeroyAnekdotov.
 # Copyright (c) 2026 GeroyAnekdotov.
 # Advanced AI Overhaul - Dungeon Keeper II Configuration & Launcher (Advanced_AI_Overhaul.exe): the standalone Windows
-# editor of the AAO behaviour configuration (AAO_Behavior.toml) and launcher of the game.
+# editor of the AAO behaviour configuration (AAO_Behavior_Normal.toml) and launcher of the game.
 #
 # It is compiled with the same schema and reader as the game (../src/behavior_config.h, ../src/aao_profiles.h), so it
 # can never offer a parameter the gameplay module does not support, and its validation is the game's own. The user
@@ -52,7 +52,9 @@ add_library(aaocm_core STATIC
         src/value_codec.cpp
         src/install.cpp
         src/launcher.cpp
+        src/game_start.cpp
         src/import.cpp
+        src/search.cpp
         src/wad.cpp
         src/catalog.cpp
         src/names.cpp
@@ -61,7 +63,7 @@ add_library(aaocm_core STATIC
         src/resources.cpp
 )
 target_include_directories(aaocm_core PUBLIC src "${AAO_ROOT}/src" "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(aaocm_core PUBLIC aaocm_lodepng)
+target_link_libraries(aaocm_core PUBLIC aaocm_lodepng shell32 user32)
 
 option(AAOCM_BUILD_APP "Build the application (off: the model and its tests only)" ON)
 
@@ -91,4 +93,9 @@ set_target_properties(AAO_ConfigManager PROPERTIES LINK_FLAGS "/MANIFEST:NO" OUT
 endif()
 
 add_executable(aaocm_tests tests/test_config_manager.cpp)
-target_link_libraries(aaocm_tests PRIVATE aaocm_core)
+target_link_libraries(aaocm_tests PRIVATE aaocm_core advapi32)
+# Stand-ins for the game, as itself and as a program that needs administrator rights (error 740).
+add_executable(aaocm_game_stub WIN32 tests/stub/game_stub.cpp)
+add_executable(aaocm_game_stub_admin WIN32 tests/stub/game_stub.cpp tests/stub/game_stub_admin.rc)
+set_target_properties(aaocm_game_stub_admin PROPERTIES LINK_FLAGS "/MANIFEST:NO")
+add_dependencies(aaocm_tests aaocm_game_stub aaocm_game_stub_admin)

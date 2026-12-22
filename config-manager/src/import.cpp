@@ -6,6 +6,8 @@
 #include "lang.h"
 #include "launcher.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <fstream>
 
 namespace aaocm {
@@ -14,7 +16,9 @@ namespace aaocm {
     const std::vector<ChangedDefault> &changedDefaults() {
         // Sight of Evil is off in every AAO profile.
         static const std::vector<ChangedDefault> table = {
-            {B::FnSightOfEvil, "\"native\"", B::TrnPitHeal, "0.2.0-test.33"},
+            {B::FnSightOfEvil, "\"native\"", "false", B::TrnPitHeal, "0.2.0-test.33"},
+            {B::MaxImps, "\"native\"", "15", B::SplHealImps, "0.9.7"},
+            {B::ConInitialTilesPercent, "50", "100", B::SplHealImps, "0.9.7"},
         };
         return table;
     }
@@ -25,22 +29,103 @@ namespace aaocm {
         }
     }
 
+    namespace {
+        // The value text of a key the present schema does not know, or "" when the file does not name it.
+        std::string rawValue(const ConfigDocument &document, std::string_view section, std::string_view key) {
+            std::string at;
+            for (int number = 1; number <= document.lineCount(); ++number) {
+                const LexedLine line = lexLine(document.lineText(number));
+                if (line.kind == LexedLine::Header) at = line.section;
+                else if (line.kind == LexedLine::KeyValue && at == section && line.key == key)
+                    return document.lineText(number).substr(line.valueBegin, line.valueEnd - line.valueBegin);
+            }
+            return {};
+        }
+        std::vector<std::string> listNames(const std::string &value) {
+            std::vector<std::string> names;
+            for (size_t from = value.find('"'); from != std::string::npos && value.find('[') != std::string::npos;) {
+                const size_t to = value.find('"', from + 1);
+                if (to == std::string::npos) break;
+                names.push_back(value.substr(from + 1, to - from - 1));
+                from = value.find('"', to + 1);
+            }
+            return names;
+        }
+        std::string listText(const std::vector<std::string> &names) {
+            std::string text = "[";
+            for (size_t i = 0; i < names.size(); ++i) text += (i ? ", \"" : "\"") + names[i] + "\"";
+            return text + "]";
+        }
+        bool contains(const std::vector<std::string> &names, const std::string &name) {
+            return std::find(names.begin(), names.end(), name) != names.end();
+        }
+        // Entries without a successor, or with one templeRules gives: they are not reported as unknown.
+        bool retired(std::string_view section, std::string_view key) {
+            return section == "creatures.expel.surplus_action" ||
+                (section == "creatures.sacrifice" && (key == "check_interval_ticks" || key == "ingredient_wait_ticks")) ||
+                (section == "creatures.sacrifice.recipes" && key == "imp") ||
+                (section == "prisoners" && key == "heal_from_category");
+        }
+    }
+
+    bool templeRules(const ConfigDocument &old, std::map<EntryId, std::string> &values) {
+        if (rawValue(old, "creatures.expel.surplus_action", "goblin").empty()) return false;
+        const auto entry = [&](const char *section, const char *key) {
+            const int id = findEntry(section, key);
+            return id < 0 ? std::string(nativeText) : old.valueText(EntryId(id));
+        };
+        if (old.valueText(B::SacEnabled) != "true") return true;
+        std::vector<std::string> before = listNames(old.valueText(B::ExpelAlways)), after = before;
+        for (const auto &creature : B::creatureNames) {
+            const std::string name = creature.name;
+            const std::string action = rawValue(old, "creatures.expel.surplus_action", name);
+            const std::string keep = entry("creatures.expel.keep", creature.name);
+            std::string maximum = entry("creatures.expel.maximum", creature.name);
+            if (!listNames(entry("creatures.expel.if_rooms_exist", creature.name)).empty()) {
+                if (keep == nativeText || keep == "0") {
+                    if (!contains(after, name)) after.push_back(name);
+                } else if (maximum == nativeText || std::atoi(keep.c_str()) < std::atoi(maximum.c_str())) {
+                    maximum = keep;
+                }
+            }
+            values[EntryId(findEntry("creatures.sacrifice.maximum", creature.name))] =
+                contains(after, name) ? std::string(nativeText) : maximum;
+            if (action != "\"sacrifice_only\"") continue;
+            before.erase(std::remove(before.begin(), before.end(), name), before.end());
+            values[EntryId(findEntry("creatures.expel.if_rooms_exist", creature.name))] = "[]";
+            values[EntryId(findEntry("creatures.expel.maximum", creature.name))] = std::string(nativeText);
+        }
+        values[B::ExpelAlways] = listText(before);
+        values[B::SacAlways] = listText(after);
+        return true;
+    }
+
     std::string carrySettings(const std::string &oldBytes, const std::string *oldDefault, const std::string &templateBytes,
                               CarryReport &report) {
         const ConfigDocument old = ConfigDocument::fromBytes(oldBytes);
         const ConfigDocument before = ConfigDocument::fromBytes(oldDefault ? *oldDefault : std::string());
         ConfigDocument result = ConfigDocument::fromBytes(templateBytes);
+        // The user's rules of the retired layout, when they differ from the ones that file was supplied with.
+        std::map<EntryId, std::string> moved, movedBefore;
+        if (templeRules(old, moved) && oldDefault && templeRules(before, movedBefore))
+            for (const auto &[id, value] : movedBefore)
+                if (const auto own = moved.find(id); own != moved.end() && own->second == value) moved.erase(own);
         for (int i = 0; i < B::Count; ++i) {
             const EntryId id = EntryId(i);
-            if (!old.present(id)) continue; // not named: the old file left it to its version; this version's value stands
-            const std::string value = old.valueText(id);
+            const auto rule = moved.find(id);
+            // Not named: the old file left it to its version; this version's value stands.
+            if (rule == moved.end() && !old.present(id)) continue;
+            const std::string value = rule != moved.end() ? rule->second : old.valueText(id);
             if (value == result.valueText(id)) continue;
-            if (oldDefault) {
+            if (rule != moved.end()) {
+                // carried as it is
+            } else if (oldDefault) {
                 if (before.valueText(id) == value) continue; // the user never changed it
             } else {
                 bool replaced = false;
                 for (const auto &change : changedDefaults())
-                    replaced |= change.id == id && value == change.oldValue && !old.present(change.marker);
+                    replaced |= change.id == id && value == change.oldValue && !old.present(change.marker) &&
+                        (!change.newValue || result.valueText(id) == change.newValue);
                 if (replaced) continue;
             }
             const std::string shipped = result.valueText(id);
@@ -57,12 +142,20 @@ namespace aaocm {
             }
             ++report.carried;
         }
+        // Sacrifices are not introduced into a file written before they existed, so it
+        // keeps its behaviour. The rest of their settings take this version's values, which act only with the switch on.
+        if (!old.present(B::SacEnabled) && result.present(B::SacEnabled)) {
+            const std::string shipped = result.valueText(B::SacEnabled);
+            if (shipped != "false" && shipped != "\"native\"" && result.setValueText(B::SacEnabled, "false"))
+                report.sacrificesKeptOff = true;
+        }
         // Keys of the old file that this version does not know (retired or renamed entries).
         std::string section;
         for (int number = 1; number <= old.lineCount(); ++number) {
             const LexedLine line = lexLine(old.lineText(number));
             if (line.kind == LexedLine::Header) section = line.section;
-            if (line.kind != LexedLine::KeyValue || findEntry(section, line.key) >= 0) continue;
+            if (line.kind != LexedLine::KeyValue || findEntry(section, line.key) >= 0 || retired(section, line.key))
+                continue;
             report.notes.push_back(lang::format("message.import.note_unknown_setting", {section + "." + line.key}));
         }
         const std::string bytes = result.toBytes();
@@ -98,10 +191,13 @@ namespace aaocm {
                     return lang::format("message.import.write_failed", {label, error});
             }
             ok = true;
-            if (report.notes.empty()) return lang::format("message.import.kept", {label, std::to_string(report.carried)});
+            const std::string sacrifices =
+                report.sacrificesKeptOff ? " " + lang::format("message.import.sacrifices_kept_off", {label}) : std::string();
+            if (report.notes.empty())
+                return lang::format("message.import.kept", {label, std::to_string(report.carried)}) + sacrifices;
             std::string notes;
             for (size_t i = 0; i < report.notes.size(); ++i) notes += (i ? "; " : "") + report.notes[i];
-            return lang::format("message.import.kept_left_out", {label, std::to_string(report.carried), notes});
+            return lang::format("message.import.kept_left_out", {label, std::to_string(report.carried), notes}) + sacrifices;
         }
     }
 
@@ -116,14 +212,23 @@ namespace aaocm {
             std::error_code code;
             std::string bytes, error;
             if (!fs::is_regular_file(own.defaults, code)) continue; // not an installation of this version's layout
-            if (!fs::exists(own.active, code)) { // made from the default when it is first opened: nothing to carry
-                records[key] = schemaVersion();
+            std::string oldDefault;
+            bool hasDefault = false; // the old file's own default was replaced by this version's: none is known
+            if (!fs::exists(own.active, code)) {
+                // The file of the earlier name, whose default an extracted archive did not replace. Without one the file is
+                // made from the default when it is first opened: nothing to carry.
+                const ProfileFiles earlier = legacyFiles(install.dir, profile);
+                if (earlier.active.empty() || !fs::is_regular_file(earlier.active, code) ||
+                    !readFile(earlier.active, bytes, error)) {
+                    records[key] = schemaVersion();
+                    continue;
+                }
+                hasDefault = fs::is_regular_file(earlier.defaults, code) && readFile(earlier.defaults, oldDefault, error);
+            } else if (!readFile(own.active, bytes, error)) {
                 continue;
             }
-            if (!readFile(own.active, bytes, error)) continue;
             bool ok = false;
-            // The old file's own default was replaced by this version's: none is known.
-            const std::string line = carryProfile(install, profile, bytes, nullptr, ok);
+            const std::string line = carryProfile(install, profile, bytes, hasDefault ? &oldDefault : nullptr, ok);
             std::string now;
             if (ok && readFile(own.active, now, error) && now != bytes)
                 lines.push_back(lang::format("message.import.updated", {line, schemaVersion()}));
@@ -149,8 +254,13 @@ namespace aaocm {
         std::map<std::string, std::string> records;
         for (unsigned profile = 0; profile < aao::profiles::count; ++profile) {
             const fs::path file = aao::profiles::table[profile].file;
-            const fs::path active = source / file;
-            const fs::path defaults = source / (file.stem().wstring() + L".default.toml");
+            fs::path active = source / file;
+            fs::path defaults = source / (file.stem().wstring() + L".default.toml");
+            if (!fs::is_regular_file(active, code)) // an installation of an earlier version
+                if (const ProfileFiles earlier = legacyFiles(source, profile); !earlier.active.empty()) {
+                    active = earlier.active;
+                    defaults = earlier.defaults;
+                }
             std::string bytes, oldDefault, problem;
             if (!fs::is_regular_file(active, code) || !readFile(active, bytes, problem)) continue;
             const bool hasDefault = fs::is_regular_file(defaults, code) && readFile(defaults, oldDefault, problem);
@@ -180,5 +290,94 @@ namespace aaocm {
             lines.push_back(lang::format("message.import.preferences_imported", {std::to_string(preferences)}));
         else lines.push_back(lang::text("message.import.preferences_none"));
         return true;
+    }
+
+    bool importFile(const fs::path &file, const std::string &templateBytes, std::string &bytes, CarryReport &report,
+                    std::string &error) {
+        std::string old;
+        if (!readFile(file, old, error)) return false;
+        const ConfigDocument document = ConfigDocument::fromBytes(old);
+        bool any = false;
+        for (int i = 0; i < B::Count && !any; ++i) any = document.present(EntryId(i));
+        if (!any) {
+            error = lang::text("message.import.no_settings_in_file");
+            return false;
+        }
+        bytes = carrySettings(old, nullptr, templateBytes, report);
+        if (ConfigDocument::fromBytes(bytes).validate().empty()) return true;
+        error = lang::format("message.import.result_invalid", {toUtf8(file.filename().wstring())});
+        return false;
+    }
+
+    std::string completeSettings(const ConfigDocument &source, const std::string &templateBytes) {
+        ConfigDocument result = ConfigDocument::fromBytes(templateBytes);
+        for (int i = 0; i < B::Count; ++i) result.setValueText(EntryId(i), source.valueText(EntryId(i)));
+        return result.toBytes();
+    }
+
+    bool acceptedByChecker(const Install &install, const std::string &bytes, bool &ran, std::string &output) {
+        const CheckResult check = runChecker(install, bytes);
+        ran = check.ran;
+        if (check.ran && check.exitCode != 0) {
+            output = check.output.empty() ? std::string(lang::text("ui.save.checker_no_message")) : check.output;
+            return false;
+        }
+        if (!check.ran && install.version != AAOCM_SCHEMA_VERSION) {
+            output = lang::format("ui.save.checker_missing_version", {install.version, AAOCM_SCHEMA_VERSION});
+            return false;
+        }
+        return true;
+    }
+
+    namespace {
+        // Whether `bytes` holds every setting of the source and the game accepts it.
+        bool verified(const Install &install, const ConfigDocument &source, const std::string &bytes, TransferResult &result) {
+            const ConfigDocument document = ConfigDocument::fromBytes(bytes);
+            for (int i = 0; i < B::Count; ++i)
+                if (document.valueText(EntryId(i)) != source.valueText(EntryId(i))) {
+                    result.error = lang::format("message.import.note_cannot_write",
+                                                {entryName(EntryId(i)), shortened(source.valueText(EntryId(i)))});
+                    return false;
+                }
+            for (const auto &problem : document.validate())
+                result.error += (result.error.empty() ? "" : "\n") + problem.entry + ": " + problem.reason;
+            bool ran = false;
+            result.rejected = !result.error.empty() || !acceptedByChecker(install, bytes, ran, result.error);
+            return !result.rejected;
+        }
+    }
+
+    TransferResult exportSettings(const Install &install, const ConfigDocument &source, const std::string &templateBytes,
+                                  const fs::path &file) {
+        TransferResult result;
+        bool complete = true;
+        for (int i = 0; i < B::Count; ++i) complete &= source.present(EntryId(i));
+        const std::string bytes = complete ? source.toBytes() : completeSettings(source, templateBytes);
+        if (verified(install, source, bytes, result)) result.ok = writeExportFile(file, bytes, result.error);
+        return result;
+    }
+
+    TransferResult copySettings(const Install &install, const ConfigDocument &source, unsigned target) {
+        TransferResult result;
+        if (target >= aao::profiles::count) {
+            result.error = lang::text("message.install.unknown_profile");
+            return result;
+        }
+        std::string templateBytes;
+        if (!readFile(profileFiles(install, target).defaults, templateBytes, result.error)) {
+            result.error = lang::format("message.import.default_missing", {profileLabel(target)});
+            return result;
+        }
+        const std::string bytes = completeSettings(source, templateBytes);
+        if (!verified(install, source, bytes, result)) return result;
+        result.backup = backupProfileFile(install, target, result.error).has_value();
+        if (!result.backup && !result.error.empty()) {
+            result.error = lang::format("message.import.no_backup", {profileLabel(target), result.error});
+            return result;
+        }
+        if (!writeProfileFile(install, target, bytes, result.error)) return result;
+        writeSettings({{schemaKey(target), schemaVersion()}});
+        result.ok = true;
+        return result;
     }
 }

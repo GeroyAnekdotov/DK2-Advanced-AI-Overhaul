@@ -2,6 +2,7 @@
 // Copyright (c) 2026 GeroyAnekdotov.
 #include "install.h"
 
+#include "config_document.h"
 #include "lang.h"
 #include "launcher.h"
 
@@ -127,6 +128,7 @@ namespace aaocm {
         for (unsigned i = 0; i < aao::profiles::count; ++i) {
             const fs::path file = dir / aao::profiles::table[i].file;
             if (isFile(file) || isFile(fs::path(file).replace_extension(L".default.toml"))) return true;
+            if (isFile(legacyFiles(dir, i).active)) return true; // an installation of an earlier version
         }
         return false;
     }
@@ -196,6 +198,12 @@ namespace aaocm {
         return {active, install.dir / (stemOf(profile) + L".default.toml")};
     }
 
+    ProfileFiles legacyFiles(const fs::path &dir, unsigned profile) {
+        const wchar_t *const name = aao::profiles::table[profile].legacyFile;
+        if (!name) return {};
+        return {dir / name, dir / (fs::path(name).stem().wstring() + L".default.toml")};
+    }
+
     std::vector<unsigned> offeredProfiles() {
         std::vector<unsigned> profiles;
         for (unsigned i = 0; i < aao::profiles::count; ++i)
@@ -237,6 +245,47 @@ namespace aaocm {
         return true;
     }
 
+    namespace {
+        // Writes a temporary file beside the target, flushes it, replaces the target in one step and reads it back.
+        bool replaceFile(const fs::path &target, const std::string &bytes, std::string &error) {
+            const fs::path temporary = fs::path(target).concat(L".aaocm-new");
+            {
+                const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                                FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file == INVALID_HANDLE_VALUE) {
+                    const DWORD code = GetLastError(); // before anything else can change it
+                    error = lang::format("message.install.cannot_create_file",
+                                         {toUtf8(temporary.wstring()), std::to_string(code)});
+                    return false;
+                }
+                DWORD written = 0;
+                const bool ok = WriteFile(file, bytes.data(), DWORD(bytes.size()), &written, nullptr) &&
+                                written == bytes.size() && FlushFileBuffers(file);
+                const DWORD code = GetLastError();
+                CloseHandle(file);
+                if (!ok) {
+                    DeleteFileW(temporary.c_str());
+                    error = lang::format("message.install.cannot_write_file",
+                                         {toUtf8(temporary.wstring()), std::to_string(code)});
+                    return false;
+                }
+            }
+            if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                const DWORD code = GetLastError();
+                DeleteFileW(temporary.c_str());
+                error = lang::format("message.install.cannot_replace_file",
+                                     {toUtf8(target.wstring()), std::to_string(code)});
+                return false;
+            }
+            std::string check;
+            if (!readFile(target, check, error) || check != bytes) {
+                if (error.empty()) error = lang::text("message.install.read_back_differs");
+                return false;
+            }
+            return true;
+        }
+    }
+
     bool writeProfileFile(const Install &install, unsigned profile, const std::string &bytes, std::string &error) {
         if (profile >= aao::profiles::count) {
             error = lang::text("message.install.unknown_profile");
@@ -250,52 +299,51 @@ namespace aaocm {
             error = lang::format("message.install.refused_target", {toUtf8(target.wstring())});
             return false;
         }
-        const fs::path temporary = fs::path(target).concat(L".aaocm-new");
-        {
-            const HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                            FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (file == INVALID_HANDLE_VALUE) {
-                const DWORD code = GetLastError(); // before anything else can change it
-                error = lang::format("message.install.cannot_create_file",
-                                     {toUtf8(temporary.wstring()), std::to_string(code)});
-                return false;
-            }
-            DWORD written = 0;
-            const bool ok = WriteFile(file, bytes.data(), DWORD(bytes.size()), &written, nullptr) &&
-                            written == bytes.size() && FlushFileBuffers(file);
-            const DWORD code = GetLastError();
-            CloseHandle(file);
-            if (!ok) {
-                DeleteFileW(temporary.c_str());
-                error = lang::format("message.install.cannot_write_file",
-                                     {toUtf8(temporary.wstring()), std::to_string(code)});
-                return false;
-            }
+        return replaceFile(target, bytes, error);
+    }
+
+    bool writeExportFile(const fs::path &target, const std::string &bytes, std::string &error) {
+        const std::wstring name = lower(target.filename().wstring());
+        bool own = name.ends_with(L".default.toml") || name.find(L"native-equivalent") != std::wstring::npos;
+        for (unsigned i = 0; i < aao::profiles::count; ++i) {
+            own |= name == lower(aao::profiles::table[i].file);
+            own |= aao::profiles::table[i].legacyFile && name == lower(aao::profiles::table[i].legacyFile);
         }
-        if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            const DWORD code = GetLastError();
-            DeleteFileW(temporary.c_str());
-            error = lang::format("message.install.cannot_replace_file",
-                                 {toUtf8(target.wstring()), std::to_string(code)});
+        if (!name.ends_with(L".toml") || own) {
+            error = lang::format("message.export.refused_name", {toUtf8(target.filename().wstring())});
             return false;
         }
-        std::string check;
-        if (!readFile(target, check, error) || check != bytes) {
-            if (error.empty()) error = lang::text("message.install.read_back_differs");
-            return false;
+        std::error_code code;
+        if (fs::exists(target, code)) {
+            std::string present;
+            bool settings = false;
+            if (readFile(target, present, error)) {
+                const ConfigDocument document = ConfigDocument::fromBytes(present);
+                for (int i = 0; i < behavior::Count && !settings; ++i) settings = document.present(EntryId(i));
+            }
+            if (!settings) {
+                error = lang::format("message.export.refused_file", {toUtf8(target.filename().wstring())});
+                return false;
+            }
         }
-        return true;
+        return replaceFile(target, bytes, error);
     }
 
     fs::path backupDir(const Install &install) { return install.dir / backupFolder; }
 
     std::vector<Backup> listBackups(const Install &install, unsigned profile) {
         std::vector<Backup> backups;
-        const std::wstring prefix = lower(stemOf(profile)) + L".";
+        // The backups made under the file's earlier name belong to the profile too.
+        std::vector<std::wstring> prefixes = {lower(stemOf(profile)) + L"."};
+        if (const wchar_t *const legacy = aao::profiles::table[profile].legacyFile)
+            prefixes.push_back(lower(fs::path(legacy).stem().wstring()) + L".");
         std::error_code error;
         for (const auto &entry : fs::directory_iterator(backupDir(install), error)) {
             if (!entry.is_regular_file(error)) continue;
             const std::wstring name = lower(entry.path().filename().wstring());
+            std::wstring prefix = prefixes.front();
+            for (const auto &one : prefixes)
+                if (name.starts_with(one)) prefix = one;
             // <stem>.yyyy-mm-dd_hh-mm-ss[-n].toml
             if (!name.starts_with(prefix) || !name.ends_with(L".toml") || name.size() < prefix.size() + 19 + 5) continue;
             const std::wstring stamp = entry.path().filename().wstring().substr(prefix.size(), 19);
@@ -310,7 +358,7 @@ namespace aaocm {
             backups.push_back(std::move(backup));
         }
         std::sort(backups.begin(), backups.end(), [](const Backup &a, const Backup &b) {
-            return a.path.filename().wstring() > b.path.filename().wstring();
+            return a.stamp != b.stamp ? a.stamp > b.stamp : a.path.filename().wstring() > b.path.filename().wstring();
         });
         return backups;
     }
@@ -408,27 +456,55 @@ namespace aaocm {
 
     void openFolder(const fs::path &dir) { ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 
-    fs::path chooseFolder(void *owner, const wchar_t *title) {
-        fs::path chosen;
-        IFileOpenDialog *dialog = nullptr;
-        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
-            return chosen;
-        DWORD options = 0;
-        dialog->GetOptions(&options);
-        dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-        dialog->SetTitle(title);
-        if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner)))) {
-            IShellItem *item = nullptr;
-            if (SUCCEEDED(dialog->GetResult(&item))) {
-                PWSTR path = nullptr;
-                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
-                    chosen = path;
-                    CoTaskMemFree(path);
+    namespace {
+        // What the user chose in an open or save dialog; empty when cancelled.
+        fs::path shown(IFileDialog *dialog, void *owner, DWORD extra, const wchar_t *title) {
+            fs::path chosen;
+            DWORD options = 0;
+            dialog->GetOptions(&options);
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | extra);
+            dialog->SetTitle(title);
+            if (SUCCEEDED(dialog->Show(static_cast<HWND>(owner)))) {
+                IShellItem *item = nullptr;
+                if (SUCCEEDED(dialog->GetResult(&item))) {
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+                        chosen = path;
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
                 }
-                item->Release();
             }
+            dialog->Release();
+            return chosen;
         }
-        dialog->Release();
-        return chosen;
+
+        void settingsFiles(IFileDialog *dialog) {
+            const std::wstring label = toWide(lang::text("ui.file.type"));
+            const COMDLG_FILTERSPEC types[] = {{label.c_str(), L"*.toml"}};
+            dialog->SetFileTypes(1, types);
+            dialog->SetDefaultExtension(L"toml");
+        }
+    }
+
+    fs::path chooseFolder(void *owner, const wchar_t *title) {
+        IFileOpenDialog *dialog = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return {};
+        return shown(dialog, owner, FOS_PICKFOLDERS, title);
+    }
+
+    fs::path chooseSettingsFile(void *owner, const wchar_t *title) {
+        IFileOpenDialog *dialog = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return {};
+        settingsFiles(dialog);
+        return shown(dialog, owner, FOS_FILEMUSTEXIST, title);
+    }
+
+    fs::path chooseExportFile(void *owner, const wchar_t *title, const std::wstring &name) {
+        IFileSaveDialog *dialog = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) return {};
+        settingsFiles(dialog);
+        dialog->SetFileName(name.c_str());
+        return shown(dialog, owner, FOS_OVERWRITEPROMPT, title);
     }
 }

@@ -2,7 +2,7 @@
 // Copyright (c) 2026 GeroyAnekdotov.
 #pragma once
 
-// The behaviour configuration as the text the user keeps (AAO_Behavior.toml).
+// The behaviour configuration as the text the user keeps (AAO_Behavior_Normal.toml).
 //
 // The document is the file's lines with their own line ends. Reading and writing it back without an edit gives the
 // same bytes. An edit replaces only the value of one entry inside its line (the key, the spacing and a comment after

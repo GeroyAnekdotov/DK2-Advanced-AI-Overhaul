@@ -595,6 +595,12 @@ the walker were candidates. AAO resolved it: the marks without access come from 
 failed route) and RC2 (the seam spiral's reach), not from the route start or the walker's side chooser. Verified
 statically and observed at runtime.
 
+**The first route and the walls of the Heart.** Neither the route dig nor the walker asks whether a tile belongs to the
+ring of walls around the keeper's own Heart: a gold route digs through it as through any other diggable wall. On maps that
+close the ring and give less gold than the first room costs, this is how the original keeper gets out. Verified statically.
+AAO's route planner gives a tile of that ring an extra cost instead, so that an existing way out is preferred
+(`[rooms.placement] open_heart_ring`).
+
 The keeper also knows only the four nearest seams (the deposit scan's four slots); when all four have failed, the
 nearest is tried again. AAO's corrections of RC1 to RC4 and RC6 are policy branches of the reconstructions named in the
 entries above (`[economy]`); under `"native"` every function is the original.
@@ -606,12 +612,26 @@ are in [engine mechanics: the world](engine-mechanics-world.md). Verified static
 
 - The keeper only marks tiles; Imps take the marks as work through the engine's worker job selection (`00469AF0`) and
   dig, claim and mine them in their own creature states.
+- **Where a keeper's gold is kept.** Gold is stored only on the tiles of its Treasuries and on the 16 tiles of the ring
+  of its standing Dungeon Heart; gold that finds no room stays on the floor and is not the keeper's money. The limit per
+  tile is a level value: `Obj6F2550 +0x54` for a Treasury tile and `+0x58` for a Heart tile. The standard values are
+  **3,000** for a Treasury tile and **1,000** for a Heart tile, so a Heart stores 16,000 and a keeper's whole store is
+  16,000 + 3,000 x its Treasury tiles. Status: the two fields Verified statically; the standard values from the game's
+  data (`GlobalVariables.kwd`, variables 24 and 25; that a variable's number gives its field is an inference, consistent
+  for both) and from runtime observation: keepers without a Treasury stop at exactly 16,000, and keepers with 18 and 49
+  Treasury tiles at 70,000 and 163,000. An earlier edition of this reference gave 1,000 for a Treasury tile; that was
+  wrong.
+- **A room above the store can never be started.** Room planning (`004FC690`) starts a room only while the keeper holds
+  its whole price, and a keeper never holds more than its store. A 25-tile Temple costs 75,000: with a Heart and a
+  16-tile Treasury (64,000) the price test fails for ever. The room selection (`004F93B0`) keeps choosing the first
+  missing room of the order, so the rooms after it are not built either. Status: Verified statically (both functions
+  are reconstructed and equivalence-tested); the consequence is an inference from them, not observed in play.
 - An Imp carrying gold delivers it to a store of its keeper (`00464400`): it walks the keeper's rooms, keeps the
   Treasuries (type 1) and the Heart (type 5) when it is not flagged, that have room (`004F4700`) and can be reached
   (`00471630`), and takes the one with the smallest squared straight-line distance to the room's reference tile
   (`+0x2D`, `+0x2E`). A Treasury nearer the deposit therefore receives the deliveries while it has room. The carried
   gold is moved into storage by `004F3C60` (called at `00466B5D`).
-- A Treasury tile costs 200 and stores 1,000 gold.
+- A Treasury tile costs 200 gold.
 - The player's money is reconciled from the gold stored in Treasuries and the Heart by the player tick (`004B9EC0`,
   `004B9F60`..`004B9FA4`).
 
@@ -625,7 +645,7 @@ Public sources for this chapter:
 - AAO's equivalence test: [`tests/native_ai_equivalence.cpp`](../../tests/native_ai_equivalence.cpp) and its model
   [`tests/native_ai_equivalence_model.inc`](../../tests/native_ai_equivalence_model.inc); method in
   [verification-method.md](verification-method.md).
-- AAO's configuration: [`config/AAO_Behavior.toml`](../../config/AAO_Behavior.toml) (the `[reconstruction]`,
+- AAO's configuration: [`config/AAO_Behavior_Normal.toml`](../../config/AAO_Behavior_Normal.toml) (the `[reconstruction]`,
   `[economy]` and `[expansion.route]` sections), [`src/behavior_config.h`](../../src/behavior_config.h).
 - Flame (DiaLight): the address map
   [`mapping/DKII_EXE_v170.sgmap`](https://github.com/DiaLight/Flame/blob/f6e2a3d385bf2e6e95dc70cab88aa387bb7659d9/mapping/DKII_EXE_v170.sgmap)

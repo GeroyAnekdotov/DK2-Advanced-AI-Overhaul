@@ -3,7 +3,8 @@
 This chapter collects the engine mechanics of Dungeon Keeper II that AAO's research established outside the computer
 player's own decision functions: how combat is classified and gated, how the Call to Arms banner lives and dies, how
 keeper spells are checked and cast, how torture and custody work, how doors and traps attack, how players, slots,
-alliances, the random state and an inactive window behave, how Hero Gates and their invasions are scripted, and what
+alliances, the random state and an inactive window behave, what a statistics display can read of a keeper and how it
+can draw over the frame, how Hero Gates and their invasions are scripted, and what
 the eight original cheat codes do. It is organised by theme. Each finding states what the engine does, the addresses or
 data involved, its evidence status and its provenance.
 
@@ -32,10 +33,11 @@ special map rooms in [engine-mechanics-world.md](engine-mechanics-world.md).
 | [2. Call to Arms](#2-call-to-arms) | banner object type 10, `004BDDA0`, `004BDFC0`, `004FEFC0`, `005136E0`, `0049C2A0` |
 | [3. Spells, torture and custody](#3-spells-torture-and-custody) | `004BAFA0`, `0050DD60`, `004BBA40`, `004BBF90`, `004BBD30`, `004BE390`, `00517800`, `0047B590`, `004B2CE0`, `004E8210`, `00454110` |
 | [4. Doors and traps](#4-doors-and-traps) | `004A5070`, door arm `004A6186`–`004A6469`, `004AA440`, `004A9617`, `004B32A0`, `004AE120` |
-| [5. Players and matches](#5-players-and-matches) | `004B8640`, `0050C800`, `004BB800`, `004B9EC0`, `004F85F0`, `004BE630`, `004BF3D0`, `004BF390`, `0051DC90`, `005558D0`, `0059D760`, `005090C0` |
+| [5. Players and matches](#5-players-and-matches) | `004B8640`, `0050C800`, `004BB800`, `004B9EC0`, `004F85F0`, `004BE630`, `004BF3D0`, `004BF390`, `0051DC90`, `005558D0`, `0059D760`, `005090C0`, `004D9A60`, `004BE070`, `0050F830`, `005B5BE0` |
 | [6. Hero Gates, hero parties and gate collapse](#6-hero-gates-hero-parties-and-gate-collapse) | `004B0D70`, `004B07E0`, `00519980` |
 | [7. Special map rooms a keeper owns](#7-special-map-rooms-a-keeper-owns) | room types 18–24, 26 |
 | [8. The original cheat codes](#8-the-original-cheat-codes) | `0040A600`, `0040A680`, `0040A760`, table `0068F550` |
+| [9. Temple sacrifices](#9-temple-sacrifices) | `00472930`, `004F1600`, `004F1660`, `004F1780`, `005133A0`, `0049F600`, `00454110`, recipes `CWorld +0x2E70` |
 | [Appendix: game data tables](#appendix-game-data-tables) | creature type ids, keeper spell ids and costs, thing types, special objects |
 
 ---
@@ -73,6 +75,17 @@ original machine code.
   attack target (`+0x3F9`, 12 bits of a thing tag, read through `0048F390`) does: a sparring fighter holds its partner's
   tag, a creature of the same keeper. The Pit prefers a hostile creature standing on its floor as the opponent
   (`004D81F0`); such a fighter's target belongs to another player. Status: Verified statically.
+- **Floor and rim.** Only the tiles whose eight neighbours belong to the same Pit are fighting floor (`00454110`): a
+  5 × 5 Pit has a floor of 3 × 3. A creature dropped on the floor becomes a fighter (`00457A70`: state flag `0x8000`,
+  state `0x8B`), one dropped on the rim a spectator (`0x8E`). Status: Verified statically.
+- **How a fighter gets its opponent.** `00457B40` asks `004D8100`: among the conscious fighters on the floor below
+  level 8 (stock value at `006F2976`) it takes an enemy first, otherwise any other, always the nearest by straight
+  distance. There is no radius, no line-of-sight test, no test of melee or ranged and none whether that fighter already
+  spars. `0048F390` then orders both against each other, so a newcomer takes the nearest fighter away from its partner.
+  Status: Verified statically.
+- **Spells in the Pit.** A shot cast in the Pit belongs to the good player (`004989F7`), so it can hit every fighter of
+  the keeper but its caster; Grenade and Hail Storm reach 2 tiles, Gas Cloud and Gas Missile 1, the others only their
+  target. Damage is 25/128 (19.5 %) of the normal. Status: Verified statically.
 - **Hand routines leave fighting and sparring creatures alone.** The routines that move creatures by hand skip a
   creature in state group `0x16`, sparring included: the Call to Arms recruit walk (`004BDEB8`), the attack response
   (`004FE4CF`), the training moves (`004FF790`, `004FF946`) and the wounded retreat (`004FF371`, `004FF431`). The
@@ -484,9 +497,9 @@ Status: Verified statically. Cross-references:
     Knights, Salamanders, a Warlock, a Bile Demon, levels 1 to 8), its health falling between samples; all five
     recorded conversions were Dark Mistresses, whose health stays constant under torture; a Bile Demon healed twice
     by Heal converted.
-- **Inference.** Healing a tortured prisoner lengthens its survival, but every pass of the threshold is also a death
-  roll (`Obj6F2550 +0x49D` per cent), so healing makes a conversion likely, never certain.
-- **Open.** The stock values of `Obj6F2550 +0x40`, +0x49D and the per-type torture data; the exact removal path of a
+- **The death roll is 0 in the stock data** (`Obj6F2550 +0x49D`, `006F29ED`): a prisoner dies of the torture's damage, and
+  one kept alive to the threshold converts. Healing therefore decides the outcome. Status: Verified statically.
+- **Open.** The stock value of `Obj6F2550 +0x40` and the per-type torture data; the exact removal path of a
   prisoner without health; whether the hero player's creatures are held the same way.
 
 Cross-reference:
@@ -805,6 +818,50 @@ These are facts of the Flame integration platform, not of the EXE, found while i
 | `0047B5FD` | torture state tick `0047B590` | Crash Observed at runtime; cause **Inference** | `C0000005` reading a NULL room in the room-owner compare (3.4); the caller chain is the creature state tick inside `CWorld::tick`, not the computer player. The creature was the keeper's own Vampire standing in state 131 in its own Torture Chamber, losing about 2.6 health per tick, its health running out at about the crash tick. **Inference:** the room link was cleared inside the damage call when the Vampire's health ran out (death or resurrection). How an own creature entered torture is not mapped; the earlier AAO line in which it occurred dropped creatures by hand. |
 | `00591520` | `CEngineSurfaceScaler::convertCopyFrom` (`005914E0`) | Crash Observed at runtime | With the engine released (5.8) while an inactive match kept ticking, a Workshop effect created a dynamic mesh through `CPCEngineInterface::createCPhysicalThing` (`0059D380`); its texture was not cached, so Flame's `MyCESurfHandle::loadPrescaled` called `convertCopyFrom`, which read through the cleared scaler surface (`mov edx,[ecx]`, `ecx = [00792D49] = 0`). Occurred in AAO's background execution mode; the native network-game path shares the latent risk (not observed). |
 
+### 5.11 Keeper statistics: Heart health, territory and colour
+
+What a statistics display can read of each keeper, and how the game itself computes it. AAO's Observer HUD reads
+exactly these values and writes none of them.
+
+- **Dungeon Heart health.** The Heart's hit points belong to an object of type `0x0D` that the Heart room places. The
+  native Heart routines find it by walking the room's list of placed objects (`CRoom +0x0E`, each object linked to the
+  next through its word at `+0x12A`) and compute `health × 100 / maximum` with a signed division, where `health` is the
+  object's `+0x40` and `maximum` is the global dword `006F294B` (`Obj6F2550 +0x3FB`): `CRoom::tickDungeonHeart`
+  `004D9A60` (the warnings at 50% and 10%, from `004D9AB8`), the room's information text `004E9250` (`004E9422`) and
+  `004DA328`. The maximum is written from global variable `0xAE` of the level at `0051CB92`, and the Heart's
+  regeneration stops at it (`004D9F2D`). The room's own byte `CRoom +0x35`, which Flame's address map names `health`,
+  is not the Heart's hit points. Status: Verified statically.
+- **Territory.** `CPlayer +0xB3F` (Flame: `dungeonArea`) is changed only by `004BE070`, which adds its argument, and
+  its only callers are inside the tile-owner setter `004559D0`: −1 for the former owner (`00455A07`) and +1 for the
+  new one (`00455AA5`). The same setter adjusts the player's mana gain by the tile's terrain. The value is therefore the
+  number of map tiles the player owns. Status: Verified statically.
+- **Player colour.** `004C04C0` fills a table at `006E5058`: 8 player numbers × 3 variants × 4 bytes (red, green, blue,
+  `0xFF`). `CWorld::fun_50F830` (`0050F830`, world virtual `+0x290`) takes a player tag and a variant, reads the
+  player's number (`CPlayer +0x10FC`) and returns that entry; a number above 7 gets the entry of number 1. Variant 0:
+  0 black, 1 (191, 213, 224), 2 white, 3 red (230, 50, 50), 4 blue (50, 78, 230), 5 green (50, 230, 51), 6 yellow
+  (226, 230, 50), 7 purple (230, 50, 212); variants 1 and 2 are darker shades. Status: Verified statically by AAO;
+  described earlier by Netherhold
+  ([audit of OpenKeeper pull requests 1366–1400](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/openkeeper-pr-audit-1366-1400.md)).
+- **Other values** used with these: gold `CPlayer +0x7E`, mana `+0x82`, status `+0x19A` (5.4), name `+0xEEA` (32 wide
+  characters), the creature list from `+0x6`; a creature is a worker (an Imp, for a keeper) when bit 0 of its
+  definition's `+0x686` is set, as the native readiness test reads it (`004FAB3B`).
+
+### 5.12 Drawing over the frame
+
+- **Where the frame is.** The 3D engine is initialised on the window's current off-screen surface (Flame's
+  reconstruction of the `CPCEngineInterface` initialisation passes `MyWindow::getCurOffScreenSurf()`: the window test's
+  surface in a window, `0079D364` in full screen), and the software engine locks that surface to write each frame.
+  That reconstruction was not compared with the machine code by AAO.
+- **The lock.** `005B5BE0` (Flame: `MyDdSurfaceEx_resolveDesc`) locks a surface wrapper with
+  `IDirectDrawSurface::Lock` (vtable `+0x64`) and `DDLOCK_WAIT`, adding `DDLOCK_NOSYSLOCK` when byte `0079D3F4` is
+  set; on `DDERR_SURFACELOST` it restores the surface (`005B5460`) and tries again. On success `005B80F0` writes the
+  locked description into the wrapper (`+0x28`): the red, green and blue masks, the bit count, the pixel pointer, width,
+  height and pitch. `005B5C90` unlocks. The native screenshot locks the off-screen surface the same way, after the
+  frame is drawn and before it is presented. Status: Verified statically (the lock and unlock functions).
+- **One count per drawn scene.** `0076520C` is incremented at the end of the scene drawing `00575780` (`005759D2`–
+  `005759E2`), its only writer; a display drawn over the frame can use it to draw once per scene. Status: Verified
+  statically.
+
 ---
 
 ## 6. Hero Gates, hero parties and gate collapse
@@ -995,6 +1052,145 @@ Status: Verified statically. AAO's Cheats & Sandbox has the game module call `ap
 original's ([source](../../src/cheats.h), [implementation](../../src/cheats.cpp)). Names: Flame's map (DiaLight).
 Cross-reference:
 [Netherhold record 0040A760](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/functions/0040A760.md).
+
+---
+
+## 9. Temple sacrifices
+
+A creature dropped by the Hand of Evil on a Temple's pool, or a keeper spell offered there, is an offering. The Temple
+remembers its last three offerings, and when they end in one of the recipes of the game data, the recipe's reward
+appears in the Temple. The original computer player has no logic of its own for it.
+
+**Recipes: the game data.** `Data\editor\GlobalVariables.kwd` holds the recipes as variable id 43, 16 bytes each: the id
+(4 bytes), three items of (type byte, id byte), the reward type (byte), a speech value (byte) and the reward value (4
+bytes). Item types: 1 creature, 2 object, 3 keeper spell. Reward types: 1 creature, 2 object, 3 gold, 4 mana; the 1.7
+data use 1 and 2 only. 1.7 ships 44 recipes; no map file of the 66 original maps adds one. At a level's start the world
+copies them into `CWorld +0x2E70` (128 records of 34 bytes; count byte `+0x731B`; appended by `0050F7E0`, reset by
+`00509C2E` and `00513AF2`). Status: Verified statically (data and code).
+
+| # | Offerings, in order | Reward |
+|---|---|---|
+| 1 | Vampire, Vampire | Bile Demon |
+| 2 | Troll, Troll | Warlock |
+| 3 | Salamander, Salamander | Mistress |
+| 4 | Dark Elf, Dark Elf | Troll |
+| 5 | Warlock, Warlock | Goblin |
+| 6 | Rogue, Rogue | Salamander |
+| 7 | Skeleton, Skeleton, Firefly | Dark Elf |
+| 8 | Black Knight, Black Knight | Vampire |
+| 9 | Bile Demon, Bile Demon | Rogue |
+| 10 | Mistress, Mistress | Skeleton |
+| 11 | Guard, Mistress | Black Knight |
+| 12 | Black Knight, Warlock, Firefly | Imp |
+| 13 | Black Knight, spell Turncoat | Knight |
+| 14 | Goblin, spell Create Imp | Dwarf |
+| 15 | Bile Demon, Salamander, spell Tremor | Giant |
+| 16 | Warlock, spell Inferno | Wizard |
+| 17 | Dark Elf, spell Sight of Evil | Elven Archer |
+| 18 | Mistress, spell Create Gold | Thief |
+| 19 | Vampire, Guard, spell Heal | Monk |
+| 20 | Mistress, Firefly, spell Thunderbolt | Fairy |
+| 21 | Rogue, Dark Elf, spell Call to Arms | Guard |
+| 22–37 | Imp, then one of Bile Demon, Giant, Warlock, Dark Elf, Salamander, Mistress, Fairy, Skeleton, Troll, Black Knight, Thief, Guard, Knight, Wizard, Rogue, Elven Archer | a crate, in that order: Gas, Boulder, Sentry, Alarm, Fireburst, Lightning, Freeze, Fear, Trigger and Spike traps; Wooden, Braced, Steel, Magic and Secret doors; Barricade |
+| 38 | Monk, Monk, Monk | special Mana Boost |
+| 39 | Thief, Thief, Thief | special Increase Gold |
+| 40 | Dwarf, Dwarf, Mistress | special Make Safe |
+| 41 | Mistress, Mistress, Fairy | special Make Happy |
+| 42 | Black Knight, Black Knight, Dark Elf | special Make Unhappy |
+| 43 | Bile Demon, Dark Elf, Mistress | special Receive Imps |
+| 44 | Bile Demon, Giant, Guard | special Stun Imps |
+
+No recipe rewards a keeper spell: spells are ingredients only.
+
+**The pool.** A Temple (room type `0xD`) tile all eight of whose neighbours belong to the room (map element byte `+0xC`
+`0xFF`) is a pool tile: a 3 × 3 Temple has one, a 5 × 5 Temple nine. `MyMapElement::sub_454110` (`00454110`) returns 1
+for exactly these tiles of a Temple. The furnishing `004F1240` puts the rim objects on them and, on a pool tile whose
+eight neighbours are pool tiles (a 5 × 5 Temple and larger), the hand idol. The navigation test `0040F6B0` leaves pool
+tiles out, so a creature does not walk in by itself. Status: Verified statically; that only a drop makes an offering is
+Inference.
+
+**A creature offered.** A dropped creature lands in its keeper state `0046EAB0`; on a room tile `CCreature::fun_4E8DA0`
+gives it the room definition's drop state (room definitions at `006A1E9F`, 41 bytes each: for the Temple `+0x19` =
+`0x65` for the keeper's own creatures, `+0x1D` = `0x65` for another player's, such as a prisoner). State `0x65` runs
+`00472930`:
+
+1. it asks that the creature stands in a Temple (`00453A20`, `0xD`);
+2. on ground with a height (`004545C0` non-zero; Inference: the rim, not the pool) a creature whose owner owns the Temple
+   goes to state `0x67`, prayer;
+3. otherwise the creature is offered: `CRoom::sub_4F1600(1, creature type +0x36F, level +0x403)` records it, a sound
+   plays, its flags `+0x3E6` lose `0x20` and gain `0x40`, and its virtual slot `+0x20` is called. That slot is
+   `setHealth0` (`004B2AD0`); the creature collection tick (`004B7830`) then removes it (`removeCreature` `004B7A20` →
+   `CCreature::_reset` `00487C70`): it leaves its owner's list, its owner's counter `+0x173` is not raised (flag `0x40`),
+   and a Portal arrival gives its place back (see [The Portal limit](#9-temple-sacrifices) below). **The creature is
+   consumed before any recipe is tested;**
+4. the recipes are tested (`004F1660` for each record); the first that matches is paid (`004F1780`); without a match the
+   world posts message `0x47` to the Temple's owner.
+
+No test of the creature's owner, mood, health or keeper kind exists in `00472930`, `004F1600`, `004F1660` or `004F1780`.
+Status: Verified statically.
+
+**An object offered.** `CObject::state4_49F600` records an object lying on a pool tile as `(2, object type)`; an object
+with data flag `+0xF4 & 0x40` (gold) is not recorded and message 7 follows. Status: Verified statically.
+
+**A spell offered.** Game action `0x87` (registered at `006A5634`, handler `005133A0`) records `(3, spell id)` for the
+room at the action's world position. Its only emitter is the player interface: `CDefaultPlayerInterface::handleLeftClick`
+(`00408A9F`, `00408B60`) emits it **instead of the cast** when a spell is selected and the clicked tile is a Temple
+interior tile. Before it, the interface requires the spell's cost (`004BE560`) to be within the keeper's mana
+(`004C1740`); the Temple branch requires a pool tile of a Temple and tests neither the Temple's owner nor the spell's
+research state. **Nothing is charged**: the interface only pushes the action, and the handler calls only `getRoom`,
+`004F1600`, `004F1660`, `004F1780` and the message queue, with no mana, owner, room-type, research or availability test.
+Status: Verified statically (a runtime confirmation is open).
+
+**Matching.** Each Temple keeps a ring of three offerings (`CRoom +0x49`, 3 × 6 bytes; newest slot `+0x5B`, next slot
+`+0x5C`, count `+0x5D`, at most 3). `004F1660` takes the recipes in data order and the first match wins: it needs at
+least as many offerings as the recipe has items, and the i-th newest offering must equal the recipe's item N−1−i in type
+and id. **The order is exact, only the newest N offerings count, and the level is never compared.** A miss keeps the
+ring: the offering stays and can complete a later recipe. Status: Verified statically. AAO's own model of the record
+(`004F1600`: the slot written, the next slot `(slot − 1) mod 3`, the count at most 3) and of the match (`004F1660`)
+agrees with the machine code on random rings and recipes (equivalence test, 0 differences).
+
+**The reward (`004F1780`).** The ring is cleared first. The reward's place is drawn: `CRoom::fun_4E4D90` (`004F1792`)
+takes one value from the game's random generator (`randomInt` `005558D0`, at `004E4DC3`), takes that tile of the room's
+tile list and steps on while the tile is a pool tile, so the reward appears at a **random non-pool tile** of the Temple,
+not at the drop point. Jump table `004F1928`: (1) a creature, `createCreature2(type, the Temple's owner, that tile)`,
+raised (`0048B120`) to max(1, the integer average of the offered creatures' levels), at most 10, state `0x6A`; (2) an
+object, `createObject`, owned by the **neutral player**; (3) gold, `CPlayer::moneyRoom_4BA420`; (4) mana,
+`CPlayer::addMana` and the player's statistic `+0x10EE`. Then the room's effect plays and message `0x47` carries the
+recipe's speech value. There is **no punishment** (a wrong offering only loses the creature) and **no timer or
+cooldown**: the counters `+0x5E` and `+0x5F` of the Temple's tick drive its effects only. Every reward draws one random
+value, whatever its kind; the offerings themselves (`004F1600`, `004F1660`) draw none. Status: Verified statically.
+
+**Known defect.** For a creature reward `004F1660` divides the level sum by the number of creature items
+(`idiv` at `004F1749`); a recipe rewarding a creature without any creature item would divide by zero. No 1.7 recipe is
+such. Status: Verified statically.
+
+**The Portal limit.** The Portal limit counts only creatures with state flag `+0x3E6 & 2`, set by the Portal spawn alone
+([Engine mechanics of the world, 4.4](engine-mechanics-world.md#44-the-portal-creature-limit)). A creature reward is made
+by `createCreature2` (`004F1805`), so **it never counts against the limit**, and it takes nothing from the creature pool.
+An offered Portal arrival gives its place back when it is removed, and its type's pool record gets one back; an offered
+Imp, hero, Graveyard Vampire, Skeleton or earlier reward gives nothing back. So two Portal Trolls offered for a Warlock let
+two more creatures come through the Portal, and the Warlock is outside the limit. Unlike a Portal expulsion (which sets
+the type's entrance modifier, `004DC7E0`), an offering does not keep the type from coming again. Status: Verified
+statically.
+
+**The original computer player.** It never emits action `0x87` and has no recipe logic. It drops creatures in a Temple
+only on its angry-creature disposal (`004F9520`, Temple slab method and fallback; see [creatures.md](creatures.md)) and on
+its prisoner step (`005006D0`, value 3), whose Temple centre is a pool tile of a 3 × 3 or 5 × 5 Temple, so those drops
+are offerings (Inference, strong). The Master Keeper preset enables neither. The drop decides nothing in the engine: the
+landing state does, so a drop by the computer player's hand is treated as a human's (Inference, strong; no keeper-kind
+test was found). The interface's own drop test `CDefaultPlayerInterface::checkAllowToDrop` (`0040D8F0`) is not on a
+computer player's path; among others it refuses a creature with `+0x3EA & 0x100` on Prison, Temple and Combat Pit
+interior tiles. Status as stated.
+
+**Open.** A runtime confirmation of the whole chain (a computer player's drop, a miss, the count dropping in the same
+tick, the reward's level and tile, a spell offered without mana); whether the spell panel lets a spell that is
+researchable but not researched be selected and offered; how the Skirmish setting `max_creatures` relates to creatures
+outside the Portal limit; what a drop on a 5 × 5 Temple's idol tile does; the meaning of value 4 in a map's room
+availability; the speech values of message `0x47`.
+
+Provenance: AAO's reading of the machine code and the 1.7 data. Netherhold describes the same mechanics
+([record](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/sacrifice.md));
+the statements above stand on AAO's own verification, and agree with it. Names: Flame's map (DiaLight).
 
 ---
 

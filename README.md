@@ -8,18 +8,18 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 
 ## Download
 
-**[⬇ Download Advanced AI Overhaul 0.9.3](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.3/DK2_Advanced_AI_Overhaul_0.9.3.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
+**[⬇ Download Advanced AI Overhaul 0.9.7](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.7/DK2_Advanced_AI_Overhaul_0.9.7.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
 
 ![The AAO launcher: settings of the AAO - Normal profile](images/launcher.png)
 
 ## What the computer Keepers do better
 
 - **Economy.** They mine gold and gem seams sensibly, build a Treasury next to distant mines and keep their Imps on the work that matters.
-- **Dungeon building.** They build compact dungeons around the Heart in a sensible order. They repair and enlarge their rooms and put Guard Rooms where enemies come in.
+- **Dungeon building.** They build compact dungeons around the Heart in a sensible order. They repair, rebuild and enlarge their rooms, reconnect the ones that were cut off, and put Guard Rooms where enemies come in.
 - **Expansion.** They go after Portals, gem seams, Mana Vaults, magic items and neutral creatures, and wait until their army is ready before taking on a guarded one. They build bridges over water and lava and break through doors and traps on the way.
-- **Creatures.** They rescue unconscious creatures and trapped Imps, pull wounded fighters out of the Combat Pit, keep an eye on hunger, pay and mood, and convert the prisoners worth keeping.
+- **Creatures.** They rescue unconscious creatures and trapped Imps, pull wounded fighters out of the Combat Pit, keep an eye on hunger, pay and mood, and convert the prisoners worth keeping. Unwanted creatures leave a few at a time, or are offered in the Temple for better ones.
 - **Training and research.** They prefer the Combat Pit, train up to a target level and research the spells and rooms they need.
-- **Attacks.** They gather the army before an attack, drop it at the front with the Hand of Evil and send reinforcements. They use Call to Arms where the fighting is. When a battle is lost they pull back instead of sending in more creatures, then rebuild and come back.
+- **Attacks.** They take on one enemy at a time. They gather the army before an attack, drop it at the front with the Hand of Evil and send reinforcements. They use Call to Arms where the fighting is. When a battle is lost they pull back instead of sending in more creatures, then rebuild and come back.
 - **Fair play, if you want it.** The original AI's built-in advantages, such as free room tiles and free creature levels, can be switched off.
 
 ## Keeper profiles
@@ -32,15 +32,15 @@ Pick a profile for each computer opponent in the Skirmish lobby. Different oppon
 
 ## The launcher
 
-`Advanced_AI_Overhaul.exe` starts the game and lets you change more than 450 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. The launcher also sets the display mode, window size, resolution and sound.
+`Advanced_AI_Overhaul.exe` starts the game and lets you change more than 450 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. The launcher also sets the display mode, window size, resolution and sound.
 
-Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view, start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
+Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view and a live overview of every Keeper (F11 shows or hides it), start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
 
 **Cheats & Sandbox** gives you the original Dungeon Keeper II cheats for your own single-player games: extra gold and mana, reveal the map, level 10 creatures, unlock rooms, traps, doors and spells, or win the level. Use them right away, put them on Ctrl+Alt hotkeys, or apply them at the start of every match. AAO runs the game's own cheat routine, so the effects are the original ones. Cheats are off unless you switch them on, never work in network games or AI vs AI matches, and do not change the computer Keepers.
 
 ## Installation
 
-1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.3/DK2_Advanced_AI_Overhaul_0.9.3.zip) `DK2_Advanced_AI_Overhaul_0.9.3.zip`.
+1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.7/DK2_Advanced_AI_Overhaul_0.9.7.zip) `DK2_Advanced_AI_Overhaul_0.9.7.zip`.
 2. Extract the whole archive into your Dungeon Keeper II folder, where `DKII-DX.exe` is, keeping its folders. Allow it to replace `patch.dll`.
 3. Start `Advanced_AI_Overhaul.exe` and select **Launch game**.
 4. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
@@ -61,9 +61,11 @@ If you already use Flame or another mod, back up your game folder first.
 
 - Only computer Keepers in Skirmish use AAO. The campaign, My Pet Dungeon and multiplayer keep the original computer players.
 - In AAO - Normal and AAO - Easy the computer does not place traps and doors by itself, and does not cast Sight of Evil, which used up much of its mana. Both can be switched back on in the launcher.
+- In 0.9.7 a Keeper can stop building when the next room costs more gold than it can store. With the supplied AAO - Normal settings this can happen at the Temple until the Keeper has a second Treasury. A Treasury of 20 tiles or more avoids it; see the [release notes](RELEASE_NOTES.md#known-limitation-rooms-that-cost-more-than-the-keeper-can-store). A hotfix (0.9.8) is on its way.
 - My Keeper's "Original" values are the Master Keeper's. A map that gives its computer players other values may play differently.
 - The game's menus only work reliably at 640 × 480, so the launcher offers no larger menu size. The gameplay resolution is up to you.
 - The recommended maximum full screen resolution is **1920 × 1440** (4:3), the highest we tested that shows the whole interface. Above it the bottom of the in-game panel is partly cut off. 4K (3840 × 2160) starts, but is not stable: the game can crash during play in Flame's software renderer, whose texture cache runs out. This happens with Flame alone as well.
+- If Windows is set to run the game as administrator, the launcher asks for the rights with the usual Windows prompt when it starts the game.
 - GOG Galaxy's Verify / Repair restores the game's own `patch.dll`, which turns AAO off until you extract the archive again.
 - Some plans in progress are not stored in saved games. After loading, the Keeper simply starts them again.
 - AAO has been tested on a limited set of Skirmish maps, so results on other maps may differ.
