@@ -23,14 +23,25 @@
 // decisions are made inside the reconstructed native functions.
 
 #include "economic_stability.h"
+#include "aao_core.h"
+#include "memory_file.h"
 #include "ai_diagnostics.h"
 #include "native_ai_model.h"
+#include "strategy_view.h"
 
+#include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <iterator>
+#include <string>
+#include <system_error>
 #include <vector>
 #include <dk2/CWorld.h>
 #include <dk2/MyComputerPlayer.h>
+#include <dk2/computer_player_flags.h>
 #include <dk2/entities/CCreature.h>
 #include <dk2/entities/CPlayer.h>
 #include <dk2/entities/data/MyTerrainDataObj.h>
@@ -167,6 +178,23 @@ namespace {
         // [defence] blocking_response_to_threat_fix: the creatures the attack response passes over.
         Memory::BlockedResponders blockedResponders{};
         Memory::PrisonerHeals prisonerHeals{};
+        // The strategy view (strategy_view.h): what the last guarded test and the last attack readiness count compared,
+        // copied by their reports before the report's own rate limit. Presentation only: written here, read by
+        // aao::economy::strategyView, and by no decision.
+        struct Probe {
+            bool guardedKnown = false, guardedReady = false;
+            uint8_t guardedKind = 0; // Memory::Objective; 0 a gold route
+            unsigned guardedTick = 0;
+            Memory::GuardedArmy guarded{};
+            bool attackKnown = false, attackVerdict = false;
+            unsigned attackTick = 0, attackReady = 0, attackMinimum = 0;
+            // Why the army waits, as the army step reported it last (ARMY_WAITS cause=...).
+            struct Wait {
+                bool known = false;
+                unsigned tick = 0;
+                char cause[24] = {};
+            } armyWait;
+        } probe;
         std::array<Report, 48> reports{};
     };
 
@@ -312,6 +340,7 @@ namespace {
             case Memory::Ineligible::GuardedNotReady: return "GUARDED_NOT_READY";
             case Memory::Ineligible::NoRoute: return "NO_ROUTE";
             case Memory::Ineligible::NoSafeSide: return "NO_SAFE_SIDE";
+            case Memory::Ineligible::AlliedLand: return "ALLIED_LAND";
         }
         return "UNKNOWN";
     }
@@ -613,6 +642,18 @@ namespace {
                    bool limited, unsigned key) override {
             Keeper *const keeper = keeperOf(computer);
             if (!keeper) return;
+            // The Strategy Inspector's probe: the cause the army step names for its wait, kept whether or not the
+            // record is written (the rate limit below, the diagnostics mode).
+            if (!std::strcmp(reason, "ARMY_WAITS")) {
+                if (const char *cause = std::strstr(fields, "cause=")) {
+                    Keeper::Probe::Wait wait;
+                    wait.known = true;
+                    wait.tick = tickOf(computer);
+                    cause += 6;
+                    for (unsigned i = 0; i + 1 < sizeof(wait.cause) && cause[i] && cause[i] != ' '; ++i) wait.cause[i] = cause[i];
+                    keeper->probe.armyWait = wait;
+                }
+            }
             unsigned suppressed = 0;
             if (limited) {
                 unsigned code = 2166136261u;
@@ -844,6 +885,11 @@ namespace {
                               unsigned devices, const GuardedArmy &army, bool ready, const DeviceTally &tally) override {
             Keeper *const keeper = keeperOf(computer);
             if (!keeper) return;
+            keeper->probe.guardedKnown = true; // the strategy view: every judgment, whatever the record's rate
+            keeper->probe.guardedReady = ready;
+            keeper->probe.guardedKind = uint8_t(kind);
+            keeper->probe.guardedTick = tickOf(computer);
+            keeper->probe.guarded = army;
             unsigned suppressed = 0;
             if (!reportDue(*keeper, ready ? GuardedPortalReady : GuardedPortalWaits, y << 16 | x, tickOf(computer),
                     suppressed)) return;
@@ -981,6 +1027,11 @@ namespace {
                              unsigned unavailable, unsigned expelPending, unsigned minimum, bool verdict) override {
             Keeper *const keeper = keeperOf(computer);
             if (!keeper) return;
+            keeper->probe.attackKnown = true; // the strategy view: every count, whatever the record's rate
+            keeper->probe.attackVerdict = verdict;
+            keeper->probe.attackTick = tickOf(computer);
+            keeper->probe.attackReady = ready;
+            keeper->probe.attackMinimum = minimum;
             unsigned suppressed = 0;
             const bool changed = !keeper->readinessKnown || keeper->readinessVerdict != verdict;
             if (!reportDue(*keeper, AttackReadiness, unsigned(verdict), tickOf(computer), suppressed) && !changed) return;
@@ -1496,11 +1547,508 @@ namespace {
     };
 
     KeeperMemory keeperMemory;
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // The memory file of a saved game (memory_file.h): which parts of a keeper's memory it holds, field by field.
+    //
+    // Held: what a keeper decided or learned and cannot read from the world again (the objective and the attack route it
+    // runs, its primary opponent, the hold after a retreat, the rooms it lost and the rooms as it saw them whole, the
+    // captured rooms it has judged, the sites and objectives that failed, the Temple exchange under way). Not held: what
+    // the next look finds again within its own interval (the watch lists of creatures, the army's and a door breach's
+    // steps, the planned path of a route, the counters of the match and everything written for the records only).
+    //
+    // A field keeps its id for good; a retired field's id is not used again. A section whose meaning changes gets a new
+    // version and is then read by no other version: its part of the memory starts empty.
+    // ---------------------------------------------------------------------------------------------------------------
+    using Archive = aao::memfile::Archive;
+    using Dev = Memory::Development;
+
+    enum Section : uint16_t {
+        GoldSection = 1, ConstructionSection, ExpansionSection, MilitarySection, RoomsSection, CreaturesSection,
+    };
+    constexpr uint32_t sectionVersion = 1;
+    constexpr uint16_t stampRecord = 1, keeperRecord = 100; // keeperRecord + the keeper's number
+    constexpr size_t memoryFileLimit = 8u << 20, saveFileLimit = 64u << 20;
+
+    void describeFailed(Archive &a, Failed &f) {
+        a.value(1, f.used); a.value(2, f.x); a.value(3, f.y); a.value(4, f.tick); a.value(5, f.hold);
+    }
+    void describeFailedObjective(Archive &a, FailedObjective &f) {
+        a.value(1, f.used); a.value(2, f.kind); a.value(3, f.x); a.value(4, f.y); a.value(5, f.tick); a.value(6, f.hold);
+    }
+    void describeRing(Archive &a, recon::SacrificeRing &ring) {
+        a.groups(1, ring.slots, [](Archive &in, recon::SacrificeItem &item) { in.value(1, item.kind); in.value(2, item.id); });
+        a.value(2, ring.newest); a.value(3, ring.next); a.value(4, ring.count);
+    }
+
+    void goldSection(Archive &a, Keeper &k) {
+        a.value(1, k.hasTarget); a.value(2, k.targetX); a.value(3, k.targetY); a.value(4, k.stalls);
+        a.groups(5, k.failed, describeFailed);
+    }
+
+    void constructionSection(Archive &a, Keeper &k) {
+        Dev &d = k.development;
+        a.group(1, k.plot, [](Archive &in, Memory::Plot &p) {
+            in.value(1, p.held); in.value(2, p.token); in.value(3, p.startX); in.value(4, p.startY); in.value(5, p.cursorX);
+            in.value(6, p.cursorY); in.value(7, p.stepX); in.value(8, p.stepY); in.value(9, p.rowFirst);
+            in.value(10, p.extentX); in.value(11, p.extentY);
+        });
+        a.group(2, k.treasuryShape, [](Archive &in, Memory::TreasuryShape &s) {
+            in.value(1, s.active); in.value(2, s.x); in.value(3, s.y); in.value(4, s.width); in.value(5, s.height);
+            in.values(6, s.rows);
+        });
+        // The development turn.
+        a.value(3, d.known); a.value(4, d.due); a.value(5, d.ran); a.value(6, d.idle); a.value(7, d.lastTick);
+        a.value(8, d.turnTick);
+        a.groups(9, d.blocked, [](Archive &in, Dev::Blocked &b) {
+            in.value(1, b.used); in.value(2, b.x); in.value(3, b.y); in.value(4, b.tick);
+        });
+        a.group(10, d.storage, [](Archive &in, Dev::Storage &s) {
+            in.value(1, s.blocked); in.value(2, s.givenUp); in.values(3, s.since); in.values(4, s.givenUpTick);
+            in.values(5, s.givenUpCapacity); in.value(6, s.pending); in.value(7, s.running); in.value(8, s.stalled);
+            in.value(9, s.room); in.value(10, s.token); in.value(11, s.area); in.value(12, s.capacity);
+            in.value(13, s.grewTick); in.value(14, s.stalledTick); in.value(15, s.stalledCapacity);
+            in.value(16, s.unavailable); in.value(17, s.needTiles);
+        });
+        a.group(11, d.neutralClaim, [](Archive &in, Dev::NeutralClaim &c) {
+            in.value(1, c.known); in.value(2, c.givenUp); in.values(3, c.tick);
+        });
+        a.group(12, d.guardRoom, [](Archive &in, Dev::GuardRoom &g) {
+            in.value(1, g.known); in.value(2, g.tick); in.value(3, g.rooms); in.value(4, g.noSite); in.value(5, g.noSiteTick);
+        });
+        a.value(13, k.stageRoom); a.value(14, k.stageWaited);
+        // The passage to the running site, and the plot tile the construction waits at.
+        a.value(15, d.joining); a.value(16, d.joinX); a.value(17, d.joinY); a.value(18, d.joinHeartRing);
+        a.value(19, d.joinHeroLand); a.value(20, d.watching); a.value(21, d.watchX); a.value(22, d.watchY);
+        a.value(23, d.watchOpen); a.value(24, d.watchTick);
+    }
+
+    void expansionSection(Archive &a, Keeper &k) {
+        Dev &d = k.development;
+        a.value(1, k.checked); a.value(2, k.checkTick);
+        a.value(3, k.objectiveActive); a.value(4, k.objectiveKind); a.value(5, k.objectiveX); a.value(6, k.objectiveY);
+        a.value(7, k.cursorX); a.value(8, k.cursorY); a.value(9, k.objectiveTick); a.value(10, k.cursorTick);
+        a.value(11, k.yieldX); a.value(12, k.yieldY); a.value(13, k.yieldTicks);
+        a.groups(14, k.failedObjectives, describeFailedObjective);
+        a.value(15, d.startedReady);
+        a.value(16, d.wallMarked); a.value(17, d.wallStalls); a.value(18, d.wallX); a.value(19, d.wallY);
+        a.value(20, d.obstacleX); a.value(21, d.obstacleY); a.value(22, d.obstacleTicks);
+        a.value(23, d.routeFromX); a.value(24, d.routeFromY); a.value(25, d.follows);
+        a.group(26, d.resume, [](Archive &in, Dev::Resume &r) {
+            in.value(1, r.active); in.value(2, r.asked); in.value(3, r.kind); in.value(4, r.x); in.value(5, r.y);
+            in.value(6, r.fromX); in.value(7, r.fromY); in.value(8, r.tick);
+        });
+        a.value(27, d.treasuryTick);
+        a.group(28, k.attackOrder, [](Archive &in, Memory::AttackOrder &o) {
+            in.value(1, o.held); in.value(2, o.again); in.value(3, o.assessed); in.value(4, o.checked);
+            in.value(5, o.forced); in.value(6, o.checkTick);
+        });
+    }
+
+    void militarySection(Archive &a, Keeper &k) {
+        Dev &d = k.development;
+        a.group(1, k.attackRoute, [](Archive &in, Memory::AttackRoute &r) {
+            in.value(1, r.active); in.value(2, r.launched); in.value(3, r.noPath); in.value(4, r.guarded);
+            in.value(5, r.number); in.value(6, r.targetX); in.value(7, r.targetY); in.value(8, r.startX);
+            in.value(9, r.startY); in.value(10, r.startTick); in.value(11, r.progressKnown); in.value(12, r.stalled);
+            in.value(13, r.bestLeft); in.value(14, r.progressTick); in.value(15, r.superseded);
+        });
+        a.values(2, k.attackFailures);
+        a.group(3, d.tunnelTry, [](Archive &in, Dev::TunnelTry &t) {
+            in.value(1, t.number); in.value(2, t.count); in.value(3, t.x); in.value(4, t.y);
+        });
+        a.value(4, d.frontKnown); a.value(5, d.frontTick); a.value(6, d.frontTryTick);
+        a.group(7, d.handFront, [](Archive &in, Dev::HandFront &h) {
+            in.value(1, h.futile); in.value(2, h.x); in.value(3, h.y); in.value(4, h.steps); in.value(5, h.attacked);
+            in.value(6, h.tick);
+        });
+        a.group(8, d.frontClaim, [](Archive &in, Dev::FrontClaim &c) {
+            in.value(1, c.wanted); in.value(2, c.x); in.value(3, c.y); in.value(4, c.tick);
+        });
+        a.group(9, d.attackWork, [](Archive &in, Dev::AttackWork &w) {
+            in.value(1, w.active); in.value(2, w.number); in.value(3, w.bestSteps); in.value(4, w.tick);
+            in.value(5, w.progressTick);
+        });
+        a.group(10, d.recovery, [](Archive &in, Dev::Recovery &r) {
+            in.value(1, r.active); in.value(2, r.attacked); in.value(3, r.tick); in.value(4, r.holdUntil);
+            in.value(5, r.defence); in.value(6, r.enemyThen);
+        });
+        a.group(11, d.primary, [](Archive &in, Dev::Primary &p) {
+            in.value(1, p.set); in.value(2, p.number); in.value(3, p.since); in.value(4, p.progressTick);
+            in.value(5, p.idleTick); in.value(6, p.avoid); in.value(7, p.avoidNumber); in.value(8, p.avoidUntil);
+        });
+    }
+
+    // `tiles`: the tile words of the captured rooms' ownership memory (capturedTiles).
+    void roomsSection(Archive &a, Keeper &k, std::vector<uint16_t> &tiles) {
+        Dev &d = k.development;
+        a.group(1, d.upkeep, [](Archive &in, Dev::Upkeep &u) {
+            in.groups(1, u.rooms, [](Archive &deep, Dev::Upkeep::Room &r) {
+                deep.value(1, r.used); deep.value(2, r.selling); deep.value(3, r.seen); deep.value(4, r.type); deep.value(5, r.x0);
+                deep.value(6, r.y0); deep.value(7, r.x1); deep.value(8, r.y1); deep.value(9, r.tiles); deep.value(10, r.last);
+                deep.value(11, r.lossTick); deep.value(12, r.startTiles); deep.value(13, r.attempts); deep.value(14, r.startTick);
+            });
+            in.value(2, u.known); in.value(3, u.tick); in.value(4, u.requiredMissing); in.value(5, u.requiredGivenUp);
+            in.values(6, u.requiredSince); in.values(7, u.requiredType);
+        });
+        a.group(2, d.infrastructure, [](Archive &in, Dev::Infrastructure &i) {
+            in.groups(1, i.isolated, [](Archive &deep, Dev::Infrastructure::Isolated &r) {
+                deep.value(1, r.tag); deep.value(2, r.type); deep.value(3, r.tries); deep.value(4, r.tiles); deep.value(5, r.x);
+                deep.value(6, r.y); deep.value(7, r.tryX); deep.value(8, r.tryY); deep.value(9, r.since); deep.value(10, r.tryTick);
+                deep.value(11, r.rebuiltTick); deep.value(12, r.seen);
+            });
+            in.groups(2, i.lost, [](Archive &deep, Dev::Infrastructure::Lost &r) {
+                deep.value(1, r.used); deep.value(2, r.main); deep.value(3, r.type); deep.value(4, r.starts); deep.value(5, r.x0);
+                deep.value(6, r.y0); deep.value(7, r.x1); deep.value(8, r.y1); deep.value(9, r.tiles); deep.value(10, r.lossTick);
+                deep.value(11, r.startTick); deep.value(12, r.before); deep.value(13, r.startTiles);
+            });
+        });
+        a.group(3, d.bridges, [](Archive &in, Dev::Bridges &b) {
+            in.values(1, b.tiles); in.value(2, b.count); in.value(3, b.total); in.value(4, b.attempts);
+            in.value(5, b.nextTarget); in.value(6, b.waitTick); in.value(7, b.first); in.value(8, b.goldBefore);
+            in.groups(9, b.targets, [](Archive &deep, Dev::Bridges::Target &t) { deep.value(1, t.x); deep.value(2, t.y); });
+            in.values(10, b.soldTiles);
+        });
+        a.group(4, k.captured, [&tiles](Archive &in, Memory::CapturedRooms &c) {
+            in.value(1, c.width); in.value(2, c.height); in.value(3, c.baseline); in.value(4, c.scannedTick);
+            in.value(5, c.keptTick); in.value(6, c.keptLook);
+            in.groups(7, c.pending, [](Archive &deep, Memory::CapturedRooms::Sale &s) {
+                deep.value(1, s.x); deep.value(2, s.y); deep.value(3, s.type); deep.value(4, s.from); deep.value(5, s.attempts);
+            });
+            in.value(8, c.pendingCount);
+            in.words(9, tiles, size_t(0xFFFF) * 4);
+        });
+    }
+
+    void creaturesSection(Archive &a, Keeper &k) {
+        Dev &d = k.development;
+        a.group(1, d.sacrifice, [](Archive &in, Dev::Sacrifice &s) {
+            in.value(1, s.active); in.value(2, s.completes); in.value(3, s.temple); in.value(4, s.tag); in.value(5, s.kind);
+            in.value(6, s.item); in.value(7, s.recipe); in.value(8, s.reward); in.value(9, s.tick);
+            in.group(10, s.ring, describeRing);
+            in.value(11, s.rewardBefore); in.value(12, s.exchangeRecipe); in.value(13, s.exchangeTemple);
+            in.value(14, s.exchangeTick);
+            in.group(15, s.exchangeRing, describeRing);
+        });
+        a.group(2, d.removal, [](Archive &in, Dev::Removal &r) {
+            in.value(1, r.looked); in.value(2, r.temple); in.value(3, r.removed); in.value(4, r.lookTick); in.value(5, r.tick);
+            in.value(6, r.offered); in.value(7, r.populationBefore);
+        });
+        a.group(3, d.research, [](Archive &in, Dev::Research &r) {
+            in.value(1, r.known); in.value(2, r.wanted); in.value(3, r.stalled); in.value(4, r.spells); in.value(5, r.upgrades);
+            in.value(6, r.rooms); in.value(7, r.point); in.value(8, r.tick); in.value(9, r.watching);
+        });
+        a.group(4, d.miningRelief, [](Archive &in, Dev::MiningRelief &m) {
+            in.value(1, m.known); in.value(2, m.suspended); in.value(3, m.tick); in.value(4, m.sinceTick);
+            in.value(5, m.quietChecks);
+        });
+        a.value(5, k.expelChecked); a.value(6, k.expelTick);
+    }
+
+    // One section: its version first. `sections` receives its bit when it was written, or read in this version.
+    template <class Fields> void section(Archive &a, Section id, Keeper &k, uint32_t &sections, Fields fields) {
+        a.group(uint16_t(id), k, [&](Archive &inner, Keeper &keeper) {
+            uint32_t version = inner.reading ? 0 : sectionVersion;
+            inner.value(0, version);
+            if (version != sectionVersion) return;
+            fields(inner, keeper);
+            sections |= 1u << id;
+        });
+    }
+
+    void describeKeeper(Archive &a, Keeper &k, std::vector<uint16_t> &tiles, uint32_t &sections) {
+        section(a, GoldSection, k, sections, goldSection);
+        section(a, ConstructionSection, k, sections, constructionSection);
+        section(a, ExpansionSection, k, sections, expansionSection);
+        section(a, MilitarySection, k, sections, militarySection);
+        section(a, RoomsSection, k, sections, [&tiles](Archive &inner, Keeper &keeper) { roomsSection(inner, keeper, tiles); });
+        section(a, CreaturesSection, k, sections, creaturesSection);
+    }
+
+    // What a file may not hold however it came about: a value that is used as an index is in its range, or its part of
+    // the memory starts empty.
+    void sanitize(Keeper &k, std::vector<uint16_t> &tiles) {
+        Dev &d = k.development;
+        if (k.objectiveKind > Memory::objectiveKinds) {
+            k.objectiveActive = false;
+            k.objectiveKind = 0;
+        }
+        if (d.resume.kind > Memory::objectiveKinds) d.resume = {};
+        if (k.attackRoute.number >= k.attackFailures.size()) k.attackRoute = {};
+        if (d.primary.number >= 16 || d.primary.avoidNumber >= 16) d.primary = {};
+        if (d.attackWork.number >= 16) d.attackWork = {};
+        if (d.tunnelTry.number >= 16) d.tunnelTry = {};
+        for (auto &room : d.upkeep.rooms)
+            if (room.type >= 32) room = {};
+        for (auto &room : d.infrastructure.lost)
+            if (room.type >= 32) room = {};
+        for (auto &room : d.infrastructure.isolated)
+            if (room.type >= 32) room = {};
+        if (d.storage.room >= 32) d.storage = {};
+        if (d.bridges.count > Dev::Bridges::saleSlots) d.bridges.count = 0;
+        const auto ring = [](recon::SacrificeRing &r) {
+            if (r.newest < -1 || r.newest > 2 || r.next < 0 || r.next > 2 || r.count > 3) r = {};
+        };
+        ring(d.sacrifice.ring);
+        ring(d.sacrifice.exchangeRing);
+        if (k.treasuryShape.width > recon::treasuryShapeSide || k.treasuryShape.height > recon::treasuryShapeSide)
+            k.treasuryShape = {};
+        if (k.captured.pendingCount > Memory::CapturedRooms::pendingCapacity) k.captured.pendingCount = 0;
+        // The tile words must be those of the map the memory names; else the first scan starts it anew.
+        if (tiles.size() != size_t(k.captured.width) * k.captured.height) {
+            std::vector<uint16_t>().swap(tiles);
+            k.captured = {};
+        }
+        k.captured.tiles = nullptr;
+    }
+
+    bool readWhole(const std::string &path, std::vector<uint8_t> &bytes, size_t limit) {
+        bytes.clear();
+        std::FILE *const file = std::fopen(path.c_str(), "rb");
+        if (!file) return false;
+        uint8_t block[16384];
+        bool good = true;
+        for (size_t count; (count = std::fread(block, 1, sizeof(block), file)) > 0;) {
+            if (bytes.size() + count > limit) {
+                good = false;
+                break;
+            }
+            bytes.insert(bytes.end(), block, block + count);
+        }
+        good = good && !std::ferror(file);
+        std::fclose(file);
+        return good;
+    }
+
+    // The stamp of a save file as it is on the disc.
+    bool stampOf(const char *savePath, aao::memfile::Stamp &stamp) {
+        std::vector<uint8_t> save;
+        if (!readWhole(savePath, save, saveFileLimit) || save.empty()) return false;
+        stamp.size = save.size();
+        stamp.hash = aao::memfile::hash(save.data(), save.size());
+        return true;
+    }
+
+    bool writeWhole(const std::string &path, const std::vector<uint8_t> &bytes) {
+        const std::string fresh = path + ".tmp";
+        std::FILE *const file = std::fopen(fresh.c_str(), "wb");
+        if (!file) return false;
+        const bool written = std::fwrite(bytes.data(), 1, bytes.size(), file) == bytes.size();
+        const bool closed = std::fclose(file) == 0;
+        if (!written || !closed) {
+            std::remove(fresh.c_str());
+            return false;
+        }
+        std::remove(path.c_str());
+        if (std::rename(fresh.c_str(), path.c_str()) != 0) {
+            std::remove(fresh.c_str());
+            return false;
+        }
+        return true;
+    }
+
+    // Removes the memory files of the folder whose saved game is gone (the game deletes its old autosaves without
+    // knowing of them). Only a file that begins as a memory file does and is named "<a file that is not there>.aao".
+    unsigned removeOrphans(const char *savePath) {
+        namespace fs = std::filesystem;
+        std::error_code error;
+        fs::path folder = fs::path(savePath).parent_path();
+        if (folder.empty()) folder = ".";
+        unsigned removed = 0;
+        for (fs::directory_iterator at(folder, fs::directory_options::skip_permission_denied, error), end;
+             !error && at != end; at.increment(error)) {
+            const fs::path file = at->path();
+            std::string extension = file.extension().string();
+            for (char &letter : extension) letter = char(std::tolower(static_cast<unsigned char>(letter)));
+            if (extension != ".aao") continue;
+            fs::path save = file;
+            save.replace_extension();
+            std::error_code missing;
+            if (fs::exists(save, missing) || missing) continue;
+            uint8_t start[4] = {};
+            std::FILE *const opened = std::fopen(file.string().c_str(), "rb");
+            if (!opened) continue;
+            const bool ours = std::fread(start, 1, 4, opened) == 4 && !std::memcmp(start, aao::memfile::magic, 4);
+            std::fclose(opened);
+            if (!ours) continue;
+            std::error_code gone;
+            removed += fs::remove(file, gone) ? 1 : 0;
+        }
+        return removed;
+    }
+
+    void sectionText(uint32_t sections, char *out, size_t size) {
+        static const char *const names[] = {"", "gold", "construction", "expansion", "military", "rooms", "creatures"};
+        size_t length = 0;
+        out[0] = 0;
+        for (unsigned id = 1; id < sizeof(names) / sizeof(names[0]); ++id) {
+            if (!((sections >> id) & 1)) continue;
+            const int written = std::snprintf(out + length, size - length, "%s%s", length ? "+" : "", names[id]);
+            if (written <= 0 || size_t(written) >= size - length) break;
+            length += size_t(written);
+        }
+        if (!length) std::snprintf(out, size, "none");
+    }
+
+    // The memory file of the save being loaded, while keepers still wait for their memory.
+    struct LoadedMemory {
+        std::vector<uint8_t> file;
+        const uint8_t *records = nullptr, *end = nullptr;
+        uint32_t waiting = 0; // the keepers it holds memory for that have not taken it yet (bit: the number)
+        uint32_t held = 0;    // the keepers it held at the load
+        const char *state = "NOT_LOADED";
+    };
+    LoadedMemory loadedMemory;
+    Keeper scratchKeeper;
+    std::vector<uint16_t> scratchTiles;
+    static_assert(aao::economy::routeSections == (1u << ExpansionSection | 1u << MilitarySection));
 }
 
 void aao::economy::reset() {
     keepers = {};
     for (auto &tiles : capturedTiles) std::vector<uint16_t>().swap(tiles);
+}
+
+// The memory file of a saved game (memory_file.h). The save is the engine's and is never changed.
+//
+// After the engine has written a save: the memory of every AAO keeper is written to "<save>.aao", with the stamp of
+// the save file as it stands on the disc. Before it is written, the file is read back into a scratch keeper and written
+// again: both writings must be the same bytes, or nothing is kept (a field that does not survive the file would be a
+// defect of the description above, never of the game).
+void aao::economy::gameSaved(const char *savePath) {
+    if (!savePath || !*savePath) return;
+    const std::string memoryPath = std::string(savePath) + ".aao";
+    const uint32_t numbers = aaoKeepers();
+    auto &world = dk2::CWorld_instance; // through a reference: the engine's own virtual call
+    const unsigned tick = world.getGameTick();
+    const unsigned local = unsigned(world.v_getMEPlayerTagId());
+    const char *result = "written";
+    size_t size = 0;
+    uint32_t written = 0;
+    memfile::Stamp stamp;
+    stamp.tick = tick;
+    if (!numbers) {
+        // A save without an AAO keeper has no memory file; one left by an earlier save of this name goes.
+        std::remove(memoryPath.c_str());
+        removeOrphans(savePath);
+        return;
+    }
+    if (!stampOf(savePath, stamp)) result = "save_not_readable";
+    else {
+        std::vector<uint8_t> file;
+        memfile::begin(file);
+        memfile::Archive archive(file);
+        archive.group(stampRecord, stamp, [](memfile::Archive &in, memfile::Stamp &s) { memfile::describe(in, s); });
+        bool same = true;
+        for (unsigned number = 0; number < keeperSlots && same; ++number) {
+            if (!((numbers >> number) & 1)) continue;
+            uint32_t sections = 0;
+            std::vector<uint8_t> first, again;
+            {
+                memfile::Archive out(first);
+                describeKeeper(out, keepers[number], capturedTiles[number], sections);
+            }
+            scratchKeeper = Keeper{};
+            scratchTiles.clear();
+            {
+                memfile::Archive in(first.data(), first.data() + first.size());
+                describeKeeper(in, scratchKeeper, scratchTiles, sections);
+                memfile::Archive out(again);
+                describeKeeper(out, scratchKeeper, scratchTiles, sections);
+            }
+            same = first == again;
+            archive.group(uint16_t(keeperRecord + number), keepers[number], [&](memfile::Archive &in, Keeper &keeper) {
+                describeKeeper(in, keeper, capturedTiles[number], sections);
+            });
+            written |= 1u << number;
+        }
+        memfile::seal(file);
+        size = file.size();
+        if (!same) result = "self_check_failed";
+        else if (!writeWhole(memoryPath, file)) result = "not_written";
+    }
+    if (result[0] != 'w') std::remove(memoryPath.c_str()); // never a memory file that does not belong to the save
+    const unsigned orphans = removeOrphans(savePath);
+    char fields[200];
+    std::snprintf(fields, sizeof(fields), "reason=AAO_MEMORY_SAVED result=%s keepers=%s bytes=%u orphans_removed=%u",
+        result, keeperList(written).text, unsigned(size), orphans);
+    emitSkirmishSetupEvent(local, tick, fields);
+}
+
+// Before the engine reads a save: its memory file is read and judged. It is used only when it is whole, of a format
+// this version reads, and names exactly the bytes of the save file being loaded. Anything else leaves the keepers
+// to the reconstruction (recon::restoreFromSave), as a save without a memory file does.
+void aao::economy::loadBegins(const char *savePath) {
+    loadedMemory = {};
+    loadedMemory.state = "NO_FILE";
+    if (!savePath || !*savePath) return;
+    std::vector<uint8_t> file;
+    if (!readWhole(std::string(savePath) + ".aao", file, memoryFileLimit)) return;
+    loadedMemory.file = std::move(file);
+    const uint8_t *records = nullptr, *end = nullptr;
+    const memfile::Verdict verdict = memfile::open(loadedMemory.file, records, end);
+    if (verdict != memfile::Verdict::Good) {
+        loadedMemory.state = memfile::verdictName(verdict);
+        std::vector<uint8_t>().swap(loadedMemory.file);
+        return;
+    }
+    memfile::Stamp held, save;
+    memfile::Archive archive(records, end);
+    const bool stamped = archive.group(stampRecord, held, [](memfile::Archive &in, memfile::Stamp &s) {
+        memfile::describe(in, s);
+    });
+    if (!stamped || !stampOf(savePath, save) || !held.names(save)) {
+        loadedMemory.state = "OTHER_SAVE";
+        std::vector<uint8_t>().swap(loadedMemory.file);
+        return;
+    }
+    loadedMemory.records = records;
+    loadedMemory.end = end;
+    for (unsigned number = 0; number < keeperSlots; ++number) {
+        int none = 0;
+        if (archive.group(uint16_t(keeperRecord + number), none, [](memfile::Archive &, int &) {}))
+            loadedMemory.waiting |= 1u << number;
+    }
+    loadedMemory.held = loadedMemory.waiting;
+    loadedMemory.state = "GOOD";
+}
+
+void aao::economy::forgetLoadedMemory() { loadedMemory = {}; }
+
+const char *aao::economy::loadedMemoryState() { return loadedMemory.state; }
+uint32_t aao::economy::loadedMemoryKeepers() { return loadedMemory.held; }
+
+// A keeper's first tick after a load: its memory from the file, when the file holds it. Returns the sections read
+// (routeSections says whether the running routes are among them).
+uint32_t aao::economy::restoreKeeper(dk2::MyComputerPlayer &computer) {
+    Keeper *const keeper = keeperOf(computer);
+    if (!keeper) return 0;
+    const unsigned number = unsigned(keeper - keepers.data());
+    if (!((loadedMemory.waiting >> number) & 1)) return 0;
+    loadedMemory.waiting &= ~(1u << number);
+    uint32_t sections = 0;
+    memfile::Archive archive(loadedMemory.records, loadedMemory.end);
+    archive.group(uint16_t(keeperRecord + number), *keeper, [&](memfile::Archive &in, Keeper &target) {
+        describeKeeper(in, target, capturedTiles[number], sections);
+    });
+    sanitize(*keeper, capturedTiles[number]);
+    char names[80], fields[220];
+    sectionText(sections, names, sizeof(names));
+    std::snprintf(fields, sizeof(fields),
+        "reason=AAO_MEMORY_RESTORED sections=%s objective_active=%u attack_route=%u primary_opponent=%u "
+        "retreat_hold=%u lost_rooms=%u",
+        names, unsigned(keeper->objectiveActive), unsigned(keeper->attackRoute.active),
+        keeper->development.primary.set ? unsigned(keeper->development.primary.number) : 0u,
+        unsigned(keeper->development.recovery.active),
+        unsigned(std::count_if(std::begin(keeper->development.infrastructure.lost),
+                               std::end(keeper->development.infrastructure.lost),
+                               [](const Dev::Infrastructure::Lost &room) { return room.used; })));
+    emitSkirmishSetupEvent(unsigned(computer.cplayer->playerNumber), tickOf(computer), fields);
+    if (!loadedMemory.waiting) {
+        std::vector<uint8_t>().swap(loadedMemory.file);
+        loadedMemory.records = loadedMemory.end = nullptr;
+    }
+    return sections;
 }
 
 recon::Memory *aao::economy::memory(const Settings &settings) {
@@ -1511,6 +2059,183 @@ recon::Memory *aao::economy::memory(const Settings &settings) {
 bool aao::economy::plotHeld(const dk2::MyComputerPlayer &computer) {
     const Keeper *const keeper = keeperOf(computer);
     return keeper && keeper->plot.held;
+}
+
+// The strategy view. Every value is a field of the native computer player or of the keeper's memory as it stands; an
+// unknown one stays unknown (strategy::Mark::Unknown, an empty text). No call of a decision or engine function: those
+// write memory, emit records or draw random numbers (attackMayLaunch, countArmy, guardedArmyTest, eligible, the attack
+// front), and the view must change nothing.
+void aao::economy::strategyView(const dk2::MyComputerPlayer &computer, const recon::Use &use, unsigned tick,
+                                strategy::View &view) {
+    namespace sv = aao::strategy;
+    const auto copy = [](auto &out, const char *text) { std::snprintf(out, sizeof(out), "%s", text); };
+    // The objectives in the words of the launcher's Expansion page, short enough for a panel cell (Memory::Objective).
+    const auto objectiveText = [](unsigned kind) {
+        static const char *const names[] = {"gold route", "portal", "gems", "gold", "mana vault", "creature",
+            "magic item", "reconnect"};
+        return kind < std::size(names) ? names[kind] : "other";
+    };
+    const auto age = [tick](unsigned then) { return tick >= then ? tick - then : 0u; };
+
+    // The task slot (flags bits 22..25) and the room order: native fields, the same for every computer keeper.
+    static constexpr sv::Task tasks[] = {sv::Task::Deciding, sv::Task::RoomSite, sv::Task::RoomPlot, sv::Task::RoomTiles,
+        sv::Task::GoldSearch, sv::Task::GoldRoute, sv::Task::GoldSeam, sv::Task::Route, sv::Task::Waiting};
+    const unsigned phase = phaseOf(computer.flags);
+    view.task = phase < std::size(tasks) ? tasks[phase] : sv::Task::Deciding;
+    if (phase >= 1 && phase <= 3) {
+        // The room token: bit 0x80 marks an expansion of a standing room, 0xE5 the special token.
+        const unsigned token = computer.currentRoomToBuild;
+        copy(view.subject, token == 0xE5 ? "special" : roomName(token & 0x7F));
+    }
+    if (phase >= 5 && phase <= 7) {
+        view.hasTarget = true;
+        view.targetX = int16_t(computer.digRoomAtX);
+        view.targetY = int16_t(computer.digRoomAtY);
+    }
+    if (computer.flags & MCPF_NextRoomToBuildSet) copy(view.nextRoom, roomName(computer.nextRoomToBuild));
+    view.allRoomsBuilt = (computer.flags & MCPF_AllRoomsBuilt) != 0;
+
+    const Keeper *const keeper = view.source == sv::Source::Aao ? keeperOf(computer) : nullptr;
+    if (!keeper) return;
+    const Memory::Development &development = keeper->development;
+
+    // What the route of the slot is: the tags the routes' own tests read (objectiveRoute, attackRouteNow).
+    if (phase == 7) {
+        const Memory::AttackRoute &attack = keeper->attackRoute;
+        if (keeper->objectiveActive && computer.digRoomAtX == keeper->objectiveX &&
+            computer.digRoomAtY == keeper->objectiveY) {
+            view.route = keeper->objectiveKind == uint8_t(Memory::Objective::Reconnect) ? sv::Route::Reconnect
+                : sv::Route::Objective;
+            copy(view.subject, objectiveText(keeper->objectiveKind));
+            view.taskTicks = age(keeper->objectiveTick);
+        } else if (attack.active && computer.digRoomAtX == attack.targetX && computer.digRoomAtY == attack.targetY) {
+            view.route = sv::Route::Attack;
+            view.opponent = attack.number;
+            view.taskTicks = age(attack.startTick);
+        }
+    }
+    view.roomWaitsForGold = keeper->priceBlocked && tick >= keeper->priceBlockTick &&
+        tick - keeper->priceBlockTick <= priceBlockWindow;
+    // The one "next" the state names: an interrupted objective, which the next free turn judges first.
+    if (development.resume.active)
+        std::snprintf(view.next, sizeof(view.next), "resume %s %u,%u", objectiveText(development.resume.kind),
+            unsigned(development.resume.x), unsigned(development.resume.y));
+
+    // Beside the slot: the army, a door breach or device removal, an offering.
+    const Memory::ArmyOperation &army = keeper->army;
+    view.armyKnown = true;
+    using Phase = Memory::ArmyOperation::Phase;
+    view.army = army.retreating ? sv::Army::Retreating
+        : army.phase == Phase::Mustering ? sv::Army::Mustering
+        : army.phase == Phase::Fighting ? sv::Army::Fighting
+        : army.phase == Phase::Returning ? sv::Army::Returning
+        : development.recovery.active && tick < development.recovery.holdUntil ? sv::Army::Recovering : sv::Army::Home;
+    if (view.army == sv::Army::Recovering) view.holdTicks = development.recovery.holdUntil - tick;
+    if (!view.opponent && development.primary.set) view.opponent = development.primary.number;
+    view.deployed = uint16_t(std::min(army.deployed, 0xFFFFu));
+    view.losses = uint16_t(std::min(army.losses, 0xFFFFu));
+    const Memory::DoorBreach &breach = keeper->route.breach;
+    if (breach.active)
+        std::snprintf(view.operation, sizeof(view.operation), "%s %u,%u", breach.kind ? "device removal" : "door breach",
+            unsigned(breach.x), unsigned(breach.y));
+    else if (development.sacrifice.active) copy(view.operation, "temple offering");
+
+    // The last check of the ranks. The order is the policy's; the verdicts are those the check itself kept
+    // (Development::lastCheck: every objective it reached), a route under way, and the attack's own count.
+    const Memory::Development::LastCheck &last = development.lastCheck;
+    view.checked = last.known;
+    // A check before the attack dates itself; any other is dated by the keeper's last due check or the last check before
+    // the attack, whichever is later (a check that only resumed an interrupted objective can be younger than both).
+    view.checkAge = age(last.timed ? last.tick
+        : std::max(unsigned(keeper->checkTick), unsigned(keeper->attackOrder.checkTick)));
+    struct Ranked { uint8_t rank, kind; }; // kind 0: the attack
+    Ranked ranked[Memory::objectiveKinds + 1];
+    unsigned count = 0;
+    for (unsigned i = 0; use.expansion && i < use.objectiveCount && i < Memory::objectiveKinds; ++i) {
+        const uint8_t kind = use.objectives[i];
+        if (!kind || kind > Memory::objectiveKinds) continue;
+        ranked[count++] = {use.objectiveRank[kind] ? use.objectiveRank[kind] : uint8_t(i + 1), kind};
+    }
+    if (use.attackRank && count) ranked[count++] = {uint8_t(std::min(use.attackRank, 255u)), 0};
+    std::stable_sort(ranked, ranked + count, [](const Ranked &a, const Ranked &b) { return a.rank < b.rank; });
+    view.ranksConfigured = uint8_t(count);
+    static const char *const verdictText[] = {"", "not wanted now", "requirements wait", "no candidate", "", "eligible"};
+    for (unsigned i = 0; i < count && view.rankCount < sv::maxRanks; ++i) {
+        sv::Rank &rank = view.ranks[view.rankCount++];
+        const unsigned kind = ranked[i].kind;
+        if (!kind) {
+            copy(rank.name, "attack");
+            if (view.route == sv::Route::Attack || army.phase != Phase::Idle) {
+                rank.verdict = sv::Mark::Met;
+                copy(rank.why, "under way");
+            } else if (keeper->probe.attackKnown) {
+                rank.verdict = keeper->probe.attackVerdict ? sv::Mark::Met : sv::Mark::NotMet;
+                copy(rank.why, keeper->probe.attackVerdict ? "army ready" : "army not ready");
+            }
+            continue;
+        }
+        copy(rank.name, objectiveText(kind));
+        if (view.route == sv::Route::Objective && keeper->objectiveKind == kind) {
+            rank.verdict = sv::Mark::Met;
+            copy(rank.why, "route under way");
+            continue;
+        }
+        const unsigned verdict = last.known ? last.verdict[kind] : 0;
+        if (verdict == unsigned(Memory::ObjectiveVerdict::NotJudged) || verdict >= std::size(verdictText)) {
+            // The last check ended before this rank (an earlier rank started its objective, or it was the check
+            // before the attack): unknown, and said so.
+            if (last.known) copy(rank.why, "not reached this check");
+            continue;
+        }
+        rank.verdict = verdict == unsigned(Memory::ObjectiveVerdict::Taken) ? sv::Mark::Met : sv::Mark::NotMet;
+        copy(rank.why, verdict == unsigned(Memory::ObjectiveVerdict::Ineligible)
+            ? ineligibleName(Memory::Ineligible(last.why[kind])) : verdictText[verdict]);
+    }
+
+    // The criteria of the last guarded test and of the last attack readiness count, as they were compared.
+    const Keeper::Probe &probe = keeper->probe;
+    const auto criterion = [&copy](sv::Criterion &out, const char *label, bool met, bool numbers, unsigned have,
+                                   unsigned need) {
+        copy(out.label, label);
+        out.mark = met ? sv::Mark::Met : sv::Mark::NotMet;
+        out.numbers = numbers;
+        out.have = int(have);
+        out.need = int(need);
+    };
+    if (probe.guardedKnown) {
+        const Memory::GuardedArmy &guarded = probe.guarded;
+        std::snprintf(view.criteriaOf, sizeof(view.criteriaOf), "%s (guarded)",
+            guarded.attack ? "attack" : objectiveText(probe.guardedKind));
+        view.criteriaAge = age(probe.guardedTick);
+        criterion(view.criteria[0], "rooms", !guarded.missingRoom, false, 0, 0);
+        criterion(view.criteria[1], "fighters", guarded.creatures >= guarded.minimumCreatures, true, guarded.creatures,
+            guarded.minimumCreatures);
+        criterion(view.criteria[2], "levels", guarded.strongestLevelSum >= guarded.neededLevelSum, true,
+            guarded.strongestLevelSum, guarded.neededLevelSum);
+        view.criterionCount = 3;
+    }
+    if (probe.attackKnown) {
+        view.attackJudged = true;
+        view.attackAge = age(probe.attackTick);
+        // The native comparison (004FAB10): more than the minimum.
+        criterion(view.attack[0], "ready", probe.attackVerdict, true, probe.attackReady, probe.attackMinimum + 1);
+        view.attackCount = 1;
+    }
+
+    // Stored blockers.
+    const auto blocker = [&view](const char *format, auto... values) {
+        if (view.blockerCount < sv::maxBlockers)
+            std::snprintf(view.blockers[view.blockerCount++], sizeof(view.blockers[0]), format, values...);
+    };
+    if (view.army == sv::Army::Recovering) blocker("army recovers %u t", view.holdTicks);
+    // The army's own word for its wait, while it is fresh and the army is at home.
+    constexpr unsigned armyWaitFresh = 600;
+    if (view.army == sv::Army::Home && probe.armyWait.known && age(probe.armyWait.tick) <= armyWaitFresh)
+        blocker("army: %s", probe.armyWait.cause);
+    if (development.storage.pending || development.storage.running)
+        blocker("store small: %s", roomName(development.storage.room));
+    if (view.roomWaitsForGold && *view.nextRoom) blocker("%s waits for gold", view.nextRoom);
+    if (computer.flags2 & MCPF2_NeverAttack) blocker("%s", "profile never attacks");
 }
 
 void aao::economy::untagStalledGold(dk2::MyComputerPlayer &computer, const Settings &settings, const recon::Use &use) {

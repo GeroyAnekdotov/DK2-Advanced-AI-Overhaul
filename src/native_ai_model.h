@@ -436,6 +436,26 @@ namespace aao::model {
     // The state groups (00478050) of a creature that eats or is on its way to food (8) and that collects its pay or is
     // on its way to it (20); the walk to either is group 2 with the resume state of that group.
     constexpr uint32_t eatStateGroup = 8, payStateGroup = 20;
+    // Creature +0x3B7 (a word): the creature's bed object, 0 without one. While it is 0 and the type has a bed (the byte
+    // +0x771 of its definition), the need anger 00478D00 feeds bucket 2 every tick (00478D9D..00478DE5), whether a Lair
+    // has room or not. Making a home (state 80, 0046F77D) and sleeping in the bed (state 83, 0046FB19) set the bucket
+    // to 0.
+    inline uint16_t lairBed(const dk2::CCreature &creature) {
+        uint16_t value;
+        std::memcpy(&value, static_cast<const uint8_t *>(static_cast<const void *>(&creature)) + 0x3B7, sizeof(value));
+        return value;
+    }
+    inline bool hasBedType(const dk2::MyCreatureDataObj &definition) {
+        return static_cast<const uint8_t *>(static_cast<const void *>(&definition))[0x771] != 0;
+    }
+    // The state group (00478050) of a creature that makes its home or goes to bed.
+    constexpr uint32_t homeStateGroup = 6;
+    // A Lair holds one bed per tile: its capacity CRoom +0x67 is its tile count (004E3ED0) and a bed takes one unit
+    // (004E5FF0). The home finder 004E0470 and the Lair's drop state 79 (0046F4F0, through 004E0140) need one free unit
+    // (004E53B0: used + 1 <= capacity).
+    inline bool lairHasRoom(const dk2::CRoom &room) {
+        return uint32_t(room.usedCapacity) + 1 <= uint32_t(room.totalCapacity);
+    }
     // CRoom +0xC: the room's object list; a Hatchery has food while it is not 0 (004DED00, the eat job's room search).
     inline bool hatcheryHasFood(const dk2::CRoom &room) { return room.objectList != 0; }
     // CRoom +0x49: the gold a Treasury or the Heart holds (the pay state 187 takes a room with more than 0, 00472390).

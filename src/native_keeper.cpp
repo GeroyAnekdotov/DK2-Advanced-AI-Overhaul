@@ -25,8 +25,10 @@
 #include "diagnostic_room_names.h"
 #include "diagnostic_scene_objects.h"
 #include "aao_profiles.h"
+#include "ai_vs_ai.h"
 #include "lobby_keepers.h"
 #include "spell_prisoner_diagnostics.h"
+#include "strategy_view.h"
 
 #include <algorithm>
 #include <array>
@@ -101,6 +103,7 @@ namespace {
             return none;
         }();
         const char *source = "none"; // where they were named: lobby, launcher, save
+        bool fromSave = false;       // the running match was loaded from a save (designateKeepers)
         std::array<KeeperRecord, keeperSlots> keepers{};
     };
 
@@ -319,6 +322,8 @@ namespace {
         use.reportPriceBlock = policy.economy.stallReleaseTicks > 0;
         use.initialTilesPercent = unsigned(config.valueOr(behavior::ConInitialTilesPercent, 100));
         use.freeRoomTiles = config.enabled(behavior::ConFreeRoomTiles);
+        // A policy branch of the reconstructed selection; the fitted Treasury is planned by the reconstructed planning.
+        use.storageRecovery = config.policySwitch(behavior::ConStorageRecovery) && use.roomSelection && use.roomPlanning;
         use.creatureRequestRooms = config.roomList(behavior::PriAllowedCreatureRequests, recon::allRooms);
         use.expansionRequestRooms = config.roomList(behavior::PriAllowedExpansionRequests, recon::allRooms);
         use.basicRooms = config.roomList(behavior::PriBasicRooms, 0);
@@ -516,6 +521,10 @@ namespace {
         use.sacrificeRecipes = 0;
         use.templeAlwaysCount = 0;
         use.templeLimits = false;
+        use.templeExchange = 0;
+        if (const auto &exchange = config[behavior::SacExchangeOnly]; exchange.set && use.researcherRoom)
+            for (int i = 0; i < exchange.value; ++i)
+                if (exchange.rooms[size_t(i)] < 64) use.templeExchange |= uint64_t(1) << exchange.rooms[size_t(i)];
         if (const auto &always = config[behavior::SacAlways]; always.set && use.researcherRoom)
             for (int i = 0; i < always.value && use.templeAlwaysCount < std::size(use.templeAlways); ++i)
                 use.templeAlways[use.templeAlwaysCount++] = always.rooms[size_t(i)];
@@ -730,6 +739,8 @@ namespace {
         use.heroRouteTiles = unsigned(config.policyValue(behavior::HcRouteTiles));
         // The Guard Room of the room order (the reconstructed selection chooses it while
         // [rooms.construction] guard_room lets the keeper build one), and its strategic site and support rooms.
+        // [rooms.priority] order set: a lost room does not move the room the keeper saves for behind the next one.
+        use.orderKeepsPlanned = config[behavior::PriOrder].set && use.roomSelection && use.messageHandling;
         use.guardInOrder = false;
         if (config[behavior::PriOrder].set && use.roomSelection && use.guardRoomConstruction)
             for (int i = 0; i < config[behavior::PriOrder].value; ++i)
@@ -810,6 +821,7 @@ namespace {
         const bool mining = use.goldMarkBatchTiles || use.depositSizeWeight || use.miningRadius != 3 ||
             use.seamTilesPerAction != 1 || use.connectingEarthTiles || use.routeDigAhead != 1;
         const bool enhanced = policy.economy.any() || use.initialTilesPercent < 100 || !use.freeRoomTiles ||
+            use.storageRecovery ||
             use.creatureRequestRooms != recon::allRooms || use.expansionRequestRooms != recon::allRooms ||
             use.basicRooms != 0 || use.capacityUntagRooms != recon::allRooms || use.combatPitFirst || use.pitPairing || use.killUnwanted || mining ||
             use.expansion || test15 || use.trainToLevel || use.levelGrantToLevel || use.sparringIsNoFight ||
@@ -1510,6 +1522,36 @@ const wchar_t *aao::keeperProfileLabel(unsigned logicalPlayer) {
     return keeperControlledByAao(logicalPlayer) ? profiles::table[state.profile[logicalPlayer]].label : nullptr;
 }
 
+// The Observer HUD's Strategy Inspector asks for one keeper per game tick. Reads only: the player list, the keeper's
+// record of this module and, through economy::strategyView, fields of the native computer player and of AAO's memory.
+bool aao::strategyView(unsigned logicalPlayer, strategy::View &view) {
+    view = strategy::View{};
+    view.number = uint8_t(logicalPlayer);
+    if (logicalPlayer >= keeperSlots) return false;
+    auto &world = dk2::CWorld_instance;
+    SceneTags seen;
+    for (unsigned tag = world.playerList.allocatedList; tag;) {
+        const auto *player = sceneObject<dk2::CPlayer>(tag, seen);
+        if (!player || player->plist != &world.playerList) break;
+        tag = player->nextIdx;
+        if (unsigned(player->playerNumber) != logicalPlayer) continue;
+        if (!player->computerPlayerOn || !player->pComputerPlayer) {
+            view.source = strategy::Source::Human;
+            return true;
+        }
+        const dk2::MyComputerPlayer &computer = *player->pComputerPlayer;
+        if (!validKeeper(computer)) return false;
+        // The policy the keeper's tick runs with (nativeKeeperTick): its profile's once applied, else the original.
+        const bool active = state.keepers[logicalPlayer].active;
+        const recon::Use &use = (active ? configurationOf(computer).configured : stockPolicy).reconstruction;
+        view.source = !active ? strategy::Source::Original
+            : use.memory ? strategy::Source::Aao : strategy::Source::AaoNative;
+        economy::strategyView(computer, use, world.getGameTick(), view);
+        return true;
+    }
+    return false;
+}
+
 aao::KeeperList aao::aaoKeeperList() { return keeperList(designatedKeepers()); }
 
 aao::KeeperList aao::keeperList(uint32_t numbers) {
@@ -1525,41 +1567,48 @@ aao::KeeperList aao::keeperList(uint32_t numbers) {
 }
 
 // A new Skirmish: the keepers chosen in the lobby, where the launcher's keeper is the choice of an
-// untouched slot, and the local keeper 3 when the launcher names it (the AI vs AI mode; the lobby has no choice for it).
+// untouched row, and the local keeper when the launcher names it (number 3; the AI vs AI mode; the lobby has no
+// choice for it). The local keeper is the one the computer player took over (ai_vs_ai.cpp): keeper 3 in the original
+// seating, the keeper of the local row's colour otherwise.
 // A loaded game: the keepers the save marks; a save without marks follows the launcher.
 // The launcher's keeper gets the launcher's profile (DK2_AAO_PROFILE, else the default profile).
 void aao::designateKeepers(bool loadedFromSave) {
+    state.fromSave = loadedFromSave;
+    if (!loadedFromSave) economy::forgetLoadedMemory();
     state.profile.fill(profiles::none);
     state.source = "none";
     const auto mode = launch();
     const auto &config = dk2::MyResources_instance.gameCfg;
     if (mode == Launch::Off || config.useFe_playMode != skirmishMode || config.useFe3d || config.useFe2d_unk1) return;
-    const auto followLauncher = [] {
-        state.profile[configuredRoomKeeper()] = int(launcherProfile());
+    const auto followLauncher = [](unsigned keeper) {
+        state.profile[keeper] = int(launcherProfile());
         state.source = "launcher";
         // The launchers name only profiles of the table; any other name is an error of the launch, not a choice.
         if (std::strcmp(launcherProfileName(), "unknown") == 0)
             reportError("LAUNCHER_PROFILE_UNKNOWN variable=DK2_AAO_PROFILE played=default");
     };
-    if (mode == Launch::Shadow) return followLauncher();
+    if (mode == Launch::Shadow) return followLauncher(configuredRoomKeeper());
     if (loadedFromSave) {
         readSaveMarks();
         state.source = "save";
-        if (!designatedKeepers() && mode == Launch::Active) followLauncher();
+        if (!designatedKeepers() && mode == Launch::Active) followLauncher(configuredRoomKeeper());
         return;
     }
     for (unsigned keeper = 0; keeper < keeperSlots; ++keeper) state.profile[keeper] = lobby::chosenProfile(keeper);
     if (designatedKeepers()) state.source = "lobby";
     if (designatedKeeper() == 3) {
         const bool lobbyToo = designatedKeepers() != 0;
-        followLauncher();
+        const unsigned local = aiVsAiLocalKeeper();
+        followLauncher(local >= 3 && local < keeperSlots ? local : 3u);
         if (lobbyToo) state.source = "launcher_and_lobby";
     }
 }
 
-// The launcher's keeper: the logical keeper AAO plays without a choice in the lobby. Keeper 3, the local slot, is
+// The launcher's keeper: the keeper AAO plays without a choice in the lobby. The number names a row of the lobby in
+// its original seating (3 the local row, 4 the first computer row, and so on): the row keeps the launcher's profile
+// when the lobby gives it another colour (lobby_keepers.cpp, designateKeepers). Number 3, the local row, is
 // accepted as well; it is a computer keeper only in the AI vs AI mode (ai_vs_ai.cpp hands it to the native computer
-// player), so with any other launch nothing ticks for it and nothing is applied. Without the variable the keeper is 4.
+// player), so with any other launch nothing ticks for it and nothing is applied. Without the variable the number is 4.
 unsigned aao::configuredRoomKeeper() {
     static const auto keeper = [] {
         wchar_t value[4]{};
@@ -1624,6 +1673,11 @@ const aao::TickPolicy &aao::nativeKeeperTick(dk2::MyComputerPlayer &computer) {
             if (apply) {
                 applyProfile(computer);
                 record.active = true;
+                // A loaded game: the keeper's memory comes from the save's memory file; without one (or without its
+                // sections of the running routes) the task the saved slot holds is taken up again from the world.
+                if (state.fromSave &&
+                    (economy::restoreKeeper(computer) & economy::routeSections) != economy::routeSections)
+                    recon::restoreFromSave(computer, configurationOf(computer).configured.reconstruction);
             }
         }
     }
@@ -1791,7 +1845,8 @@ aao::RoomAreaScope::RoomAreaScope(dk2::MyComputerPlayer &computer, Site site) {
     auto *record = activeKeeper(computer);
     if (!record) return;
     const auto &own = configurationOf(computer);
-    if (!own.anyRoomArea) return;
+    // Without a configured room size only the storage recovery can ask for another area (its fitted Treasury).
+    if (!own.anyRoomArea && !own.configured.reconstruction.storageRecovery) return;
     unsigned token = computer.currentRoomToBuild;
     if (site == Site::Planning) {
         // 004FC690 begins with exactly these two steps (004FC6F1: current build token = 0; 004FC6F7: call 004F93B0)
@@ -1819,7 +1874,12 @@ aao::RoomAreaScope::RoomAreaScope(dk2::MyComputerPlayer &computer, Site site) {
         token = computer.nextRoomToBuild;
     }
     const unsigned loaded = computer.defaultRoomSize;
-    const unsigned area = behavior::effectiveRoomArea(own.config, token, loaded);
+    unsigned area = behavior::effectiveRoomArea(own.config, token, loaded);
+    // [construction] storage_recovery: the Treasury the selection chose for a room the keeper cannot store the funds of
+    // is planned no larger than its store pays for.
+    if (const unsigned fitted = recon::storageFittedArea(computer, own.configured.reconstruction, token);
+        fitted && fitted < area)
+        area = fitted;
     if (record->areaSite != int(site) || record->areaToken != token || record->areaValue != area) {
         record->areaSite = int(site);
         record->areaToken = token;

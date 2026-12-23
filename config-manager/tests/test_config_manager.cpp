@@ -177,14 +177,68 @@ namespace {
         // The two Combat Pit settings are Everyday; 0.9.0: the required rooms before expansion and the Combat Pit
         // preference are Everyday, their longest wait Advanced.
         // The rules before and after the Temple: 27 maximums each, one list each; 18 recipes.
-        check(tiers[0] == 295 && tiers[1] == 169 && tiers[2] == 53, "the tiers: Everyday 295, Advanced 169, "
+        // The recovery from gold storage deadlocks is Everyday, beside the share of a room's price.
+        check(tiers[0] == 297 && tiers[1] == 169 && tiers[2] == 53, "the tiers: Everyday 297, Advanced 169, "
                                                                     "Developer 53");
+        check(std::string(settingInfo(B::ConStorageRecovery).group) == settingInfo(B::ConInitialTilesPercent).group &&
+                  settingInfo(B::ConStorageRecovery).tier == Tier::Everyday &&
+                  settingInfo(B::ConStorageRecovery).label == "Prevent gold storage deadlocks",
+              "the storage recovery is shown beside the gold needed to start a room");
         check(std::string(settingInfo(B::SplHealImps).group) == "magic.spells" &&
                   settingInfo(B::SplHealImps).label == "Allow healing Imps",
               "the Imp healing switch: the Spells page, the owner's name");
         check(std::string(settingInfo(B::SacAlways).group) == "creatures.sacrifice" &&
                   std::string(settingInfo(B::ExpelAlways).group) == "creatures.expel",
               "each rule set has its own list of unwanted creatures");
+        // The time between removals holds for both rule sets, so it stands in a section of its own above them. It is
+        // still the one entry [creatures.expel] replenish_ticks.
+        {
+            const auto &all = groups();
+            const auto at = [&](std::string_view key) {
+                return std::find_if(all.begin(), all.end(), [&](const GroupInfo &g) { return g.key == key; }) - all.begin();
+            };
+            int shared = 0;
+            for (const auto &setting : settings()) shared += setting.group == "creatures.removal";
+            const GroupInfo *removal = findGroup("creatures.removal");
+            check(removal && removal->layout == Layout::Rows && removal->page == Page::Creatures && shared == 1 &&
+                      std::string(settingInfo(B::ExpelReplenishTicks).group) == "creatures.removal" &&
+                      settingInfo(B::ExpelReplenishTicks).tier == Tier::Everyday &&
+                      settingInfo(B::ExpelReplenishTicks).label == "Time between removals" &&
+                      entryName(B::ExpelReplenishTicks) == "creatures.expel.replenish_ticks",
+                  "the time between removals: one setting, in a shared section");
+            check(at("creatures.removal") < at("creatures.expel") && at("creatures.expel") < at("creatures.sacrifice"),
+                  "the shared section stands above the rules before and after the Temple");
+            const std::string &details = settingInfo(B::ExpelReplenishTicks).details;
+            check(settingInfo(B::ExpelReplenishTicks).summary.find("removals") != std::string::npos &&
+                      settingInfo(B::ExpelReplenishTicks).summary.find("Temple") != std::string::npos &&
+                      details.find("expulsion") != std::string::npos && details.find("sacrifice") != std::string::npos &&
+                      details.find("first removal") != std::string::npos && details.find("recipe") != std::string::npos,
+                  "the time between removals names expulsions, the Temple and its exceptions");
+        }
+        // Game time beside every value counted in ticks: four ticks are one second.
+        check(secondsText(100) == "25" && secondsText(480) == "120" && secondsText(2400) == "600" &&
+                  secondsText(0) == "0" && secondsText(1) == "0.25" && secondsText(2) == "0.5" &&
+                  secondsText(3) == "0.75" && secondsText(30) == "7.5" && secondsText(100000) == "25000",
+              "ticks as seconds");
+        check(unitText(settingInfo(B::ExpelReplenishTicks), 100) == "ticks (25 s)" &&
+                  unitText(settingInfo(B::ExpelReplenishTicks), 480) == "ticks (120 s)" &&
+                  unitText(settingInfo(B::ExpelReplenishTicks), 1) == "tick (0.25 s)" &&
+                  unitText(settingInfo(B::AttackWaitBeforeAgain), 90) == "x4 ticks (90 s)" &&
+                  unitText(settingInfo(B::AttackWaitBeforeAgain), 1) == "x4 ticks (1 s)" &&
+                  unitText(settingInfo(B::MaxImps), 1) == "Imp" && unitText(settingInfo(B::MaxImps), 15) == "Imps",
+              "the unit of a tick value is followed by its game time; other units are unchanged");
+        {
+            int timed = 0;
+            for (const auto &setting : settings()) {
+                const std::string_view key = B::descriptors[setting.id].key;
+                const bool ticks = key.ends_with("_ticks") || setting.unit.find("tick") != std::string::npos;
+                check(ticks == (setting.tickScale != 0), "game time shown exactly for tick values: " + entryName(setting.id));
+                check((unitText(setting, 100).find(" s)") != std::string::npos) == (setting.tickScale != 0),
+                      "seconds only beside ticks: " + entryName(setting.id));
+                timed += setting.tickScale != 0;
+            }
+            check(timed == 49, "49 settings are counted in game ticks, regular and advanced: " + std::to_string(timed));
+        }
         check(findEntry("creatures.sacrifice.recipes", "imp") < 0, "no recipe that gives an Imp");
         check(std::string(settingInfo(B::UpRequiredRooms).group) == "rooms.upkeep" &&
                   settingInfo(B::UpRequiredRooms).label == "Required rooms before expansion" &&
@@ -1439,6 +1493,70 @@ namespace {
         if (described) LocalFree(security.lpSecurityDescriptor);
     }
 
+    // 0.9.8: the supplied values of AAO - Normal and AAO - Easy changed in many entries. A file of a published version
+    // (it names no Exchange only list) that was left at its supplied values becomes this version's file; a value the
+    // player chose stays; a file of this version keeps what it names.
+    void testReleaseDefaults(const std::string &shipped, const std::string &label, unsigned profileId, bool expectRows) {
+        std::string old = withoutLine(shipped, "exchange_only");
+        check(!ConfigDocument::fromBytes(old).present(B::SacExchangeOnly), label + ": the old file names no Exchange only list");
+        std::set<int> replaced;
+        const ChangedDefault *first = nullptr;
+        for (const auto &change : changedDefaults()) {
+            check(int(change.id) >= 0 && int(change.id) < B::Count && change.oldValue && change.since,
+                  "changed default: a known entry (" + std::string(change.since ? change.since : "?") + ")");
+            if (std::string_view(change.since) != "0.9.8" || change.marker != B::SacExchangeOnly || !change.newValue) continue;
+            check(std::string_view(change.oldValue) != change.newValue, "changed default: the values differ: " + entryName(change.id));
+            check(change.profile == 1 || change.profile == 2, "changed default: a row of AAO - Normal or AAO - Easy");
+            if (change.profile != profileId) continue;
+            check(valueOf(shipped, change.id) == change.newValue && !replaced.count(int(change.id)),
+                  label + ": the row names the supplied value, once: " + entryName(change.id));
+            old = withValue(old, change.id, change.oldValue);
+            replaced.insert(int(change.id));
+            if (!first) first = &change;
+        }
+        check(expectRows ? replaced.size() >= 20 : replaced.empty(),
+              label + ": defaults replaced by 0.9.8: " + std::to_string(replaced.size()));
+        check(ConfigDocument::fromBytes(old).validate().empty(), label + ": the file of the published defaults is valid");
+        {
+            CarryReport report;
+            const std::string result = carrySettings(old, nullptr, shipped, report, profileId);
+            check(result == shipped && report.carried == 0,
+                  label + ": a file left at its published defaults becomes this version's file");
+            // A file whose profile is not known, and a My Keeper file, keep these values: they are that player's own
+            // there. (The other AAO profile has rows of its own, some for the same entry and values.)
+            for (const unsigned other : {0u, 3u}) {
+                if (other == profileId) continue;
+                CarryReport kept;
+                const std::string same = carrySettings(old, nullptr, shipped, kept, other);
+                bool all = true;
+                for (const int id : replaced) all &= valueOf(same, EntryId(id)) == valueOf(old, EntryId(id));
+                check(all && kept.carried == replaced.size(),
+                      label + ": the rows do not act for profile " + std::to_string(other));
+            }
+        }
+        {
+            // The player's own value, in an entry whose default did not change and in one whose default did.
+            check(!replaced.count(int(B::TrnTrainToLevel)), label + ": the training level's default did not change");
+            std::string chosen = withValue(old, B::TrnTrainToLevel, "7");
+            std::string expected = withValue(shipped, B::TrnTrainToLevel, "7");
+            if (replaced.count(int(B::ExpelReplenishTicks))) {
+                chosen = withValue(chosen, B::ExpelReplenishTicks, "960");
+                expected = withValue(expected, B::ExpelReplenishTicks, "960");
+            }
+            CarryReport report;
+            check(carrySettings(chosen, nullptr, shipped, report, profileId) == expected &&
+                      report.carried == (replaced.count(int(B::ExpelReplenishTicks)) ? 2 : 1),
+                  label + ": the values the player chose stay, the other defaults arrive");
+        }
+        if (first) {
+            // A file of this version names the list: an old value in it is the player's choice.
+            const std::string current = withValue(shipped, first->id, first->oldValue);
+            CarryReport report;
+            check(carrySettings(current, nullptr, shipped, report, profileId) == current && !report.changed,
+                  label + ": a file of this version keeps the value it names: " + entryName(first->id));
+        }
+    }
+
     void testImport(const std::string &shipped) {
         check(valueOf(shipped, B::FnSightOfEvil) == "false" && valueOf(shipped, B::TrnPitHeal) == "false" &&
                   valueOf(shipped, B::TrnPitEvacuateBelowPercent) == "10",
@@ -1531,7 +1649,10 @@ namespace {
                                             "heal_imps");
             CarryReport report;
             const std::string result = carrySettings(old96, nullptr, shipped, report);
-            check(valueOf(result, B::MaxImps) == "15" && valueOf(result, B::ConInitialTilesPercent) == "100" &&
+            // 0.9.8: the room funding of AAO - Normal is 80 now; a file from before 0.9.7 takes it as well.
+            check(valueOf(shipped, B::MaxImps) == "15" && valueOf(shipped, B::ConInitialTilesPercent) == "80",
+                  "the supplied default: 15 Imps, 80 percent of a room's price");
+            check(valueOf(result, B::MaxImps) == "15" && valueOf(result, B::ConInitialTilesPercent) == "80" &&
                       valueOf(result, B::SplHealImps) == "false",
                   "upgrade: the new default Imp limit and room funding arrive");
             CarryReport own;
@@ -2013,6 +2134,9 @@ int wmain(int argc, wchar_t **argv) {
     testLocalArt();
     testGameStart();
     testImport(readAll(build / L"AAO_Behavior_Normal.default.toml"));
+    testReleaseDefaults(readAll(build / L"AAO_Behavior_Normal.default.toml"), "AAO - Normal", 1, true);
+    testReleaseDefaults(readAll(build / L"AAO_Behavior_Easy.default.toml"), "AAO - Easy", 2, true);
+    testReleaseDefaults(readAll(build / L"AAO_Behavior_MyKeeper.default.toml"), "My Keeper", 3, false);
     testSearch();
     testTransfers(build);
 

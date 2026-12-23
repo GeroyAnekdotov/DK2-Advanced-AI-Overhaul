@@ -27,6 +27,8 @@
 #include "background_runtime.h"
 #include "diagnostic_scene_objects.h"
 #include "match_log.h"
+#include "skirmish_setup.h"
+#include "strategy_panel.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -60,6 +62,16 @@ namespace {
     hud::State state;
     bool observerConfigured = false; // Observer Mode configured for this match (aao::observerEnabled at its start)
     volatile LONG keyRequests = 0;
+    // F11 presses of the match that the Background Execution focus rule refused (the game window was not in front).
+    volatile LONG keyRefusals = 0;
+    hud::KeyEdge toggleKey; // read and written by the keyboard handler only
+    // The Strategy Inspector (strategy_panel.h): F8 selects the next keeper; off at the start of every match.
+    volatile LONG inspectRequests = 0;
+    hud::KeyEdge inspectKey; // read and written by the keyboard handler only
+    hud::Inspection inspection;
+    hud::PanelText inspectorPanel;
+    bool inspectorValid = false;
+    unsigned inspections = 0, inspectorMisfits = 0;
 
     hud::Snapshot snapshot;
     hud::PanelText panel;
@@ -69,6 +81,7 @@ namespace {
     // Counters of the match, reported at its end.
     unsigned framesDrawn = 0, lockFailures = 0, unsupportedFrames = 0, busyFrames = 0, misfitFrames = 0;
     bool firstFrameReported = false, unsupportedReported = false, lockFailureReported = false, misfitReported = false;
+    bool refusalReported = false;
 
     unsigned currentTick() { return dk2::CWorld_instance.getGameTick(); }
 
@@ -76,11 +89,11 @@ namespace {
         if (!observerConfigured) return;
         char fields[640];
         std::snprintf(fields, sizeof(fields),
-            "reason=%s visible=%u allowed=%u observer=%s hotkey=%s toggles=%u frames_drawn=%u lock_failures=%u "
-            "unsupported_frames=%u busy_frames=%u misfit_frames=%u%s%s hud_scope=render_only game_state_written=0 "
-            "ai_knowledge_changed=0",
+            "reason=%s visible=%u allowed=%u observer=%s hotkey=%s toggles=%u refused_keys=%u frames_drawn=%u "
+            "lock_failures=%u unsupported_frames=%u busy_frames=%u misfit_frames=%u%s%s hud_scope=render_only "
+            "game_state_written=0 ai_knowledge_changed=0",
             reason, unsigned(state.visible), unsigned(state.allowed), aao::observerConfigName(), hud::toggleKeyText,
-            state.toggles, framesDrawn, lockFailures, unsupportedFrames, busyFrames, misfitFrames,
+            state.toggles, unsigned(keyRefusals), framesDrawn, lockFailures, unsupportedFrames, busyFrames, misfitFrames,
             extra && *extra ? " " : "", extra ? extra : "");
         aao::emitObserverHudEvent(currentTick(), fields);
     }
@@ -157,6 +170,11 @@ namespace {
         row.territory = player.dungeonArea;
         row.status = player.status;
         row.heartPercent = heartPercent(player);
+        // The ally table as the native tests read it (004BF3D0: the byte at +0x1AE + number is 1); the other side is
+        // asked in assignTeams.
+        const auto *allies = reinterpret_cast<const uint8_t *>(&player) + offsetof(dk2::CPlayer, ally);
+        for (unsigned other = 3; other < 8; ++other)
+            if (other != row.number && allies[other] == 1) row.allies |= uint8_t(1u << other);
         aao::SceneTags visited;
         for (unsigned tag = player.ownedCreature_first; tag;) {
             const auto *creature = aao::sceneObject<dk2::CCreature>(tag, visited);
@@ -195,8 +213,43 @@ namespace {
         }
         std::sort(snapshot.rows, snapshot.rows + snapshot.count,
             [](const hud::KeeperRow &a, const hud::KeeperRow &b) { return a.number < b.number; });
+        hud::assignTeams(snapshot, aao::lobbyTeams()); // a read accessor: the numbers the lobby gave
         hud::buildKeeperTable(snapshot, panel);
         snapshotValid = true;
+        // The inspector of the selected keeper: one read of its stored decision state per game tick (aao::strategyView,
+        // a read accessor of the keeper module; nothing is computed or decided for the panel).
+        inspectorValid = false;
+        if (const hud::KeeperRow *row = inspection.row(snapshot)) {
+            aao::strategy::View view;
+            if (aao::strategyView(row->number, view)) {
+                hud::buildInspector(view, *row, inspectorPanel);
+                inspectorValid = true;
+            }
+        } else {
+            inspection.number = 0; // the keeper left the table
+        }
+    }
+
+    // Mirrors showIndicator: which keeper the inspector shows now.
+    void showInspection(dk2::CDefaultPlayerInterface &ui) {
+        wchar_t text[96];
+        if (inspection.number) {
+            const char *colour = hud::colourName(inspection.number);
+            if (colour) std::swprintf(text, std::size(text), L"AAO Strategy Inspector: %hs keeper  (%ls: next)", colour,
+                hud::inspectKeyName);
+            else std::swprintf(text, std::size(text), L"AAO Strategy Inspector: keeper %u  (%ls: next)",
+                unsigned(inspection.number), hud::inspectKeyName);
+        } else {
+            std::swprintf(text, std::size(text), L"AAO Strategy Inspector: off  (%ls: show)", hud::inspectKeyName);
+        }
+        dk2::MyChatMessage *history = ui.chatHistory;
+        for (int i = 0; i < 2; ++i) std::memcpy(&history[i], &history[i + 1], sizeof(dk2::MyChatMessage));
+        constexpr size_t capacity = (sizeof(dk2::MyChatMessage) - offsetof(dk2::MyChatMessage, sendTarget)) / sizeof(wchar_t);
+        auto *line = reinterpret_cast<wchar_t *>(&history[2].sendTarget);
+        std::memset(line, 0, capacity * sizeof(wchar_t));
+        wcsncpy_s(line, capacity, text, _TRUNCATE);
+        history[2].expireTime = int(dk2::getTimeMs() + 10000);
+        ui.chatUpdated = 1;
     }
 
     // Locks the frame the 3D engine has just drawn (MyWindow::getCurOffScreenSurf, the surface the engine renders to:
@@ -238,6 +291,12 @@ namespace {
         } else {
             hud::drawPanel(canvas, panel, layout);
             ++framesDrawn;
+            // The inspector below the table, at the table's scale; without room for it the table alone is drawn.
+            if (inspectorValid) {
+                const hud::Layout below = hud::layoutBelow(inspectorPanel, layout, canvas.width, canvas.height);
+                if (below.scale) hud::drawPanel(canvas, inspectorPanel, below);
+                else ++inspectorMisfits;
+            }
         }
         dk2::MyDdSurfaceEx_unlock(surface);
         if (!canvas.valid() && !unsupportedReported) {
@@ -265,9 +324,25 @@ namespace {
 }
 
 void aao::observerHudKeyboard(unsigned dik, bool pressed) {
-    if (!pressed || dik != hud::toggleKeyDik || !state.matchActive || !state.allowed) return;
+    if (dik == hud::inspectKeyDik) {
+        // As F11 below: one request per press, only in a match with the HUD, never for a key typed elsewhere. The
+        // inspector needs the HUD shown; the request is applied by the game loop (tickObserverHud).
+        if (!inspectKey.press(pressed, GetTickCount64()) || !state.matchActive || !state.allowed) return;
+        if (!aao::backgroundAcceptsHotkey()) {
+            InterlockedIncrement(&keyRefusals);
+            return;
+        }
+        InterlockedIncrement(&inspectRequests);
+        return;
+    }
+    if (dik != hud::toggleKeyDik) return;
+    // One request per press: a held key asks once (hud::KeyEdge).
+    if (!toggleKey.press(pressed, GetTickCount64()) || !state.matchActive || !state.allowed) return;
     // As the Observer hotkey: in Background Execution mode a key typed into another application is not a request.
-    if (!aao::backgroundAcceptsHotkey()) return;
+    if (!aao::backgroundAcceptsHotkey()) {
+        InterlockedIncrement(&keyRefusals);
+        return;
+    }
     InterlockedIncrement(&keyRequests);
 }
 
@@ -279,9 +354,15 @@ void aao::beginObserverHud() {
     state.beginMatch(observerConfigured,
         aao::match::playableMapLoad(playMode, config.useFe3d != 0, config.useFe2d_unk1 != 0), playMode);
     snapshotValid = false;
+    InterlockedExchange(&inspectRequests, 0);
+    inspection = {};
+    inspectorValid = false;
+    inspections = inspectorMisfits = 0;
     lastDrawCount = dk2::g_drawSceneCount_76520C;
     framesDrawn = lockFailures = unsupportedFrames = busyFrames = misfitFrames = 0;
     firstFrameReported = unsupportedReported = lockFailureReported = misfitReported = false;
+    refusalReported = false;
+    InterlockedExchange(&keyRefusals, 0);
     if (!observerConfigured) return;
     char extra[48];
     std::snprintf(extra, sizeof(extra), "play_mode=%d", playMode);
@@ -301,6 +382,22 @@ void aao::tickObserverHud(dk2::CDefaultPlayerInterface &ui, bool inMenu) {
     if (InterlockedExchange(&keyRequests, 0) && state.toggle()) {
         showIndicator(ui);
         emit("HOTKEY", nullptr);
+    }
+    // F8: the next keeper of the inspector. With the HUD hidden the key does nothing (nothing would be seen).
+    if (InterlockedExchange(&inspectRequests, 0) && state.visible) {
+        if (!snapshotValid) readSnapshot();
+        inspection.next(snapshot);
+        ++inspections;
+        snapshotValid = false; // read again with the new selection before the next drawing
+        showInspection(ui);
+        char extra[64];
+        std::snprintf(extra, sizeof(extra), "inspected_keeper=%u inspections=%u", unsigned(inspection.number), inspections);
+        emit("INSPECTOR_KEY", extra);
+    }
+    // The first press of the match that the focus rule refused, so that a key without effect is seen in the log.
+    if (!refusalReported && keyRefusals) {
+        refusalReported = true;
+        emit("HOTKEY_REFUSED", "cause=game_window_not_in_front");
     }
     // One drawing per scene the engine drew (the native counter engine_drawScene increments): a loop pass without a
     // new frame, or a frame presented twice, is not drawn over again.

@@ -188,9 +188,11 @@ void aao::backgroundEngineReleased() {
 
 bool aao::backgroundAcceptsHotkey() {
     ensureConfigured();
-    // The current game window, not the handle from match begin (currentWindow).
+    // The current game window, not the handle from match begin (currentWindow). In full screen no window is followed
+    // and the focus rule does not apply (acceptHotkey).
+    const bool windowed = dk2::MyWindow_instance.isWindowed != 0;
     const HWND current = matchActive ? currentWindow() : window;
-    return aao::background::acceptHotkey(config.enabled, current && GetForegroundWindow() == current);
+    return aao::background::acceptHotkey(config.enabled, windowed, current && GetForegroundWindow() == current);
 }
 
 void aao::beginBackgroundMatch() {

@@ -464,8 +464,13 @@ namespace {
             const auto parsed = behavior::parse("[creatures.expel]\nalways = [\"firefly\"]\nreplenish_ticks = 480\n"
                                                 "[creatures.expel.maximum]\ntroll = 2\n"
                                                 "[creatures.sacrifice]\nenabled = true\nalways = [\"goblin\", \"troll\"]\n"
+                                                "exchange_only = [\"black_knight\", \"warlock\"]\n"
                                                 "maximum_level = 6\n[creatures.sacrifice.maximum]\nwarlock = 5\n"
                                                 "[creatures.sacrifice.recipes]\nwarlock = true\n");
+            // 0.9.8: the exchange-only types are a list of their own.
+            if (!parsed.ok() || parsed.config[behavior::SacExchangeOnly].value != 2 ||
+                parsed.config[behavior::SacExchangeOnly].rooms[0] != 22 || parsed.config[behavior::SacExchangeOnly].rooms[1] != 5)
+                return fail("the exchange-only types");
             if (!parsed.ok() || parsed.config[behavior::SacAlways].value != 2 ||
                 parsed.config[behavior::SacAlways].rooms[1] != 10 || parsed.config[behavior::ExpelAlways].value != 1 ||
                 parsed.config.policyValue(behavior::ExpelReplenishTicks) != 480 ||
@@ -480,13 +485,16 @@ namespace {
                                         "[creatures.sacrifice.recipes]\nblack_knight = true\n",
                                         "[creatures.sacrifice.maximum]\nknight = 1\n",
                                         "[creatures.sacrifice.maximum]\ntroll = 0\n",
+                                        "[creatures.sacrifice]\nexchange_only = [\"knight\"]\n",
+                                        "[creatures.sacrifice]\nexchange_only = true\n",
                                         "[creatures.sacrifice]\nmaximum_level = 11\n",
                                         "[creatures.sacrifice]\ncheck_interval_ticks = 120\n",
                                         "[creatures.sacrifice]\ningredient_wait_ticks = 0\n"})
                 if (behavior::parse(invalid).ok()) return fail(invalid);
             const auto stock = behavior::parse("");
             if (stock.config.policySwitch(behavior::SacEnabled) || stock.config.policySwitch(behavior::SacWarlock) ||
-                stock.config[behavior::SacAlways].set || stock.config.policyValue(behavior::SacMaxTroll) != 0 ||
+                stock.config[behavior::SacAlways].set || stock.config[behavior::SacExchangeOnly].set ||
+                stock.config.policyValue(behavior::SacMaxTroll) != 0 ||
                 stock.config.policyValue(behavior::ExpelReplenishTicks) != 0 ||
                 !stock.config.policySwitch(behavior::SplHealImps) || stock.config.policySwitch(behavior::PrisKillUnwanted) ||
                 stock.config.policySwitch(behavior::UpDisposeBridges) || stock.config.policySwitch(behavior::TrnPitPairs))
@@ -857,8 +865,12 @@ namespace {
             int(InactiveEngine::KeepWithoutDraw) != 2)
             return fail("backgroundInactiveEngine values used by CPCEngineInterface::tryReinit3d");
         // 5. Observer hotkey: refused while another application has the focus, only in background mode.
-        if (!acceptHotkey(false, false) || !acceptHotkey(false, true) || !acceptHotkey(true, true) ||
-            acceptHotkey(true, false)) return fail("hotkey needs the focus in background mode");
+        if (!acceptHotkey(false, true, false) || !acceptHotkey(false, true, true) || !acceptHotkey(true, true, true) ||
+            acceptHotkey(true, true, false)) return fail("hotkey needs the focus in background mode");
+        // In full screen the focus rule does not apply (no window is followed there; the keyboard is a
+        // foreground device), with the mode on and off.
+        if (!acceptHotkey(true, false, false) || !acceptHotkey(true, false, true) || !acceptHotkey(false, false, false))
+            return fail("full screen: every key the game receives counts");
         if (classify(false, true) != WindowState::Focused || classify(false, false) != WindowState::Unfocused ||
             classify(true, true) != WindowState::Minimized || classify(true, false) != WindowState::Minimized)
             return fail("window state");
@@ -1187,7 +1199,8 @@ namespace {
     // The native policy of every policy branch of the reconstructions.
     bool nativePolicy(const aao::recon::Use &use) {
         return !use.goldRouteFailure && !use.goldSeamAccessCheck && !use.failedGoldSites && !use.reportPriceBlock &&
-            use.initialTilesPercent == 100 && use.freeRoomTiles && use.creatureRequestRooms == aao::recon::allRooms &&
+            use.initialTilesPercent == 100 && use.freeRoomTiles && !use.storageRecovery &&
+            use.creatureRequestRooms == aao::recon::allRooms &&
             use.expansionRequestRooms == aao::recon::allRooms && use.basicRooms == 0 &&
             use.capacityUntagRooms == aao::recon::allRooms && !use.combatPitFirst && use.memory == nullptr &&
             // The scattered gold and the expansion step.
@@ -1342,13 +1355,20 @@ namespace {
     // an unknown, repeated or not permitted name, or any other syntax, rejects the file.
     bool constructionAndPriorityTest() {
         const auto parsed = behavior::parse("[construction]\ninitial_tiles_percent = 50\nfree_room_tiles = true\n"
+            "storage_recovery = true\n"
             "[rooms.priority]\norder = [\"treasury\", \"hatchery\", \"lair\"]\n"
             "basic_rooms = [\"treasury\", \"lair\", \"hatchery\"]  # comment\n"
             "allowed_creature_requests = [\"lair\", \"hatchery\"]\n"
             "allowed_expansion_requests = [\"treasury\",\"lair\",\"hatchery\",\"guard_room\"]\n");
-        if (!parsed.ok() || parsed.entries != 6) return false;
+        if (!parsed.ok() || parsed.entries != 7) return false;
         const auto &config = parsed.config;
         const auto &order = config[behavior::PriOrder];
+        // The recovery from gold storage deadlocks: off natively and when the file leaves it out.
+        if (!config.policySwitch(behavior::ConStorageRecovery) ||
+            behavior::parse("[construction]\nstorage_recovery = \"native\"\n").config.policySwitch(behavior::ConStorageRecovery) ||
+            behavior::parse("[construction]\nstorage_recovery = false\n").config.policySwitch(behavior::ConStorageRecovery) ||
+            behavior::parse("[construction]\nfree_room_tiles = true\n").config.policySwitch(behavior::ConStorageRecovery))
+            return false;
         if (config.valueOr(behavior::ConInitialTilesPercent, 100) != 50 || !config.enabled(behavior::ConFreeRoomTiles) ||
             !order.set || order.value != 3 || order.rooms[0] != 1 || order.rooms[1] != 4 || order.rooms[2] != 2 ||
             config.roomList(behavior::PriBasicRooms, 0) != ((1u << 1) | (1u << 2) | (1u << 4)) ||
@@ -1361,6 +1381,7 @@ namespace {
             return false;
         for (const char *invalid : {"[construction]\ninitial_tiles_percent = 0\n",
                  "[construction]\ninitial_tiles_percent = 101\n", "[construction]\nfree_room_tiles = 1\n",
+                 "[construction]\nstorage_recovery = 1\n", "[construction]\nstorage_recovery = \"on\"\n",
                  "[rooms.priority]\norder = []\n", "[rooms.priority]\norder = [\"portal\"]\n",
                  "[rooms.priority]\norder = [\"lair\", \"lair\"]\n", "[rooms.priority]\norder = [\"Lair\"]\n",
                  "[rooms.priority]\nbasic_rooms = [\"guard_room\"]\n",
@@ -2185,8 +2206,10 @@ namespace {
                 expected &= setting.set;
             // 0.9.0: the release defaults set the attack's creature count and the retreat
             // health (tuning values, not pinned), and AAO - Normal takes two actions per game turn.
+            // 0.9.8: the release defaults also set the number of breach points (a tuning value, not pinned).
             else if ((entry.id == behavior::MaxImps || entry.id == behavior::AttackMinimumCreatures || entry.id == behavior::DefenceRetreatHealth ||
-                      entry.id == behavior::ActionsPerTick) && check == FileCheck::Shipped) {
+                      entry.id == behavior::ActionsPerTick || entry.id == behavior::AttackBreachPoints) &&
+                     check == FileCheck::Shipped) {
                 // Not pinned: set or "native" in either profile; the loader has checked the range.
             }
             // The Call to Arms of a small army is kept, and defenders are not recalled (as they never were
@@ -2212,6 +2235,12 @@ namespace {
 }
 
 #include "observer_hud_test.inc"
+// The Skirmish lobby's colours and teams, and the Strategy Inspector's panel: test groups that also build alone.
+#define AAO_TEST_GROUP
+#include "lobby_teams_test.inc"
+#include "memory_file_test.inc"
+#include "strategy_panel_test.inc"
+#undef AAO_TEST_GROUP
 
 int wmain(int argc, wchar_t **argv) {
     if (argc == 3 && std::wstring_view(argv[1]) == L"--hud-preview") return hudtest::preview(argv[2]);
@@ -2255,6 +2284,9 @@ int wmain(int argc, wchar_t **argv) {
         {"stabilization entries of Test 24", [] { return bool(stabilizationEntriesTest()); }},
         {"prisoner conversion and healing entries", [] { return bool(prisonerPolicyEntriesTest()); }},
         {"lobby and AAO profiles", [] { return bool(lobbyProfilesTest()); }},
+        {"lobby colours and teams", [] { return lobbyteamstest::run() == 0; }},
+        {"memory file", [] { return memoryfiletest::run() == 0; }},
+        {"Strategy Inspector", [] { return strategypaneltest::run() == 0; }},
         {"game window size", [] { return bool(windowSizeTest()); }},
         {"Cheats and Sandbox", [] { return bool(cheatsTest()); }},
     };

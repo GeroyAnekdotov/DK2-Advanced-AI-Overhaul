@@ -354,7 +354,13 @@ Status: Verified statically. **Inference:** `+0xF1 & 6` means "landed". **Open:*
 - **Release.** `004BDFC0` clears bit `0x100000` (`004BE04B`) only for a creature whose `+0x3CB` (captor) is 0, whose
   state is not `0xC1` and which accepts state 1. The bit can therefore outlive its call.
 - **While a call stands.** Idle creatures are sent to the flag by the idle handler (`00477969`), and the job dispatcher
-  admits only job classes 10 and 16.
+  admits only job classes 10 and 16 (Leave and Rebel).
+- **What a standing call suspends, for every creature of the player.** `004888C0` answers true when the owner's
+  `CPlayer +0x76` has bit `0x4`, or the creature carries `0x100000`, or its state is 190 to 192. While it does, the
+  creature's anger does not grow (`00478D00`), the mood job is skipped, and the needs routine starts no eating,
+  sleeping, home-making or pay ([needs, pay and anger](engine-mechanics-world.md#51-needs-pay-and-anger)); the payday
+  `004BE1A0` adds no wage for it. The hunger need keeps growing. So a long call freezes the anger of the whole
+  dungeon and builds up its debts, which start their buckets together when the call ends.
 - **State group table.** `g_stateGroups` (`00699688`, 64-byte entries, job class at `+0x3C`) is filled by a runtime
   initialiser (`00479930` onward), not by static data.
 
@@ -638,6 +644,31 @@ otherwise. Status: Verified statically. **Open:** the play mode value at map loa
   `computerPlayerOn` set and a status (`+0x19A`) other than 1 and 3.
 - **Save and load** (`004B91DF` / `004B96B2`): the computer player's state is written and read when `computerPlayerOn`
   is set (`004F8710` / `004F86B0`).
+- **A load runs the level set-up again.** The save loader `0050E920` marks the world as loading (`+0x7239`, bits
+  0x40 and 0x80), reads the map and the players (`0050B3C0`) and calls the level set-up `0050B5B0` (`0050B48D`), which
+  calls the slot binder at its start (`0050B5D5`). Status: Verified statically.
+  - **Known defect: the computer rows are started again.** The binder skips its first half while the loading bit is
+    set, but not its loop over the computer rows (`0050CB80` to `0050CBF4`). For every player above 3 the loop reads
+    the lobby's row `gameCfg.aiType[number - 3]` (`0075AF4B`; its only reader is `0050CBA7`): 9 destroys the keeper,
+    0xFF leaves the seat alone, any other value starts the computer player again with that preset. `004F8360` then
+    clears the task and planning state that `004F86B0` had just restored (and the profile bytes from `+0x4AF`), and
+    `setAiLevel` loads the preset. Status: Verified statically; Observed at runtime (task phase 0 after every load).
+  - **The rows are not part of a save.** They are written only when a lobby starts a match, and the configuration's
+    constructor (`0055CCA0`) leaves them alone. A load inside a running game therefore uses the rows of the match
+    started last: a four-keeper save loaded from a two-keeper match left the two other keepers destroyed. A load after
+    a new start of the program finds seven zeros and starts every computer seat as preset 0. Status: Verified
+    statically; both cases Observed at runtime.
+  - **The mana.** `setAiLevel` (`004F8C60`) ends with `CPlayer::addMana(+100)` (`004F933C`), which limits the mana to
+    the player's maximum (`+0x10EA`). After a load the restarted keepers had one tick's income (359 where a keeper had
+    about 200,000). Status: the call Verified statically; that the maximum is not yet computed at that moment is an
+    Inference.
+  - **Game speed.** The binder sets the world's speed from `gameCfg.gameSpeed`, limited to 2..16 (`0050C873`), at
+    every set-up. A save holds no speed. The in-game options keep a changed speed in the registry (`0055D590`); the
+    front end keeps it only for a network game and merely sets it for a Skirmish (`0055D610`). A save loaded after a
+    new start of the program therefore runs at the stored speed. Status: Verified statically; Observed at runtime.
+  - **How AAO avoids the restart**: for the time of the loader's call the seven rows hold 0xFF, and the lobby's rows
+    are put back afterwards; nothing of the executable is changed.
+  - **Open:** the two other callers of `0050B5B0` (`0050E89B`, `00513C42`); a run of the unmodified game.
 - **Action paths.** Computer actions call the action handler directly (`callActionHandler` `0050E5C0`). Queued local
   and network actions pass `005119C0`, which calls the table entry for the action kind and returns 0 when the kind is
   out of range or has no handler.
@@ -710,8 +741,22 @@ passes over 1 and 3. **Status 2 is a win; 1 and 3 are defeats.** Team victory is
   once keeper 3 first breaches an enemy wall (AAO's decoding of the map's triggers; the meaning of the triggering event
   is Netherhold's reading).
 
-Status: Verified statically (code; maps decoded by AAO). **Open:** at runtime, hand drops on an ally's land and allied
-creatures in an ally's rooms (described only by
+- **What an ally may do on a player's land** (static reading of the pinned executable):
+  - **Drops.** The hand's drop test `00450BE0` (Flame `CMap::checkAllowObjectToDrop_450BE0`) and its sibling `00450910`
+    accept a tile whose owner calls the dropping player an ally (`isAlly`, which answers 1 for the player itself) and is
+    not the neutral player. An allied keeper's land is therefore drop ground.
+  - **Doors.** The door's tick `004A55F0` (`004A5E9E`–`004A6064`) opens the door for a creature on its tile or on the two
+    tiles beside it when the door's owner calls the creature's owner an ally, the creature is not the neutral player's
+    and its flag `+0x3E6` bit `0x200000` is clear, subject to the door's mode byte `CDoor +0x111` (0: every such
+    creature; 1: only creatures without the definition flag `+0x686` bit 1; 2: only creatures with it). An ally's
+    creatures pass a keeper's doors as its own do.
+  - **Room tiles.** `004539B0` answers for a tile whose owner is the asking player or, with its flag argument, an ally
+    of it, and whose room is of the asked type.
+- **The hostile test reads the object.** `004BF390` takes the player number from the object the tag names
+  (`sceneObjects[tag]`, `+0x10FC`), so a tag of 0 must not be asked.
+
+Status: Verified statically (code; maps decoded by AAO). **Open:** the same at runtime (hand drops on an ally's land,
+allied creatures in an ally's rooms and at its doors; rules for play are described by
 [Netherhold's alliance record](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/alliances.md)).
 
 ### 5.6 The neutral player and neutral creatures
@@ -1115,8 +1160,9 @@ gives it the room definition's drop state (room definitions at `006A1E9F`, 41 by
 `00472930`:
 
 1. it asks that the creature stands in a Temple (`00453A20`, `0xD`);
-2. on ground with a height (`004545C0` non-zero; Inference: the rim, not the pool) a creature whose owner owns the Temple
-   goes to state `0x67`, prayer;
+2. on ground with a height (`004545C0` non-zero) a creature whose owner owns the Temple goes to state `0x67`, prayer.
+   `004545C0` answers 0 for a pool tile of a Temple, wherever in the tile the creature stands, and never 0 for a rim
+   tile, so this is the rim;
 3. otherwise the creature is offered: `CRoom::sub_4F1600(1, creature type +0x36F, level +0x403)` records it, a sound
    plays, its flags `+0x3E6` lose `0x20` and gain `0x40`, and its virtual slot `+0x20` is called. That slot is
    `setHealth0` (`004B2AD0`); the creature collection tick (`004B7830`) then removes it (`removeCreature` `004B7A20` →
@@ -1128,6 +1174,28 @@ gives it the room definition's drop state (room definitions at `006A1E9F`, 41 by
 
 No test of the creature's owner, mood, health or keeper kind exists in `00472930`, `004F1600`, `004F1660` or `004F1780`.
 Status: Verified statically.
+
+**When a dropped creature is not offered.** The landing gives the drop state inside one handler call (state 76 → 1 →
+`0x65`), and the offering runs at the creature's **next** tick, at the first run of `00472930`, with no timer. A
+creature dropped on a pool tile of its owner's Temple is therefore not offered when:
+
+- **the Temple is full at the landing.** State `0x65` belongs to the Temple's state group, whose enter function
+  `0047B8C0` asks for a place (`CRoom::sub_4E53B0`: used `+0x6B` + 1 not above the capacity `+0x67`). A Temple's
+  capacity is the number of its **non-pool** tiles: 8 for a 3 × 3 Temple, 16 for a 5 × 5 one. Every creature praying
+  or waiting there holds a place. A refused creature is left in state 1 and message `0x2A` goes to the owner;
+- the creature has a running casino timer (`+0x3F2`), is dying, or is a worker (workers never get a room's drop state);
+- it lands on a rim tile (no drop state at all);
+- **something replaces state `0x65` before the next tick**: the Call to Arms recruit walk `004BDDA0`, for a creature
+  that does not carry `0x100000` yet ([2.3](#23-how-it-recruits)); a fight; or the mood job of an unhappy or angry
+  creature, which runs before the state's handler (only while no call of the owner stands).
+
+Hunger, sleep, pay and low health cannot be the cause: the needs routine starts nothing for 5 seconds after a landing
+on a room tile. The engine keeps no lock on a creature that was not offered; it can be picked up and dropped again at
+once.
+
+Status: Verified statically (the chain, the capacity, the conditions of each replacement). Inference: how often the
+recruit walk falls into the one-tick window (the tick order of the banner and the creature was not read). Open: the
+conditions under which a fight starts at the Temple.
 
 **An object offered.** `CObject::state4_49F600` records an object lying on a pool tile as `(2, object type)`; an object
 with data flag `+0xF4 & 0x40` (gold) is not recorded and message 7 follows. Status: Verified statically.

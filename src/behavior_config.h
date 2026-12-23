@@ -397,7 +397,7 @@ namespace aao::behavior {
         // The recipes by the creature each rewards: the creature rewards of the 1.7 data but the Black Knight and the
         // Monk, whose recipes need a Guard (a hero, which no rule names), and the Imp. The population limits
         // [creatures.sacrifice.maximum] in the order of creatureNames.
-        SacEnabled, SacAlways, SacMaximumLevel,
+        SacEnabled, SacAlways, SacExchangeOnly, SacMaximumLevel,
         SacBileDemon, SacWarlock, SacMistress, SacTroll, SacGoblin, SacSalamander, SacDarkElf, SacVampire, SacRogue,
         SacSkeleton, SacKnight, SacDwarf, SacGiant, SacWizard, SacElvenArcher, SacThief, SacFairy, SacGuard,
         SacMaxBileDemon, SacMaxMistress, SacMaxWarlock, SacMaxDarkElf, SacMaxGoblin, SacMaxVampire,
@@ -410,6 +410,8 @@ namespace aao::behavior {
         ExpelReplenishTicks,
         // The keeper's Heal on its Imps
         SplHealImps,
+        // A room whose starting funds the keeper cannot store: the Treasury first
+        ConStorageRecovery,
         Count
     };
 
@@ -1129,8 +1131,13 @@ namespace aao::behavior {
         // every rule of [creatures.expel]. A type that an enabled recipe uses is offered in the Temple, one creature at a
         // time and at most maximum_level; any other type leaves through a Portal. A recipe entry's `room` is the creature it
         // rewards (Creatures.kwd id).
+        // `exchange_only`: types that are never unwanted. A creature of such a type is offered only as a step of an enabled
+        // recipe that can be completed now (the other creatures at hand, the spells castable and within the mana), and
+        // never leaves through a Portal; its [creatures.sacrifice.maximum] is then the number of the type that is kept out
+        // of every exchange.
         {SacEnabled, "creatures.sacrifice", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
         {SacAlways, "creatures.sacrifice", "always", Kind::CreatureList, 0, creatureNameCount, 0, 0},
+        {SacExchangeOnly, "creatures.sacrifice", "exchange_only", Kind::CreatureList, 0, creatureNameCount, 0, 0},
         {SacMaximumLevel, "creatures.sacrifice", "maximum_level", Kind::PolicyValue, 1, 10, 10, 0},
         {SacBileDemon, "creatures.sacrifice.recipes", "bile_demon", Kind::PolicySwitch, 0, 1, 0, 3},
         {SacWarlock, "creatures.sacrifice.recipes", "warlock", Kind::PolicySwitch, 0, 1, 0, 5},
@@ -1182,6 +1189,11 @@ namespace aao::behavior {
         {ExpelReplenishTicks, "creatures.expel", "replenish_ticks", Kind::PolicyValue, 0, 100000, 0, 0},
         // The battle step 00503060 passes over a worker when it chooses whom to heal (stock 1: the original).
         {SplHealImps, "spells", "heal_imps", Kind::PolicySwitch, 0, 1, 1, 0},
+        // The room selection 004F93B0 compares the gold the price test of 004FC690 will ask for a room with the gold the
+        // keeper can store (its Heart and Treasuries). A room that asks for more is never started natively: the keeper
+        // mines for it for ever. With the entry the selection takes the Treasury in its place (a new one, or the growth
+        // of the one it has), or passes the room over when nothing permitted lifts the limit (stock 0: the original).
+        {ConStorageRecovery, "construction", "storage_recovery", Kind::PolicySwitch, 0, 1, 0, 0},
     }};
 
     static_assert([] {

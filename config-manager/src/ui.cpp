@@ -5,6 +5,7 @@
 #include "app_version.h"
 #include "catalog.h"
 #include "config_document.h"
+#include "consistency.h"
 #include "launcher.h"
 #include "import.h"
 #include "lang.h"
@@ -71,13 +72,6 @@ namespace aaocm {
             return itemIconName(space, item);
         }
 
-        // "1 tiles" reads "1 tile".
-        std::string unitFor(const std::string &unit, int number) {
-            if ((number == 1 || number == -1) && unit.size() > 1 && unit.back() == 's' && unit.front() != 'x')
-                return unit.substr(0, unit.size() - 1);
-            return unit;
-        }
-
         struct DragItem {
             int source; // the entry the item comes from, or a board number
             int item;
@@ -106,6 +100,7 @@ namespace aaocm {
         bool hasDefaults = false;
         ConfigDocument defaults;
         std::array<Value, B::Count> current{}, saved{}, supplied{};
+        std::vector<consistency::Finding> findings; // the logical checks of `current`, renewed at every frame
         std::vector<Problem> problems;
         bool dirty = false;
         bool externalChange = false;
@@ -312,15 +307,9 @@ namespace aaocm {
         }
 
         // The value the keeper uses when the entry is "native", where the schema or another entry tells it.
-        Value nativeValue(EntryId id) const {
-            if (B::descriptors[id].kind == Kind::RoomArea) {
-                const Value area = current[B::RoomAreaDefault];
-                return area.native ? nativeEquivalent(B::RoomAreaDefault) : area;
-            }
-            return nativeEquivalent(id);
-        }
+        Value nativeValue(EntryId id) const { return consistency::nativeValue(current, id); }
 
-        Value effective(EntryId id) const { return current[id].native ? nativeValue(id) : current[id]; }
+        Value effective(EntryId id) const { return consistency::effective(current, id); }
 
         // The second comparison, apart from changedFromDefault: whether the setting makes the keeper differ from the
         // original Master Keeper. An approved profile default can itself differ, so a reset to the profile's defaults
@@ -367,7 +356,7 @@ namespace aaocm {
             default:
                 if (!info.choices.empty() && value.number >= 0 && value.number < int(info.choices.size()))
                     return info.choices[size_t(value.number)];
-                return std::to_string(value.number) + (info.unit.empty() ? "" : " " + unitFor(info.unit, value.number));
+                return std::to_string(value.number) + (info.unit.empty() ? "" : " " + unitText(info, value.number));
             }
         }
 
@@ -538,8 +527,9 @@ namespace aaocm {
             if (ImGui::Button("+", ImVec2(ImGui::GetFrameHeight(), 0))) commit(std::min(value.number + 1, maximum));
             ImGui::PopItemFlag();
             if (!info.unit.empty()) {
+                // The number as it stands in the field, so that the game time of a tick value follows the typing.
                 ImGui::SameLine();
-                ui::text(unitFor(info.unit, value.number), theme::textDim);
+                ui::text(unitText(info, number), theme::textDim);
             }
             if (current[id].native) ui::tag(lang::text("shared.original"), theme::original);
         }
@@ -1368,12 +1358,120 @@ namespace aaocm {
         void creatureRulesLayout(const GroupInfo &group) {
             if (beginRows("always")) {
                 row(settingInfo(B::ExpelAlways));
-                row(settingInfo(B::ExpelReplenishTicks));
                 ImGui::EndTable();
             }
             ImGui::Spacing();
             creatureTables(group, B::ExpelAlways, true);
             ui::wrappedSmall(lang::text("ui.expel.hint"), theme::textDim);
+        }
+
+        // The rules of one creature type while the keeper has a working Temple: its mode and the one number the mode
+        // uses. The mode is read from the two lists: Exchange only (its list; it wins), Remove (the always list), else
+        // Keep. The number is the type's [creatures.sacrifice.maximum]: the Maximum of Keep (none: Unlimited), the Keep
+        // at least of Exchange only (none: 0); Remove has none. A change of mode clears the number, whose meaning changes.
+        enum class TempleMode { Keep, Remove, Exchange };
+
+        TempleMode templeMode(int creature) const {
+            if (contains(effective(B::SacExchangeOnly).items, creature)) return TempleMode::Exchange;
+            return contains(effective(B::SacAlways).items, creature) ? TempleMode::Remove : TempleMode::Keep;
+        }
+
+        void setTempleMode(int creature, TempleMode mode, EntryId numberId) {
+            const auto list = [&](EntryId id, bool member) {
+                std::vector<int> items = effective(id).items;
+                const auto at = std::find(items.begin(), items.end(), creature);
+                if (member == (at != items.end())) return;
+                if (member) items.push_back(creature);
+                else items.erase(at);
+                set(id, explicitItems(items));
+            };
+            list(B::SacAlways, mode == TempleMode::Remove);
+            list(B::SacExchangeOnly, mode == TempleMode::Exchange);
+            setNative(numberId);
+        }
+
+        void templeCreatureTable(const GroupInfo &group, bool elites) {
+            if (!ImGui::BeginTable(elites ? "temple elites" : "temple creatures", 3,
+                                   ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg))
+                return;
+            ImGui::TableSetupColumn(lang::text("ui.expel.creature"), ImGuiTableColumnFlags_WidthStretch, 1.0f);
+            ImGui::TableSetupColumn(lang::text("ui.temple.mode"), ImGuiTableColumnFlags_WidthFixed, px(150));
+            ImGui::TableSetupColumn(lang::text("ui.temple.number"), ImGuiTableColumnFlags_WidthFixed, px(250));
+            ImGui::TableHeadersRow();
+            const char *const modes[] = {lang::text("ui.temple.mode.keep"), lang::text("ui.temple.mode.remove"),
+                                         lang::text("ui.temple.mode.exchange")};
+            for (const auto &named : B::creatureNames) {
+                const int creature = named.type;
+                if (isEliteCreature(creature) != elites) continue;
+                const SettingInfo *number = nullptr;
+                for (const auto *info : settingsOf(group, Tier::Everyday))
+                    if (info->item == creature &&
+                        std::string_view(B::descriptors[info->id].section) == "creatures.sacrifice.maximum")
+                        number = info;
+                if (!number) continue;
+                ImGui::PushID(creature);
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                const std::string name = itemDisplayName(ItemSpace::Creatures, creature);
+                ui::picture(itemIcon(ItemSpace::Creatures, creature), px(30), ui::fallbackLabel(name));
+                if (elites) eliteMark();
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
+                ui::text(name, theme::text);
+
+                ImGui::TableSetColumnIndex(1);
+                const TempleMode mode = templeMode(creature);
+                int chosen = int(mode);
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::Combo("##mode", &chosen, modes, 3) && chosen != int(mode))
+                    setTempleMode(creature, TempleMode(chosen), number->id);
+                mark("temple mode:" + std::to_string(creature));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.temple.mode.tooltip"));
+
+                ImGui::TableSetColumnIndex(2);
+                const Value value = current[number->id];
+                const unsigned colour = modified(number->id) ? theme::orange : changedFromDefault(number->id) ? theme::gold
+                                        : differsOriginal(number->id) ? theme::original : theme::text;
+                int count = value.native ? 0 : value.number;
+                const auto store = [&](int wanted) {
+                    if (wanted <= 0) {
+                        setNative(number->id);
+                        return;
+                    }
+                    Value next;
+                    next.native = false;
+                    next.number = std::min(wanted, 200);
+                    set(number->id, next);
+                };
+                ImGui::AlignTextToFramePadding();
+                if (mode == TempleMode::Remove) {
+                    ui::text("-", theme::textFaint);
+                } else if (mode == TempleMode::Keep) {
+                    bool unlimited = count == 0;
+                    if (ImGui::Checkbox(lang::text("ui.temple.unlimited"), &unlimited)) store(unlimited ? 0 : 5);
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.temple.maximum.tooltip"));
+                    if (count != 0) {
+                        ImGui::SameLine();
+                        ui::text(lang::text("ui.temple.maximum"), theme::textDim);
+                        ImGui::SameLine();
+                        ImGui::SetNextItemWidth(px(90));
+                        ImGui::PushStyleColor(ImGuiCol_Text, theme::rgb(colour));
+                        if (ImGui::InputInt("##maximum", &count, 1, 10)) store(std::max(count, 1));
+                        ImGui::PopStyleColor();
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.temple.maximum.tooltip"));
+                    }
+                } else {
+                    ui::text(lang::text("ui.temple.keep_at_least"), theme::textDim);
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(px(90));
+                    ImGui::PushStyleColor(ImGuiCol_Text, theme::rgb(colour));
+                    if (ImGui::InputInt("##least", &count, 1, 10)) store(count);
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.temple.keep_at_least.tooltip"));
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
         }
 
         // The rules while the keeper has a working Temple: the switch, which creatures are unwanted then, and one row per
@@ -1382,31 +1480,23 @@ namespace aaocm {
         void templeRecipesLayout(const GroupInfo &group) {
             if (beginRows("switch")) {
                 row(settingInfo(B::SacEnabled));
-                row(settingInfo(B::SacAlways));
                 ImGui::EndTable();
             }
             const bool enabled = on(B::SacEnabled);
-            if (!enabled) ui::wrappedSmall(lang::text("ui.temple.warning.off"), theme::orange);
+            for (const auto &finding : findings)
+                if (finding.code == "temple.off") ui::wrappedSmall(finding.text, theme::orange);
             ImGui::Spacing();
             if (!enabled) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
-            creatureTables(group, B::SacAlways, false);
+            templeCreatureTable(group, false);
+            if (ImGui::TreeNode("Elite creatures", "%s", lang::text("ui.expel.elites"))) { // the English title stays the ID
+                templeCreatureTable(group, true);
+                ImGui::TreePop();
+            }
             if (!enabled) ImGui::PopStyleVar();
+            ui::wrappedSmall(lang::text("ui.temple.modes_hint"), theme::textDim);
+            for (const auto &finding : findings)
+                if (finding.code == "temple.exchange_unused") ui::wrappedSmall(finding.text, theme::orange);
             ImGui::Spacing();
-            const Value always = effective(B::SacAlways);
-            const auto unwantedRule = [&](int type) {
-                if (contains(always.items, type)) return true;
-                for (const auto &d : B::descriptors)
-                    if (d.room == type && std::string_view(d.section) == "creatures.sacrifice.maximum") {
-                        const Value value = effective(d.id);
-                        return !value.native && value.number > 0;
-                    }
-                return false;
-            };
-            const auto isHero = [](int type) {
-                for (const auto &hero : B::heroNames)
-                    if (hero.type == type) return true;
-                return false;
-            };
             const auto creatureName = [&](int type) { return itemDisplayName(ItemSpace::CreaturesAndHeroes, type); };
             if (ImGui::BeginTable("recipes", 3, ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_SizingStretchProp |
                                                     ImGuiTableFlags_RowBg)) {
@@ -1414,7 +1504,9 @@ namespace aaocm {
                 ImGui::TableSetupColumn(lang::text("ui.temple.reward"), ImGuiTableColumnFlags_WidthFixed, px(200));
                 ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, px(40));
                 ImGui::TableHeadersRow();
+                int recipeIndex = -1;
                 for (const auto &recipe : B::sacrificeRecipes) {
+                    ++recipeIndex;
                     const SettingInfo *info = nullptr;
                     for (const auto *candidate : settingsOf(group, Tier::Everyday))
                         if (std::string_view(B::descriptors[candidate->id].section) == "creatures.sacrifice.recipes" &&
@@ -1426,7 +1518,12 @@ namespace aaocm {
                     ImGui::TableSetColumnIndex(0);
                     const bool active = on(info->id);
                     if (!enabled) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
+                    // The warnings of this recipe (consistency.h): an ingredient that is never unwanted, a reward that is
+                    // itself unwanted, a hero as the reward.
                     std::vector<std::string> warnings;
+                    for (const auto &finding : findings)
+                        if (finding.item == recipeIndex && consistency::templeFinding(finding))
+                            warnings.push_back(finding.text);
                     for (unsigned k = 0; k < recipe.count; ++k) {
                         if (k) {
                             ImGui::SameLine();
@@ -1442,10 +1539,6 @@ namespace aaocm {
                             ImGui::SameLine();
                             ImGui::AlignTextToFramePadding();
                             ui::text(name, theme::text);
-                            if (const std::string warning = lang::format("ui.temple.warning.never_surplus", {name});
-                                active && !unwantedRule(recipe.ids[k]) &&
-                                std::find(warnings.begin(), warnings.end(), warning) == warnings.end())
-                                warnings.push_back(warning);
                         } else {
                             const std::string name = itemDisplayName(ItemSpace::Spells, recipe.ids[k]);
                             ui::picture(itemIcon(ItemSpace::Spells, recipe.ids[k]), px(30), ui::fallbackLabel(name));
@@ -1461,20 +1554,6 @@ namespace aaocm {
                     ImGui::SameLine();
                     ImGui::AlignTextToFramePadding();
                     ui::boldText(reward, theme::gold);
-                    // Unless another enabled recipe uses it in turn (Rogue + Rogue, then Salamander + Salamander).
-                    const bool goesOn = std::any_of(std::begin(B::sacrificeRecipes), std::end(B::sacrificeRecipes),
-                                                    [&](const auto &other) {
-                        const int id = findEntry("creatures.sacrifice.recipes", other.key);
-                        if (id < 0 || !on(EntryId(id))) return false;
-                        for (unsigned k = 0; k < other.count; ++k)
-                            if (other.kinds[k] == 1 && other.ids[k] == recipe.reward) return true;
-                        return false;
-                    });
-                    if (active && !goesOn && contains(always.items, recipe.reward))
-                        warnings.push_back(lang::format("ui.temple.warning.reward_surplus", {reward}));
-                    // A hero among keeper creatures: they anger each other in shared work rooms (alignment).
-                    if (active && isHero(recipe.reward))
-                        warnings.push_back(lang::format("ui.temple.warning.hero_reward", {reward}));
                     ImGui::TableSetColumnIndex(2);
                     bool checked = active;
                     if (ImGui::Checkbox("##recipe", &checked)) {
@@ -1641,6 +1720,33 @@ namespace aaocm {
             // My Keeper (0.9.0): its supplied default is the original Master Keeper, so "AAO default" means Original.
             if (std::string_view(aao::profiles::table[profile].name) == "AAO_MyKeeper")
                 ui::wrappedSmall(lang::text("ui.overview.my_keeper_default"), theme::text);
+            // The logical checks of the whole profile; each is also shown in its own group.
+            int conflicts = 0, advisories = 0;
+            const auto warning = [](const consistency::Finding &finding) { // the overview lists warnings, not notes
+                return !consistency::templeFinding(finding) && finding.severity != consistency::Severity::Note;
+            };
+            for (const auto &finding : findings) {
+                if (!warning(finding)) continue;
+                (finding.severity == consistency::Severity::Contradiction ? conflicts : advisories) += 1;
+            }
+            ImGui::Spacing();
+            if (!conflicts && !advisories) {
+                ui::wrappedSmall(lang::text("ui.check.overview.none"), theme::textDim);
+            } else {
+                ui::wrappedSmall(lang::format("ui.check.overview.counts", {std::to_string(conflicts), std::to_string(advisories)}),
+                                 conflicts ? theme::red : theme::orange);
+                int index = 0;
+                for (const auto &finding : findings) {
+                    if (!warning(finding)) continue;
+                    ImGui::PushID(index++);
+                    if (const GroupInfo *where = findGroup(finding.group)) {
+                        if (ImGui::SmallButton(where->title.c_str())) goTo(where->page, where->key);
+                        ImGui::SameLine();
+                    }
+                    drawFinding(finding);
+                    ImGui::PopID();
+                }
+            }
         }
 
         // ---------------------------------------------------------------------------------------------------------
@@ -1651,6 +1757,34 @@ namespace aaocm {
             scrollToGroup = group;
             scrollTop = group.empty();
             search[0] = 0;
+        }
+
+        // The warnings of the logical checks (consistency.h) that belong to a group, below its settings: a conflict
+        // between settings in red, a possible problem in orange, as the Temple recipes show theirs. They are computed
+        // from the values on screen at every frame, so they follow an edit, an import and a copied profile at once.
+        // The Temple's own warnings are drawn inside its layout.
+        static bool usesGoldFigures(const consistency::Finding &finding) {
+            return (finding.code.rfind("order.", 0) == 0 && finding.code != "order.treasury_not_first") ||
+                   finding.code == "portals.stage_room_blocked" || finding.code == "attack.waits_for_blocked_room";
+        }
+        void drawFinding(const consistency::Finding &finding) const {
+            const bool conflict = finding.severity == consistency::Severity::Contradiction;
+            const bool note = finding.severity == consistency::Severity::Note; // what the keeper will do; no warning
+            ui::wrappedSmall(std::string(lang::text(conflict ? "ui.check.label.contradiction"
+                                                    : note ? "ui.check.label.note" : "ui.check.label.advisory")) +
+                                 " " + finding.text,
+                             conflict ? theme::red : note ? theme::textDim : theme::orange);
+        }
+        void drawFindings(const GroupInfo &group) const {
+            bool any = false, gold = false;
+            for (const auto &finding : findings) {
+                if (finding.group != group.key || consistency::templeFinding(finding)) continue;
+                if (!any) ImGui::Spacing();
+                any = true;
+                gold |= usesGoldFigures(finding);
+                drawFinding(finding);
+            }
+            if (gold) ui::wrappedSmall(lang::text("ui.check.standard_data"), theme::textFaint);
         }
 
         // A group's heading (no picture in headings) with its reset menu for the settings of one tier.
@@ -1707,6 +1841,7 @@ namespace aaocm {
             case Layout::ConversionBoards: conversionLayout(group); break;
             case Layout::Overview: overviewLayout(); break;
             }
+            drawFindings(group);
             const int advanced = tierCount(group, Tier::Advanced);
             if (advanced > 0) {
                 ImGui::Spacing();
@@ -2246,6 +2381,7 @@ namespace aaocm {
         }
 
         void drawContent() {
+            findings = consistency::check(current);
             if (searching()) {
                 drawSearch();
                 return;

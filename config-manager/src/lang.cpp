@@ -339,4 +339,9 @@ namespace aaocm::lang {
         for (const auto &text : texts::english) keys.emplace_back(text.key);
         return keys;
     }
+
+    const char *english(const char *key) {
+        const char *found = builtIn(key);
+        return found ? found : "";
+    }
 }

@@ -557,20 +557,103 @@ checked); the creation routes of Create Imp, cheats and the elite attraction wer
 
 ### 5.1 Needs, pay and anger
 
-- **The needs routine** `00477C20` runs every few ticks for a creature that is not busy.
+- **The needs routine** `00477C20` is called by the state dispatcher `00476FC0` at every tick of a creature that is no
+  worker, before the mood job. Each of its tries (eat, sleep, pay) is made at most once per 4 ticks.
   - **Hunger:** the dword creature `+0x29A` against the fill byte `+0x66D` of its definition (0: never hungry). The eat
-    job needs an own Hatchery whose object list `+0xC` is not empty.
-  - **Pay:** the dword `+0x470` is the gold owed, the byte `+0x474` counts failed takes; payday is `004BE1A0`. The pay
-    state takes gold from an own Treasury or the Heart whose gold `+0x49` is above 0.
+    job needs an own Hatchery whose object list `+0xC` is not empty. Every hunger interval (180 to 220 seconds for the
+    keeper creatures) adds one meal to the need, **without a cap**: a creature that could not eat for three intervals
+    owes three meals. Meal sizes in 1.7: Goblin, Dark Elf, Salamander 1; Warlock, Mistress, Firefly, Black Knight, Dark
+    Angel 2; Troll 3; Bile Demon 5; Vampire, Skeleton, Imp 0.
+  - **Pay:** the dword `+0x470` is the gold owed, the byte `+0x474` counts failed takes; payday is `004BE1A0` (every 600
+    seconds, global variable 33). The pay state takes gold from an own Treasury or the Heart whose gold `+0x49` is above
+    0. After two arrivals at a room without gold a creature does not try again until the next payday.
 - **States.** State group (`00478050`) 8 is eating or going to food, 20 taking pay or going to it. A state of kind 7
-  (eating, sleeping, taking pay) is never picked up. A creature dropped on a Hatchery enters state 92, on a Treasury or
-  the Heart state 188 then 189; a dropped creature is busy for five seconds.
+  (eating, sleeping, taking pay) is never picked up. A creature dropped on a Hatchery enters state 92, on a Lair 79, on
+  a Treasury or the Heart state 188 then 189 (see "A creature dropped on a room" below).
 - **Anger.** The record at `+0x26E` holds six integer buckets (1 hunger, 2 no Lair, 4 no pay), the threshold at `+0x286`
   and the mood at `+0x28A` (0, 1, 2; `00478A20` also reads it as a job class override). The largest bucket is the
   grievance (`004871B0`, the first of equal values). A creature that leaves has the state flag `0x4000` (`+0x3E6`), set by
   the leaving state 194.
 
 Status: Verified statically.
+
+**How anger grows.** `00478D00` runs at every tick of a creature that is no worker.
+
+- **Never while**: the state has flag 2 (prison, torture, fight, joining); the creature is a captive, a rebel (flag
+  `0x8`) or in a fight (state group 22); its definition has flag `0x4000`; or `004888C0` answers true (below).
+- **Bucket 2, no Lair**: the creature has no bed (`+0x3B7` is 0), its type has a bed (definition `+0x771`), and its
+  owner may build a Lair or owns one. Nothing else is asked: not sleepiness, not whether a Lair has room. A creature
+  without a bed gains the amount at every tick.
+- **Bucket 1, hunger**: the hunger need is at least one meal, and a Hatchery may be built or is owned.
+- **Bucket 4, no pay**: pay is owed and the type has a wage.
+- **Amounts**: the creature data's anger words divided by the ticks per second (`006F2590`). At 4 ticks a second: 22 to
+  37 a tick for hunger and the Lair, 15 for pay, so a creature is unhappy (16383) after 443 to 745 ticks and angry (above
+  32767) after 886 to 1490 ticks; for pay 1093 and 2185.
+- **The mood** (`00487030`): taken from the largest bucket: below the threshold 0, above `0x7FFF` 2, otherwise 1. The
+  threshold is 16383 for all 46 creature types of 1.7.
+
+Status: Verified statically; the tick rate of 4 is an Observed-at-runtime value of AAO's logs, so the tick counts are
+Inference.
+
+**What lowers a bucket.** Buckets 1, 2 and 4 never decay; they are only set to 0 (`00486F80`):
+
+- bucket 1 when a chicken is eaten (the first chicken zeroes it, whatever is still owed) or a chicken is dropped on the
+  creature;
+- bucket 2 when a bed is made, and at every tick asleep on a bed;
+- bucket 4 when the pay state leaves nothing owed, or when gold is dropped on the creature (which clears the whole debt);
+- praying lowers all six buckets once a second (global variable 102, −275).
+
+Sleeping, a slap and the hand change bucket 5 only. Status: Verified statically.
+
+**Leaving.** Mood 2 is the whole condition; there is no further timer, threshold or roll.
+
+- The angry job `004784C0` runs within 5 seconds of the first tick at which the creature is not eating, sleeping,
+  taking pay, fighting, called to arms or in a hand. A creature without a bed first tries to make a home (`0046F390`);
+  otherwise one random draw over its type's angry jobs follows: Leave 50 / Rebel 50 for most keeper creatures.
+- Leave (`00459FD0`) enters state 194, which sets flag `0x4000` and walks to the nearest Portal. Rebel (`00475170`) sets
+  flag `0x8` and, for a keeper that owns a Portal, also walks there and enters state 194; it carries `0x4000` only from
+  the Portal on.
+- **The leaving flag is sticky.** It is cleared only by the rebel conversion (`00475137`) and on entering torture
+  (`0047B53F`). Eating, sleeping, pay, a pick-up and a drop do not clear it.
+
+Status: Verified statically. Open: what a picked-up rebel does after a drop.
+
+**Self-service and what blocks it.** Being unhappy or angry blocks nothing by itself. The needs routine starts the eat,
+sleep and pay jobs only from a state group they may interrupt (idle, wandering, Imp work, research, manufacture,
+sulking, guarding, praying, training, the Casino, the Combat Pit), and never while the test `00477B40` answers
+"blocked":
+
+- a captive; flags `0x8000`, `0x8` (rebel) or **`0x4000` (leaving)**; a fight; the casino timer `+0x3F2`;
+- **fewer than 5 seconds since a landing on a room tile** (flag `0x4000000`, counter `+0x46D`);
+- **`004888C0` true**: the owner's `CPlayer +0x76` has bit `0x4` (a Call to Arms of the player stands), or the creature
+  carries flag `0x100000`, or its state is 190 to 192.
+
+So a creature with the leaving flag that a remedy has calmed stays in the dungeon, but never again eats, sleeps, makes a
+home or takes its pay by itself. And while a player's Call to Arms stands, **none of its creatures gains anger and none
+serves itself**, wherever it is; the hunger need keeps growing, and the payday adds no wage for such a creature
+([Call to Arms](engine-mechanics-play.md#23-how-it-recruits)). When the call ends, every debt starts its bucket at once.
+
+Status: Verified statically. Consistent at runtime: in an AAO match log with long calls, creatures left with hunger or
+Lair anger just above 32767 soon after a call ended.
+
+**A creature dropped on a room.** On landing (state 76) `004E8DA0` gives the drop state of the room under the creature
+(room definition table `006A1E9F`). No need is asked by the drop.
+
+- **Hatchery, state 92**: needs the owner's Hatchery and no more eaters than the room has tiles; the creature takes the
+  nearest free chicken and eats (bucket 1 = 0, need − 1), hungry or not; with need left it takes the next one.
+- **Lair, state 79** (`0046F4F0`): with a bed in this room, to bed. Otherwise a free spot is looked for; with one, a bed
+  in another room is given up and the home is made here (bucket 2 = 0). This path has no blocked test, so it works for
+  a creature with the leaving flag. Without a free spot: message `0x2A` to the owner and nothing else.
+- **Treasury or Heart, state 188 then 189**: gold is taken from the room, starting at the creature's tile and going
+  round the room's tiles; bucket 4 = 0 only when nothing is owed afterwards. A room without gold counts as a failed
+  take.
+
+Status: Verified statically.
+
+**Lair capacity.** `CRoom +0x67` is the capacity, for a Lair its tile count; `+0x6B` the used units. Every creature bed
+of 1.7 has size 1, so **a Lair holds one creature per tile**, and a room has a place while used + 1 is not above the
+capacity (`004E53B0`). Every creature above the number of Lair tiles therefore gains its Lair anger at every tick. A
+bed is lost when its object is gone or its tile leaves the room. Status: Verified statically (code and data).
 
 **Alignment and mixed company.** DK2 1.7 has no table of creature types that hate each other; the one compatibility
 rule is alignment, the definition dword `+0x686`: bit `0x80` Is Evil (every keeper creature) and bit `0x100` Is Good
@@ -836,6 +919,36 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
 - **The lobby.** The personality of a computer slot is changed by `005475A0` (left click) and `00547720` (right click),
   drawn by `005445F0` and listed by `005445D0`; a window has 30 label pictures, 15 of them used (`00546F00`). Status:
   Verified statically.
+- **The player list `005445F0`.** It walks the rows of the lobby's player table (0x3F bytes each; flags `+0x3A` bits 0
+  to 2: 0 empty, 1 computer, 2 or 3 human), records the occupied rows in `CFrontEndComponent +0x477` (list item to
+  row) and draws each name in the colour of player row + 3, read from the keeper colour table `006E5058` (twelve bytes
+  per player 0 to 7, red, green and blue first). The multiplayer list draws two further columns and one alliance mark
+  per other player; the Skirmish list draws the name only, which leaves the column between the name and the two
+  narrow columns empty. Status: Verified statically.
+- **Rows.** Kicking a computer keeper (`00545610`) clears its row in place; adding one (`00545FC0`) fills the lowest
+  empty row. Status: Verified statically.
+- **Clicks.** A list box (`0052B160`) reports only a left click, with the item under the cursor, on release; a click
+  button (`00528610`) calls its left handler on press and its right handler on the right button's press. The GUI
+  manager (`0052BC50`) walks a window's buttons in table order and gives a click to the first one under the cursor.
+  Status: Verified statically; the order was also seen in play.
+- **Entering the Skirmish lobby** (button action 21, also the way back from a match): the rows are emptied
+  (`00545E40`) and a map is chosen at random among the maps with a fitting keeper count and the Skirmish flag
+  (`0053EF60`). Only afterwards does the caller (`00538AC0`) make row 0 the human's, set the player counts
+  (`0073FC18` humans, `0073FC10` computer players) and add one computer keeper; the add (`00545FC0`) refuses once the
+  counts reach the map's keeper count. Status: Verified statically; the order was also seen in play.
+- **Changing to a smaller map** (`0053FC40`). The computer keepers the new map has no seat for are removed, lowest
+  row first. **Known defect:** the loop spends its budget (humans + computer players − map keepers + 1) on every row
+  it passes, so the human's row uses the extra one and an empty row before a computer keeper, left by a kick, uses
+  another: a keeper too many then stays in the lobby. Status: Verified statically; seen in play (three rows on a map
+  of two keepers).
+- **List slider** (`00529000`). Sets a list's first visible item, clamped between the slider's fields `+0x84` and
+  `+0x88`. The upper bound is the one of the list's last drawing, so in a GUI made anew a value set before the first
+  drawing is cut short. Status: Verified statically; seen in play.
+- **Skirmish map list.** A click (`005416E0`) stores the entry and loads its preview; confirming (`0053FAA0`) takes
+  the stored entry and loads no preview. **Known defect:** opening the list calls the multiplayer list's click
+  handler (`005415D0` at `005310AC`) with entry 0, so the preview shown belongs to the first map of the multiplayer
+  list while the highlighted entry is the Skirmish list's last selection. Status: Verified statically; the wrong
+  preview was also seen in play.
 - **A free profile byte.** `+0x4D6` ("flexibility") is written by the two profile loaders, is 0 in every preset, and is
   read only by the checksum `005039F0` and the debug dump `00503F50`. Status: Verified statically.
 
@@ -852,6 +965,8 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
 - The amount and interval of the training charge.
 - The torture interval and per-type torture values of the stock data.
 - Whether the Master Keeper preset sets the angry-creature disposal flag.
+- Needs and anger: the ticks per second (`006F2590`) read from a level file; the creature flags `0x100`, `0x200` and
+  `0x8000` in the anger and self-service tests; what a picked-up rebel does after a drop.
 - The global byte `0075AD4B` and the definition byte `+0x5B3` (elite attraction).
 - Whether the preset table matches the map file name or the map title.
 

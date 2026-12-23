@@ -180,6 +180,18 @@ namespace {
     // the batch of marked finite gold tiles. Defined with the other gold helpers below.
     bool goldTasksPending(MyComputerPlayer &computer, const aao::recon::Use &use);
 
+    // [construction] storage_recovery, defined with the room upkeep at the end of this file.
+    // storageSelectionBegins: a selection starts (the plan of the last one is over).
+    // storageRecovery: the selection is about to choose `room`. 0: as natively (the keeper can store its starting
+    // funds, or the level's limits are unknown); storagePassOver: the room is passed over; otherwise the build token
+    // chosen in its place (the Treasury, or its expansion).
+    // storagePlanTaken: room planning took the build token of the slot.
+    constexpr uint8_t storagePassOver = 0xFF;
+    void storageSelectionBegins(MyComputerPlayer &computer, const aao::recon::Use &use);
+    uint8_t storageRecovery(MyComputerPlayer &computer, const aao::recon::Use &use, uint8_t room);
+    uint32_t treasuryTileGold(); // the gold one Treasury tile holds ([economy.mining_relief], below)
+    void storagePlanTaken(MyComputerPlayer &computer, const aao::recon::Use &use);
+
     // The policy branches of controlled expansion and dungeon development, defined at the end of this file.
     // Staged Portals: with the next-room slot free and a Portal waiting for a room of its stage, that room becomes the
     // next room to build. True when it did.
@@ -388,6 +400,14 @@ namespace {
     bool miningRelieved(MyComputerPlayer &computer, const aao::recon::Use &use, int x, int y);
     // [creatures.welfare]: the creature has a need the keeper lets it see to; the moves pass it over (reported).
     bool heldForWelfare(MyComputerPlayer &computer, const dk2::CCreature &creature, const aao::recon::Use &use);
+    // Where the hand brings a creature home to: the room of its need when it has one and the room can serve it (a
+    // Hatchery with food, a Treasury or the Heart with gold), else the Lair nearest the Heart, else the Heart. `to`
+    // names the place for the records.
+    dk2::Vec3i welfareHome(MyComputerPlayer &computer, const aao::recon::Use &use, const dk2::CCreature &creature,
+                           const char *&to);
+    // The army's choice of fighters: is the creature content (no need to see to, no grievance). Always without the
+    // welfare step.
+    bool creatureContent(MyComputerPlayer &computer, const aao::recon::Use &use, const dk2::CCreature &creature);
     // The reach in tiles of a creature's ranged attacks at its level (0: none of at least 2 tiles).
     unsigned creatureRangedReach(const dk2::CWorld &world, const dk2::CCreature &creature);
     // The disposal of an angry creature whose greatest grievance is hunger or pay: carried to its remedy instead.
@@ -990,8 +1010,13 @@ int aao::recon::stepBattle(MyComputerPlayer &computer, int actionsLeft, const Us
 // while fewer Guard Rooms than the maximum stand (guardRoomPassedOver), in place of the two tests "the keeper has one" and
 // "never selected" (the positions 16..26 stand for the types 16..26, never for the Guard Room). Without the policy the
 // selection is the original.
+//
+// Policy Use::storageRecovery: a room of the first scan whose starting funds the keeper cannot store is not chosen
+// (storageRecovery): the Treasury is chosen in its place, or the room is passed over. Without the policy the selection
+// is the original.
 int aao::recon::roomSelection(MyComputerPlayer &computer, const Use &use) {
     if (computer.flags & nextRoomSet) return 0;
+    if (use.storageRecovery) storageSelectionBegins(computer, use);
 
     const uint8_t *const profile = raw(computer);
     for (uint8_t index = 1; index <= 26; ++index) {
@@ -1004,6 +1029,17 @@ int aao::recon::roomSelection(MyComputerPlayer &computer, const Use &use) {
         } else {
             if (computer.cplayer->findRoomOfType(char(room), &existing)) continue;
             if (neverSelected(room)) continue;
+        }
+        // [construction] storage_recovery: a room the order would choose now is judged first; the Treasury may take its
+        // turn, or the room is passed over. The room being built is not judged: the order skips it below.
+        if (use.storageRecovery && room != (computer.currentRoomToBuild & 0x7F)) {
+            const uint8_t recovered = storageRecovery(computer, use, room);
+            if (recovered == storagePassOver) continue;
+            if (recovered) {
+                computer.nextRoomToBuild = recovered;
+                computer.flags |= nextRoomSet;
+                break;
+            }
         }
         if (room == (computer.currentRoomToBuild & 0x7F)) continue;
         computer.nextRoomToBuild = room;
@@ -1122,6 +1158,7 @@ void aao::recon::roomPlanning(MyComputerPlayer &computer, const Use &use) {
     computer.currentRoomToBuild = computer.nextRoomToBuild;
     if (computer.nextRoomToBuild == 3) computer.flags &= ~nextRoomSet;
     else computer.nextRoomToBuild = 3;
+    if (use.storageRecovery) storagePlanTaken(computer, use); // is the plan the recovery's Treasury
 
     const uint8_t type = computer.currentRoomToBuild & 0x7F;
     // [rooms.construction] guard_room = false: a Guard Room token (scheduled before the switch acted, or
@@ -1940,6 +1977,23 @@ namespace {
         return x >= 0 && y >= 0 && computer.world->v_testCoordsInBounds_509090(uint32_t(x), uint32_t(y));
     }
 
+    // A keeper the keeper is allied with owns the land: another player, not nobody, not the neutral player (the start
+    // rules ally every player with it, and its land is there to be taken) and not a player the keeper is hostile to
+    // (004BF390: the keeper's ally byte of the owner's player number is clear). The engine treats such land as the
+    // ally's: its doors open for the keeper's creatures (the door's tick, 004A5EA5) and the hand may drop there
+    // (00450BE0). The policy branches claim nothing on it, dig nothing of it and take nothing from it; creatures walk
+    // over it. Every reader is a policy branch: under the native policy nobody asks.
+    bool alliedOwner(MyComputerPlayer &computer, unsigned owner) {
+        if (owner == 0 || owner == unsigned(computer.cplayer->f0_tagId) || owner == unsigned(dk2::g_neutralPlayerId))
+            return false;
+        // The engine's test reads the object the tag names (004BF39A): a tag without one is nobody's.
+        if (owner >= sizeof(dk2::sceneObjects) / sizeof(dk2::sceneObjects[0]) || !dk2::sceneObjects[owner]) return false;
+        return !computer.cplayer->fun_4BF390(uint16_t(owner));
+    }
+    bool alliedLandAt(MyComputerPlayer &computer, int x, int y) {
+        return alliedOwner(computer, ownerAt(computer.world, uint32_t(x), uint32_t(y)));
+    }
+
     // The terrain flags of a tile through world slot 0x6C, as the seam dig and the route dig read them.
     uint32_t terrainFlags(MyComputerPlayer &computer, int x, int y) {
         return uint32_t(computer.world->v_sub_509450(x, y)->_flags);
@@ -2273,6 +2327,27 @@ namespace {
         return false;
     }
 
+    // Policy Use::orderKeepsPlanned ([rooms.priority] order is set). The selection 004F93B0 passes over the room of the
+    // build slot (currentRoomToBuild), which is right while that room is being built: the site search, the plot dig and
+    // the tile build (task phases 1 to 3) and the passage to its site (phase 7, next 2). The slot keeps its room when
+    // the planning ends without a task (the price test sends the keeper to dig gold) and through every later task, so
+    // a room lost then (message 35) would put the next room of the order in front of the room the keeper could not pay
+    // yet. Outside those phases the selection of a lost room judges the order with an empty build slot; the slot itself
+    // is left as it was.
+    int selectRoomAfterLoss(MyComputerPlayer &computer, const aao::recon::Use &use) {
+        const uint32_t phase = (computer.flags >> 22) & 0xF, next = (computer.flags >> 26) & 0xF;
+        const uint8_t building = computer.currentRoomToBuild;
+        const bool beingBuilt = (phase >= 1 && phase <= 3) || (phase == 7 && next == 2) || !(building & 0x7F);
+        if (!beingBuilt) computer.currentRoomToBuild = 0;
+        const int answer = aao::recon::selectRoom(computer, use);
+        computer.currentRoomToBuild = building;
+        if (!beingBuilt && answer && (computer.flags & nextRoomSet) && (computer.nextRoomToBuild & 0x7F) == (building & 0x7F))
+            report(computer, use, "CONSTRUCTION_POLICY", "PLANNED_ROOM_KEPT", false, 0,
+                "policy=room_order native_function=004FA400 message=35 room=%u task_phase=%u", unsigned(building & 0x7F),
+                unsigned(phase));
+        return answer;
+    }
+
     // What the policy does with a room request of message 41 (`rooms` = the creature request list) or 42 (the expansion
     // request list) before the native reaction runs. Native policy: Pass.
     enum class RequestGate { Pass, MarkHandled, Wait };
@@ -2348,7 +2423,7 @@ dk2::MyPlayerMessage *aao::recon::messageHandling(MyComputerPlayer &computer, co
                 continue;
             case 35: // 004FA52B
                 releasePortalToken(computer);
-                handled = selectRoom(computer, use);
+                handled = use.orderKeepsPlanned ? selectRoomAfterLoss(computer, use) : selectRoom(computer, use);
                 break;
             case 18: // 004FA55C
                 if ((computer.flags2 >> 17) & 1) {
@@ -3619,6 +3694,12 @@ namespace {
             why = Ineligible::EnemyLand;
             return false;
         }
+        // A target on an allied keeper's land is the ally's: nothing is claimed or taken there. One beside its land
+        // stays eligible, as beside the neutral player's.
+        if (alliedLandAt(computer, candidate.x, candidate.y)) {
+            why = Ineligible::AlliedLand;
+            return false;
+        }
         // Under the route planner a path from the route's start decides, not the straight line.
         setPlanGemRoute(kind == Objective::InfiniteGold); // R4
         if (use.routePlanner
@@ -3817,7 +3898,7 @@ namespace {
     constexpr uint8_t surveySpecialFlag = 4; // 0050055C: the object data flag of a special
 
     // Magic items: a special object of a type the native activation uses lies on the tile and
-    // is not the keeper's.
+    // is neither the keeper's nor an allied keeper's.
     bool unclaimedSpecialOn(MyComputerPlayer &computer, int x, int y) {
         const dk2::MyMapElement *const element = mapElementAt(computer.world, uint32_t(x), uint32_t(y));
         unsigned things = 0;
@@ -3827,6 +3908,7 @@ namespace {
             const auto *const object = static_cast<const dk2::CObject *>(thing);
             if (!(aao::model::objectDataFlags(*object) & surveySpecialFlag)) continue;
             if (!activatedSpecial(aao::model::objectType(*object))) continue;
+            if (alliedOwner(computer, aao::model::owner(*thing))) continue; // an allied keeper's special is the ally's
             if (aao::model::owner(*thing) != computer.cplayer->f0_tagId) return true;
         }
         return false;
@@ -3995,6 +4077,9 @@ namespace {
                             taskOn(computer, nx, ny))
                             worked = true;
                         if ((flags & 2) || terrainAt(computer.world, uint32_t(nx), uint32_t(ny)) == gemTerrain) continue;
+                        // An allied keeper's ground beside the seam is the ally's working side, no access of the
+                        // keeper's: the seam stays a candidate from its other sides.
+                        if (alliedLandAt(computer, nx, ny)) continue;
                         // R3: the access tile is a side that is not under fire once opened.
                         if (coverExposed(computer, use, nx, ny, false)) {
                             if (!found) {
@@ -4259,8 +4344,11 @@ bool pursue(MyComputerPlayer &computer, const aao::recon::Use &use, unsigned bel
     using Verdict = Memory::ObjectiveVerdict;
     unsigned judged[kinds] = {}; // its candidates
     Memory::Ineligible nearest[kinds] = {};
-    Memory::AttackOrder *const verdicts = below ? &use.memory->attackOrder(computer) : nullptr;
-    if (verdicts) {
+    // The same verdicts of every check, for the Strategy Inspector (Development::lastCheck): a check that is not the
+    // one before the attack writes them into a scratch record first, and asks no game tick for it.
+    Memory::AttackOrder scratch;
+    Memory::AttackOrder *const verdicts = below ? &use.memory->attackOrder(computer) : &scratch;
+    if (below) {
         verdicts->checked = true;
         verdicts->checkTick = computer.world->getGameTick();
         for (auto &verdict : verdicts->verdict) verdict = uint8_t(Verdict::NotJudged);
@@ -4339,6 +4427,17 @@ bool pursue(MyComputerPlayer &computer, const aao::recon::Use &use, unsigned bel
         if (at + 1 < count && ranks[order[at + 1]] == ranks[i]) continue; // the rank has another objective to judge
         index = rankObjective(use.objectives, ranks, count, wanted, found, distance);
         if (index >= 0) break;
+    }
+    if (use.memory) { // Diagnostics only: the verdicts of this check, whichever check it was; a kind it did not reach stays NotJudged.
+        auto &last = use.memory->development(computer).lastCheck;
+        last.known = true;
+        last.timed = below != 0;
+        last.below = uint8_t(below < 255 ? below : 255);
+        last.tick = below ? verdicts->checkTick : 0;
+        for (unsigned k = 0; k <= kinds; ++k) {
+            last.verdict[k] = verdicts->verdict[k];
+            last.why[k] = verdicts->why[k];
+        }
     }
     if (index < 0) return false;
     const auto kind = Objective(use.objectives[index]);
@@ -4774,12 +4873,9 @@ namespace {
         if (use.replenishTicks && !training) return false;
         return surplusCreature(computer, creature, use, owned, rooms) && removable(computer, creature, use);
     }
-    bool surplusCreature(MyComputerPlayer &computer, const CCreature &creature, const aao::recon::Use &use, uint32_t owned,
-                         uint32_t &rooms, unsigned *keep, unsigned *population) {
-        rooms = 0;
-        const unsigned limit = templeRules(computer, use) ? aao::recon::templeLimit(use, creature.typeId)
-                                                          : aao::recon::populationLimit(use, creature.typeId, owned, rooms);
-        if (limit == aao::recon::populationUnlimited) return false;
+    // Is the creature beyond the `limit` strongest of its type (of one level the earlier in the keeper's list stay).
+    bool beyondLimit(MyComputerPlayer &computer, const CCreature &creature, unsigned limit, unsigned *keep = nullptr,
+                     unsigned *population = nullptr) {
         unsigned before = 0, all = 0, walked = 0;
         bool passed = false;
         if (limit != 0 || population)
@@ -4795,6 +4891,14 @@ namespace {
         if (keep) *keep = limit;
         if (population) *population = all;
         return before >= limit;
+    }
+    bool surplusCreature(MyComputerPlayer &computer, const CCreature &creature, const aao::recon::Use &use, uint32_t owned,
+                         uint32_t &rooms, unsigned *keep, unsigned *population) {
+        rooms = 0;
+        const unsigned limit = templeRules(computer, use) ? aao::recon::templeLimit(use, creature.typeId)
+                                                          : aao::recon::populationLimit(use, creature.typeId, owned, rooms);
+        if (limit == aao::recon::populationUnlimited) return false;
+        return beyondLimit(computer, creature, limit, keep, population);
     }
 
     struct ExpelWatch {
@@ -8016,6 +8120,23 @@ void aao::recon::plotSides(unsigned area, unsigned &side, unsigned &longSide) {
     longSide = side * side < area ? side + 1 : side;
 }
 
+uint32_t aao::recon::roomStartFunds(uint32_t tilePrice, uint32_t area, unsigned percent) {
+    return tilePrice * (percent >= 100 ? area : initialTiles(area, percent)); // the price test of 004FC690
+}
+
+uint32_t aao::recon::goldStoreOf(bool heart, uint32_t treasuryTiles, uint32_t heartTileGold, uint32_t treasuryTileGold) {
+    const uint64_t store = (heart ? uint64_t(heartStoreTiles) * heartTileGold : 0) +
+        uint64_t(treasuryTiles) * treasuryTileGold;
+    return store > 0xFFFFFFFFull ? 0xFFFFFFFFu : uint32_t(store);
+}
+
+unsigned aao::recon::storableArea(uint32_t tilePrice, unsigned area, unsigned percent, uint32_t capacity,
+                                  unsigned minimum) {
+    for (unsigned fitted = area; fitted >= minimum && fitted != 0; --fitted)
+        if (roomStartFunds(tilePrice, fitted, percent) <= capacity) return fitted;
+    return 0;
+}
+
 int aao::recon::chooseHeartSite(const uint32_t *distances, unsigned count) {
     int best = -1;
     for (unsigned i = 0; i < count; ++i)
@@ -8132,10 +8253,16 @@ unsigned aao::recon::populationLimit(const Use &use, unsigned creatureType, uint
 
 unsigned aao::recon::templeLimit(const Use &use, unsigned creatureType) {
     if (creatureType == 0) return populationUnlimited;
+    if (creatureType < 64 && (use.templeExchange >> creatureType & 1) != 0) return populationUnlimited; // never unwanted
     for (unsigned i = 0; i < use.templeAlwaysCount && i < sizeof(use.templeAlways); ++i)
         if (use.templeAlways[i] == creatureType) return 0;
     if (creatureType < sizeof(use.templeMaximum) && use.templeMaximum[creatureType]) return use.templeMaximum[creatureType];
     return populationUnlimited;
+}
+
+unsigned aao::recon::exchangeLimit(const Use &use, unsigned creatureType) {
+    if (creatureType == 0 || creatureType >= 64 || !(use.templeExchange >> creatureType & 1)) return populationUnlimited;
+    return use.templeMaximum[creatureType];
 }
 
 // [rooms.captured]: the disposal of captured rooms. The order of the tests: a tile the keeper owned before is kept
@@ -8309,13 +8436,19 @@ namespace {
                 uint16_t room = 0;
                 const unsigned type = capturedTileType(*element, room);
                 if (!type) {
-                    word = 0;
+                    word = uint16_t(word & CapturedTile::sold); // no room: only the mark of the keeper's own sale stays
                     continue;
                 }
                 const unsigned was = CapturedTile::type(word);
                 const CapturedFrom before = CapturedTile::from(word);
                 const bool ever = (word & CapturedTile::everOwn) != 0 && was == type;
                 const CapturedFrom now = capturedOwner(computer, *element);
+                if (alliedOwner(computer, aao::model::tileOwner(*element))) {
+                    // An allied keeper's room tile is no capture, whoever held it before: should the keeper ever
+                    // hold it, it is not judged and never sold as taken from an enemy.
+                    word = CapturedTile::make(type, CapturedFrom::None, false, false);
+                    continue;
+                }
                 if (now != CapturedFrom::Own) {
                     // Lost or never ours. A tile that waited for its sale is not "ever own": taken back, it is a
                     // capture again.
@@ -8499,7 +8632,7 @@ char aao::recon::sellCapturedRooms(MyComputerPlayer &computer, char actionsLeft,
                 firstY = sale.y;
             }
             ++sold;
-            word = 0;
+            word = CapturedTile::sold;
             --captured.pendingCount;
             continue;
         }
@@ -8552,6 +8685,19 @@ namespace {
         const unsigned room =
             aao::recon::portalStageRoom(*stage, ownRoomTypes(computer), availableStageRooms(computer, *stage));
         if (!room || room == unsigned(computer.currentRoomToBuild & 0x7F)) return false;
+        // [construction] storage_recovery: the stage's room goes before the order, so it is judged here as the order's
+        // rooms are in the selection. A room the keeper cannot store the funds of gives its turn to the Treasury; with
+        // nothing permitted the stage waits and the selection goes on with the order.
+        if (use.storageRecovery) {
+            storageSelectionBegins(computer, use);
+            const uint8_t instead = storageRecovery(computer, use, uint8_t(room));
+            if (instead == storagePassOver) return false;
+            if (instead) { // the Treasury takes the turn: the stage's room is not scheduled yet
+                computer.nextRoomToBuild = instead;
+                computer.flags |= nextRoomSet;
+                return true;
+            }
+        }
         computer.nextRoomToBuild = uint8_t(room);
         computer.flags |= nextRoomSet;
         use.memory->stageRoomScheduled(computer, room);
@@ -8659,6 +8805,7 @@ namespace {
         if ((flags & 0x182) || terrain == gemTerrain || terrain == manaVaultTerrain || terrain == claimedVaultTerrain)
             return false;
         if (plotTileBlocked(computer, use, x, y)) return false;
+        if (alliedOwner(computer, owner)) return false; // an allied keeper's ground and walls are no plot of the keeper's
         if (owner != tag && computer.cplayer->fun_4BF390(uint16_t(owner))) return false;
         if (flags & 1) return (flags & 8) && !coverListed(computer, use, x, y);
         // [rooms.placement] clear_own_devices: a door or trap of the keeper is sold by the tile build.
@@ -8711,12 +8858,17 @@ namespace {
     }
 
     bool expandRoomChecked(MyComputerPlayer &computer, CRoom *room, const aao::recon::Use &use) {
-        if (!use.validatePlots) return aao::recon::expandRoom(computer, room, use) != 0;
+        if (!use.validatePlots) {
+            if (!aao::recon::expandRoom(computer, room, use)) return false;
+            aao::recon::trimStorageExpansion(computer, use, room); // [construction] storage_recovery
+            return true;
+        }
         uint8_t before[planSize];
         std::memcpy(before, raw(computer) + planOffset, planSize);
         const uint32_t flags = computer.flags;
         const auto counter = computer.taskTimeCounter;
         if (!aao::recon::expandRoom(computer, room, use)) return false;
+        aao::recon::trimStorageExpansion(computer, use, room); // [construction] storage_recovery
         if (plannedPlotUsable(computer, use)) return true;
         std::memcpy(raw(computer) + planOffset, before, planSize);
         computer.flags = flags;
@@ -10888,7 +11040,12 @@ namespace {
             }
             return uint8_t((flags & 1) ? RouteGround::Blocked : RouteGround::HostileFloor);
         }
+        // An allied keeper's land: its walls are never dug (blocked); its floor, its doors included (they open for
+        // the keeper's creatures), is open ground the route walks over, below.
+        // (The owner is not hostile here, so the test is alliedOwner's without its question to the engine.)
+        const bool allied = owner != 0 && owner != rule.tag && owner != unsigned(dk2::g_neutralPlayerId);
         if (flags & 8) {
+            if (allied) return uint8_t(RouteGround::Blocked);
             if (flags & 2) return uint8_t(RouteGround::Blocked);
             const bool ring = besideOwnHeart(computer, rule.tag, x, y);
             if (ring && !rule.heartRing) return uint8_t(RouteGround::Blocked);
@@ -12409,8 +12566,10 @@ namespace {
                 const unsigned next = plan.index + 1u;
                 const uint32_t ground = next < plan.length && inMap(computer, plan.x[next], plan.y[next])
                     ? terrainFlags(computer, plan.x[next], plan.y[next]) : 0;
+                // An allied keeper's ground is stepped over as the keeper's own: no claim comes there.
                 const bool claimed = ownerAt(computer.world, computer.digRoomAtCurrentX, computer.digRoomAtCurrentY) ==
-                    computer.cplayer->f0_tagId;
+                    computer.cplayer->f0_tagId ||
+                    alliedLandAt(computer, computer.digRoomAtCurrentX, computer.digRoomAtCurrentY);
                 fresh.access = uint8_t(access == DropTile::OutOfSight ? aao::recon::Memory::DeviceAccess::OutOfSight
                                                                       : aao::recon::Memory::DeviceAccess::Closed);
                 fresh.nextWork = uint8_t(ground & 8 ? 1 : ground & 0x180 ? 2 : claimed ? 3 : 0);
@@ -13192,13 +13351,20 @@ namespace {
         return found;
     }
 
+    bool armyEnough(const MyComputerPlayer &computer, const aao::recon::Use &use, unsigned fighters); // defined below
+
     struct ArmySurvey {
         unsigned ready = 0;      // fit fighters away from the front and in no fight with an enemy
         unsigned front = 0;      // fit fighters at the front, or on their way from the drop
         unsigned engaged = 0;    // fit fighters in a fight elsewhere
         unsigned candidates = 0; // of `ready`, those the hand may take now
         unsigned sparring = 0, training = 0; // of `ready`
-        CCreature *best = nullptr; // the strongest candidate
+        CCreature *best = nullptr; // the candidate to send: the strongest content one (see the end of armySurvey)
+        // [creatures.welfare] with the army: the candidates with a need or a grievance, the strongest of them, and
+        // whether `best` is that one (no content candidate, and the front below the army's minimum).
+        unsigned discontent = 0;
+        CCreature *bestDiscontent = nullptr;
+        bool discontentSent = false;
         bool drop = false;
         int dropX = 0, dropY = 0;
         unsigned dropSteps = 0; // the walking steps from the front point to the drop tile
@@ -13431,6 +13597,12 @@ namespace {
                     if (x < 0 || y < 0 || x >= int(planSide) || y >= int(planSide) || !inMap(computer, x, y)) continue;
                     if (!armySteps[y * int(planSide) + x] || armySteps[y * int(planSide) + x] + 1u != from) continue;
                     if (terrainFlags(computer, x, y) & 1 || walkLiquid(computer, x, y)) continue;
+                    // An allied keeper's ground is walked over like the keeper's own: nothing is claimed there.
+                    if (alliedLandAt(computer, x, y)) {
+                        ownX = x;
+                        ownY = y;
+                        continue;
+                    }
                     if (ownerAt(computer.world, uint32_t(x), uint32_t(y)) == computer.cplayer->f0_tagId) {
                         ownX = x;
                         ownY = y;
@@ -13457,7 +13629,7 @@ namespace {
         survey.dropSteps = dropSteps ? dropSteps - 1 : 0;
         const uint32_t owned = ownRoomTypes(computer);
         const unsigned tag = computer.cplayer->f0_tagId;
-        uint32_t strongest = 0;
+        uint32_t strongest = 0, strongestDiscontent = 0;
         // Nothing leads a fighter of an army without a Call to Arms onwards: at the front is who was dropped a moment
         // ago or fights there; every other one is dropped at the front again.
         const bool byHand = use.memory->armyOperation(computer).byHand;
@@ -13517,8 +13689,17 @@ namespace {
             if (!creature->_belongsTo(int16_t(tag))) continue;
             ++survey.candidates;
             const int32_t threat = model::threatAtLevel(*model::definition(*creature), model::level(*creature));
-            const uint32_t strength = threat > 0 ? uint32_t(threat) : 0;
-            if (!survey.best || strength > strongest) {
+            // With the welfare step the healthier of two fighters goes first: the strength counts by the share of
+            // full health (standingValue). A content fighter goes before one with a need or a grievance
+            // (creatureContent).
+            const uint32_t strength = use.welfare ? standingValue(*creature) : threat > 0 ? uint32_t(threat) : 0;
+            if (!creatureContent(computer, use, *creature)) {
+                ++survey.discontent;
+                if (!survey.bestDiscontent || strength > strongestDiscontent) {
+                    survey.bestDiscontent = creature;
+                    strongestDiscontent = strength;
+                }
+            } else if (!survey.best || strength > strongest) {
                 survey.best = creature;
                 strongest = strength;
             }
@@ -13535,6 +13716,13 @@ namespace {
                 --at;
             }
             survey.strongest[at] = value;
+        }
+        // A fighter with a need or a grievance is sent only when the front needs it: no content fighter is left to
+        // send, and the fighters at the front are fewer than the army's minimum. No fighter is excluded for good, and
+        // nothing waits for anybody's recovery.
+        if (!survey.best && survey.bestDiscontent && !armyEnough(computer, use, survey.front)) {
+            survey.best = survey.bestDiscontent;
+            survey.discontentSent = true;
         }
     }
 
@@ -14009,10 +14197,30 @@ namespace {
             unsigned(now - army.castTick), use.armyCallHoldTicks);
     }
 
-    // Where the native rescue of the wounded drops (004FF4F9): a Lair, else the Heart.
+    // The keeper's Lair nearest its Heart (null: none). A keeper may hold more than one (an outpost's, a captured one):
+    // home is the one of the main dungeon, where the Hatchery and the Treasury are. Read from the room list.
+    dk2::CRoom *homeLair(MyComputerPlayer &computer) {
+        const dk2::Pos2us *const heart = computer.cplayer->getDungeonHeartPosition();
+        dk2::CRoom *nearest = nullptr;
+        uint32_t best = 0;
+        unsigned walked = 0;
+        for (dk2::CRoom *room = roomObject(computer.cplayer->roomList); room && walked < 512;
+             room = roomObject(room->playerRoomListNodeY), ++walked) {
+            if (room->typeId != uint8_t(lairType) || model::roomDestroyed(*room)) continue;
+            const uint32_t centre = load32(&room->centrePos);
+            const int dx = int(centre & 0xFFFF) - int(heart->x), dy = int(centre >> 16) - int(heart->y);
+            const uint32_t distance = uint32_t(dx * dx + dy * dy);
+            if (nearest && distance >= best) continue;
+            nearest = room;
+            best = distance;
+        }
+        return nearest;
+    }
+
+    // Home for a creature the hand brings back: the Lair nearest the Heart (the native rescue of the wounded drops at a
+    // Lair, else at the Heart, 004FF4F9).
     dk2::Vec3i homePoint(MyComputerPlayer &computer) {
-        dk2::CRoom *lair = nullptr;
-        if (computer.cplayer->findRoomOfType(lairType, &lair)) return dropPointAt(*lair);
+        if (dk2::CRoom *const lair = homeLair(computer)) return dropPointAt(*lair);
         dk2::Vec3i point{0, 0, 0};
         const dk2::Pos2us *const heart = computer.cplayer->getDungeonHeartPosition();
         model::tileCentre(point, heart->x, heart->y);
@@ -14043,11 +14251,18 @@ namespace {
     // waited for; a fighter of a door breach or a device removal is that operation's.
     // In a retreat every conscious fighter still out there is lifted, one in a fight too, for retreat_limit_ticks
     // (unconscious ones are left to the Imps, as in the retreat of an operation).
+    // With the welfare step ([creatures.welfare] enabled) a fighter that took part in the operation is carried home from
+    // the keeper's own far ground too (a bridge, conquered land: farther from the Heart than [defence] home_radius_tiles),
+    // so that it need not walk back and can see to its needs between two battles: a hungry one into the Hatchery, one
+    // owed pay onto the Treasury, the others to the Lair nearest the Heart. One that eats, sleeps or takes its pay where
+    // it stands is left there.
     char armyGoesHome(MyComputerPlayer &computer, char actionsLeft, const aao::recon::Use &use, ArmyOperation &army) {
         const uint32_t now = computer.world->getGameTick();
         bool waits = false;
         const unsigned limit = army.retreating ? use.retreatLimitTicks : use.armyReturnLimitTicks;
         if ((use.armyReturn || army.retreating) && now - army.phaseTick < limit) {
+            const dk2::Pos2us *const heart = computer.cplayer->getDungeonHeartPosition();
+            const int homeRadius = int(use.homeRadiusTiles);
             unsigned walked = 0;
             for (CCreature *creature = model::firstCreature(*computer.cplayer); creature && walked < armyCreatureWalk;
                  creature = model::nextOwned(*creature), ++walked) {
@@ -14056,7 +14271,21 @@ namespace {
                 const dk2::Vec3i &position = model::position(*creature);
                 const int x = position.x >> 12, y = position.y >> 12;
                 if (!inMap(computer, x, y)) continue;
-                if (ownerAt(computer.world, uint32_t(x), uint32_t(y)) == computer.cplayer->f0_tagId) continue;
+                const bool abroad = ownerAt(computer.world, uint32_t(x), uint32_t(y)) != computer.cplayer->f0_tagId;
+                if (!abroad) { // on the keeper's own ground: only a participant far from home, with the welfare step
+                    if (!use.welfare || !use.armyReturn || homeRadius <= 0) continue;
+                    const int dx = x - int(heart->x), dy = y - int(heart->y);
+                    if (dx * dx + dy * dy <= homeRadius * homeRadius) continue;
+                    bool member = false;
+                    for (unsigned i = 0; i < army.memberCount && i < ArmyOperation::memberSlots && !member; ++i)
+                        member = army.members[i].tag == model::tag(*creature) && !army.members[i].lost;
+                    if (!member || model::stateKind(model::stateId(*creature)) == stateKindNeverMoved) continue;
+                    // One that already stands in a room it is brought to is at home, wherever that room lies.
+                    const CRoom *const room = roomOn(computer, x, y);
+                    if (room && room->playerId == computer.cplayer->f0_tagId &&
+                        (room->typeId == uint8_t(lairType) || room->typeId == 4 || room->typeId == 1))
+                        continue;
+                }
                 const Combat state = combatState(computer, *creature, use);
                 if (state == Combat::Operation) continue;
                 waits = true;
@@ -14064,7 +14293,15 @@ namespace {
                 if (computer.cplayer->hasThingInHand(int16_t(model::tag(*creature)))) continue;
                 if (model::stateId(*creature) == model::stateDropped || creature->fun_48F350()) continue;
                 if (!creature->_belongsTo(int16_t(computer.cplayer->f0_tagId))) continue;
-                if (carry(computer, *creature, homePoint(computer))) ++army.returned;
+                const char *to = "lair";
+                const dk2::Vec3i point = use.welfare ? welfareHome(computer, use, *creature, to) : homePoint(computer);
+                const uint16_t tag = model::tag(*creature);
+                const bool carried = carry(computer, *creature, point);
+                if (carried) ++army.returned;
+                report(computer, use, "MILITARY_POLICY", "ARMY_FIGHTER_RETURNED", true, tag,
+                    "policy=attack.army creature=%u carried=%u from_x=%d from_y=%d own_ground=%u to=%s returned=%u "
+                    "retreat=%u", unsigned(tag), unsigned(carried), x, y, unsigned(!abroad), use.welfare ? to : "home",
+                    army.returned, unsigned(army.retreating));
                 return char(actionsLeft - 1);
             }
         }
@@ -14754,9 +14991,10 @@ char aao::recon::commandArmy(MyComputerPlayer &computer, char actionsLeft, const
     }
     report(computer, use, "MILITARY_POLICY", army.phase == ArmyPhase::Mustering ? "ARMY_DEPLOYED" : "ARMY_REINFORCED",
         true, 0, "policy=attack.army creature=%u dropped=%u x=%d y=%d front=%u candidates=%u deployed=%u reinforced=%u "
-        "in_sight=%u engage=%s engage_x=%d engage_y=%d", unsigned(tag), unsigned(dropped), survey.dropX, survey.dropY,
-        survey.front, survey.candidates, army.deployed, army.reinforced, unsigned(survey.sightWanted),
-        engageName(survey.engage), survey.engageX, survey.engageY);
+        "in_sight=%u engage=%s engage_x=%d engage_y=%d discontent=%u content=%u", unsigned(tag), unsigned(dropped),
+        survey.dropX, survey.dropY, survey.front, survey.candidates, army.deployed, army.reinforced,
+        unsigned(survey.sightWanted), engageName(survey.engage), survey.engageX, survey.engageY, survey.discontent,
+        unsigned(!survey.discontentSent));
     return char(actionsLeft - 1);
 }
 
@@ -15391,6 +15629,176 @@ namespace {
     }
 
     // -----------------------------------------------------------------------------------------------------------------
+    // [construction] storage_recovery. The price test of room planning 004FC690 asks for a room's starting funds
+    // (roomStartFunds) in the keeper's gold, and the keeper's gold is what its rooms hold: the deposit 004F4090 stores
+    // gold on the tiles of a Treasury (each up to the level variable Obj6F2550 +0x54) and on the sixteen ring tiles of
+    // the Heart (004DA1B0; each up to +0x58); what no room can take stays on the floor. A room whose starting funds are
+    // above that store is never started natively: the selection chooses it again and again, and every time the price
+    // test sends the Imps to gold the keeper cannot keep. A room the store can pay for is no such case, however little
+    // gold the keeper has now: it waits for its gold as natively.
+    //
+    // The first scan of the selection asks storageRecovery before it chooses a room. For a room above the store:
+    //   - the Treasury itself: it is planned with the largest area the store pays for (storableArea), not below
+    //     storageMinimumArea;
+    //   - another room, and no Treasury stands: the Treasury is chosen in its place when the keeper may build it
+    //     (availability 3) and its room order holds it, planned no larger than the store pays for;
+    //   - another room, and a Treasury stands: the expansion token of the Treasury (the token of message 42), while
+    //     the keeper may build Treasury tiles (availability 3). This is the keeper's own economic step, not a creature's
+    //     request, so [rooms.priority] allowed_expansion_requests is not asked (it gates the requests of message 42
+    //     only). The price test of an expansion asks for the whole room, so that area too is fitted to the store, and
+    //     the plan of the expansion is cut to the strips the room's funds need (trimStorageExpansion).
+    // When none of these can be done, or the store has not grown for storageStallTicks, the room is passed over and the
+    // rest of the order goes on; it is judged again when the store or the Treasury's availability changes, or after
+    // storageRetryTicks. Nothing is built free, no gold is granted and no limit is changed.
+    constexpr unsigned storageStallTicks = 4800, storageRetryTicks = 4800;
+    constexpr unsigned storageMinimumArea = 9; // the smallest room [rooms.size] names
+    constexpr uint8_t treasuryToken = 1, treasuryExpansionToken = 0x81;
+
+    unsigned storageAreaOf(MyComputerPlayer &computer, const aao::recon::Use &use, uint8_t type) {
+        return type < 32 && use.roomTargetArea[type] ? unsigned(use.roomTargetArea[type])
+                                                     : unsigned(computer.defaultRoomSize);
+    }
+
+    void storageSelectionBegins(MyComputerPlayer &computer, const aao::recon::Use &use) {
+        if (!use.memory) return;
+        Development::Storage &state = use.memory->development(computer).storage;
+        state.pending = false;
+        state.running = false;
+    }
+
+    void storagePlanTaken(MyComputerPlayer &computer, const aao::recon::Use &use) {
+        if (!use.memory) return;
+        Development::Storage &state = use.memory->development(computer).storage;
+        state.running = state.pending && state.token == computer.currentRoomToBuild;
+        state.pending = false;
+    }
+
+    uint8_t storageRecovery(MyComputerPlayer &computer, const aao::recon::Use &use, uint8_t room) {
+        if (!use.memory || room >= 32) return 0;
+        const uint32_t capacity = aao::recon::goldStore(computer);
+        if (!capacity) return 0; // the level's limits are not known: as natively
+        Development::Storage &state = use.memory->development(computer).storage;
+        const uint32_t bit = 1u << room, now = computer.world->getGameTick();
+        const unsigned percent = use.initialTilesPercent;
+        const unsigned area = storageAreaOf(computer, use, room);
+        const uint32_t price = tilePrice(computer, room);
+        const uint32_t funds = aao::recon::roomStartFunds(price, area, percent);
+        if (funds <= capacity) { // the keeper can store it: the room waits for its gold as natively
+            if (state.blocked & bit) {
+                report(computer, use, "CONSTRUCTION_POLICY", "STORAGE_DEADLOCK_RESOLVED", false, 0,
+                    "policy=construction.storage_recovery room=%u funds=%u capacity=%u blocked_ticks=%u", unsigned(room),
+                    funds, capacity, unsigned(now - state.since[room]));
+                state.blocked &= ~bit;
+                state.givenUp &= ~bit;
+                if (state.room == room) state.room = 0;
+            }
+            return 0;
+        }
+        if (!(state.blocked & bit)) {
+            state.blocked |= bit;
+            state.givenUp &= ~bit;
+            state.since[room] = now;
+            report(computer, use, "CONSTRUCTION_POLICY", "STORAGE_DEADLOCK", false, 0,
+                "policy=construction.storage_recovery room=%u area=%u tile_price=%u percent=%u funds=%u capacity=%u gold=%d",
+                unsigned(room), area, price, percent, funds, capacity, int(computer.cplayer->money));
+        }
+        const bool available = computer.cplayer->fun_4BAB20(treasuryType) == 3;
+        if (state.givenUp & bit) {
+            if (capacity == state.givenUpCapacity[room] && available == !(state.unavailable & bit) &&
+                now >= state.givenUpTick[room] && now - state.givenUpTick[room] < storageRetryTicks)
+                return storagePassOver;
+            state.givenUp &= ~bit; // the store or the Treasury's availability changed, or the wait is over: judged again
+        }
+
+        // What lifts the limit: the Treasury, no larger than the store pays for.
+        bool standing = false;
+        unsigned walked = 0;
+        for (CRoom *other = roomObject(computer.cplayer->roomList); other && walked < roomWalkLimit;
+             other = roomObject(other->playerRoomListNodeY), ++walked)
+            standing |= other->typeId == treasuryType && !model::roomDestroyed(*other);
+        const unsigned treasuryArea = room == treasuryType ? area : storageAreaOf(computer, use, treasuryType);
+        const unsigned storable = aao::recon::storableArea(tilePrice(computer, treasuryToken), treasuryArea, percent,
+            capacity, treasuryArea < storageMinimumArea ? treasuryArea : storageMinimumArea);
+        uint8_t token = 0;
+        unsigned needTiles = 0;
+        const uint32_t tileGold = treasuryTileGold();
+        const char *action, *why = nullptr;
+        if (room == treasuryType) {
+            action = "smaller_treasury";
+            if (storable) token = treasuryToken;
+            else why = "TREASURY_ABOVE_STORE";
+        } else if (!standing) {
+            action = "treasury_first";
+            bool ordered = false;
+            for (unsigned i = 0; i < 15; ++i) ordered |= raw(computer)[0x4C6 + i] == treasuryType;
+            if (!available) why = "TREASURY_UNAVAILABLE";
+            else if (!ordered) why = "TREASURY_NOT_IN_ORDER";
+            else if (!tileGold) why = "TREASURY_STORES_NOTHING";
+            else if (!storable) why = "TREASURY_ABOVE_STORE";
+            else token = treasuryToken;
+        } else {
+            action = "treasury_expansion";
+            if (!available) why = "TREASURY_UNAVAILABLE";
+            else if (!tileGold) why = "TREASURY_STORES_NOTHING";
+            else if (!storable) why = "TREASURY_ABOVE_STORE";
+            else {
+                token = treasuryExpansionToken;
+                const uint32_t tiles = (funds - capacity + tileGold - 1) / tileGold; // the least that stores the funds
+                needTiles = tiles > 0xFFFF ? 0xFFFFu : unsigned(tiles);
+            }
+        }
+        if (!why) { // the store has to grow while the recovery runs
+            if (state.stalled && capacity == state.stalledCapacity && now >= state.stalledTick &&
+                now - state.stalledTick < storageRetryTicks) {
+                why = "NO_PROGRESS"; // the Treasury did not come for another room; it is not tried for this one at once
+            } else {
+                state.stalled = false;
+                if (state.room != room) {
+                    state.room = room;
+                    state.token = 0;
+                    state.area = 0;
+                    state.capacity = capacity;
+                    state.grewTick = now;
+                } else if (capacity > state.capacity || now < state.grewTick) {
+                    state.capacity = capacity;
+                    state.grewTick = now;
+                }
+                if (now - state.grewTick >= storageStallTicks) {
+                    why = "NO_PROGRESS";
+                    state.stalled = true;
+                    state.stalledTick = now;
+                    state.stalledCapacity = capacity;
+                }
+            }
+        }
+        if (why) {
+            state.givenUp |= bit;
+            state.givenUpTick[room] = now;
+            state.givenUpCapacity[room] = capacity;
+            if (available) state.unavailable &= ~bit;
+            else state.unavailable |= bit;
+            if (state.room == room) state.room = 0;
+            report(computer, use, "CONSTRUCTION_POLICY", "STORAGE_RECOVERY_IMPOSSIBLE", false, 0,
+                "policy=construction.storage_recovery room=%u funds=%u capacity=%u action=%s why=%s then=passed_over "
+                "retry_ticks=%u", unsigned(room), funds, capacity, action, why, storageRetryTicks);
+            return storagePassOver;
+        }
+        const unsigned fitted = storable < treasuryArea ? storable : 0;
+        if (state.token != token || state.area != fitted)
+            report(computer, use, "CONSTRUCTION_POLICY", "STORAGE_RECOVERY", false, 0,
+                "policy=construction.storage_recovery room=%u funds=%u capacity=%u action=%s token=0x%02X "
+                "treasury_area=%u planned_area=%u treasury_funds=%u need_tiles=%u gold=%d", unsigned(room), funds, capacity,
+                action, unsigned(token), treasuryArea, storable,
+                aao::recon::roomStartFunds(tilePrice(computer, treasuryToken), storable, percent), needTiles,
+                int(computer.cplayer->money));
+        state.token = token;
+        state.area = uint8_t(fitted);
+        state.needTiles = uint16_t(needTiles);
+        state.pending = true;
+        return token;
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------
     // [rooms.upkeep] rebuild_destroyed, restore_access, rebuild_isolated. The look of the room upkeep also
     // walks from the Heart, and keeps the rooms the keeper's creatures cannot reach and the rooms it lost completely.
     //   - The creatures' walk (reachTiles bit reachCreatures) goes over ground that is not solid, enters a liquid on a
@@ -15728,6 +16136,16 @@ namespace {
                       const Development::Upkeep::Room &room, const unsigned serving[32], int heartX, int heartY, uint32_t now) {
         const uint8_t type = room.type;
         if (room.selling || type >= 32 || type == guardRoomType || !room.tiles) return;
+        // A captured room the keeper sold between two looks never showed a waiting tile (room.selling): the sale leaves
+        // its mark on the tiles. Such a room is not lost, and is not built again where the enemy had it.
+        if (use.sellCapturedEnemy || use.sellCapturedNeutral) {
+            const unsigned width = unsigned(computer.world->cmap.width), height = unsigned(computer.world->cmap.height);
+            const aao::recon::Memory::CapturedRooms &captured = use.memory->capturedRooms(computer, width, height);
+            if (captured.tiles && captured.width == width && captured.height == height)
+                for (unsigned y = room.y0; y <= room.y1 && y < height; ++y)
+                    for (unsigned x = room.x0; x <= room.x1 && x < width; ++x)
+                        if (captured.tiles[y * width + x] & aao::recon::CapturedTile::sold) return;
+        }
         const unsigned tag = computer.cplayer->f0_tagId;
         for (int y = room.y0; y <= room.y1; ++y)
             for (int x = room.x0; x <= room.x1; ++x) {
@@ -16589,6 +17007,111 @@ namespace {
     }
 }
 
+// The gold the keeper's rooms can hold, by the limits of the deposit 004F4090: a standing Treasury on every tile, the
+// standing Heart on its sixteen ring tiles. The rooms are walked, not asked of 004C6460 (which draws a random number).
+uint32_t aao::recon::goldStore(MyComputerPlayer &computer) {
+    if (!dk2::g_pObj6F2550) return 0;
+    const int32_t treasuryTile = int32_t(model::rawDword(dk2::g_pObj6F2550, 0x54));
+    const int32_t heartTile = int32_t(model::rawDword(dk2::g_pObj6F2550, 0x58));
+    bool heart = false;
+    uint32_t tiles = 0;
+    unsigned walked = 0;
+    for (CRoom *room = roomObject(computer.cplayer->roomList); room && walked < roomWalkLimit;
+         room = roomObject(room->playerRoomListNodeY), ++walked) {
+        if (model::roomDestroyed(*room)) continue;
+        if (room->typeId == 5) heart = true;
+        else if (room->typeId == treasuryType) tiles += room->size;
+    }
+    return goldStoreOf(heart, tiles, heartTile > 0 ? uint32_t(heartTile) : 0, treasuryTile > 0 ? uint32_t(treasuryTile) : 0);
+}
+
+unsigned aao::recon::storageFittedArea(MyComputerPlayer &computer, const Use &use, unsigned token) {
+    if (!use.storageRecovery || !use.memory) return 0;
+    const Memory::Development::Storage &state = use.memory->development(computer).storage;
+    return (state.pending || state.running) && state.token == token ? unsigned(state.area) : 0;
+}
+
+aao::recon::PlanBox aao::recon::storageTrimmedPlan(PlanBox room, PlanBox plan, unsigned roomTiles, unsigned needTiles) {
+    const int roomRight = room.x + room.width, roomBottom = room.y + room.height;
+    const int planRight = plan.x + plan.width, planBottom = plan.y + plan.height;
+    if (!needTiles || room.width <= 0 || room.height <= 0 || plan.x > room.x || plan.y > room.y ||
+        planRight < roomRight || planBottom < roomBottom)
+        return plan;
+    const int grown[4] = {room.y - plan.y, planBottom - roomBottom, room.x - plan.x, planRight - roomRight};
+    PlanBox best = plan;
+    unsigned bestAdded = 0;
+    bool found = false;
+    for (unsigned sides = 1; sides < 16; ++sides) { // bit 0 north, 1 south, 2 west, 3 east
+        bool planned = true;
+        for (unsigned side = 0; side < 4; ++side) planned &= !((sides >> side) & 1) || grown[side] > 0;
+        if (!planned) continue;
+        PlanBox box = room;
+        if (sides & 1) {
+            box.y -= grown[0];
+            box.height += grown[0];
+        }
+        if (sides & 2) box.height += grown[1];
+        if (sides & 4) {
+            box.x -= grown[2];
+            box.width += grown[2];
+        }
+        if (sides & 8) box.width += grown[3];
+        const unsigned area = unsigned(box.width) * unsigned(box.height);
+        const unsigned added = area > roomTiles ? area - roomTiles : 0;
+        if (added < needTiles || (found && added >= bestAdded)) continue;
+        best = box;
+        bestAdded = added;
+        found = true;
+    }
+    return best;
+}
+
+void aao::recon::trimStorageExpansion(MyComputerPlayer &computer, const Use &use, CRoom *room) {
+    if (!use.storageRecovery || !use.memory || !room) return;
+    const Memory::Development::Storage &state = use.memory->development(computer).storage;
+    if (!state.running || state.token != treasuryExpansionToken || computer.currentRoomToBuild != treasuryExpansionToken ||
+        !state.needTiles)
+        return;
+    // The room's corners as 004FBE00 finds them: the tiles of its slab chain with the smallest and the largest x + y.
+    const dk2::CWorld *const world = computer.world;
+    uint32_t x = room->firstSlab.x, y = room->firstSlab.y;
+    uint32_t minX = 0x3FFFFFFF, minY = 0x3FFFFFFF, maxX = 0, maxY = 0;
+    unsigned walked = 0;
+    while ((mapElementAt(world, x, y)->_roomIdFFF & 0xFFF) && walked++ < planTileLimit) {
+        const dk2::MyMapElement *const element = mapElementAt(world, x, y);
+        if (x + y < minX + minY) {
+            minX = x;
+            minY = y;
+        }
+        if (x + y > maxX + maxY) {
+            maxX = x;
+            maxY = y;
+        }
+        x = element->nextSlab.x;
+        y = element->nextSlab.y;
+    }
+    // Without the room's corners nothing is cut: the plan stays the native one, and is reported as it is.
+    const bool corners = walked <= planTileLimit && maxX >= minX && maxY >= minY;
+    const PlanBox box{int(minX), int(minY), int(maxX - minX + 1), int(maxY - minY + 1)};
+    const PlanBox plan{int(computer.digRoomAtX), int(computer.digRoomAtY), int(uint8_t(computer.maxX)),
+                       int(uint8_t(computer.maxY))};
+    const PlanBox kept = corners ? storageTrimmedPlan(box, plan, room->size, state.needTiles) : plan;
+    const auto added = [&](const PlanBox &of) {
+        const unsigned area = unsigned(of.width) * unsigned(of.height);
+        return area > unsigned(room->size) ? area - unsigned(room->size) : 0u;
+    };
+    report(computer, use, "CONSTRUCTION_POLICY", "STORAGE_EXPANSION_PLANNED", false, 0,
+        "policy=construction.storage_recovery room=%u need_tiles=%u planned_tiles=%u native_tiles=%u x=%d y=%d width=%d "
+        "height=%d trimmed=%u", unsigned(state.room), unsigned(state.needTiles), added(kept), added(plan), kept.x, kept.y,
+        kept.width, kept.height, unsigned(!(kept == plan)));
+    if (kept == plan) return;
+    computer.digRoomAtX = uint16_t(kept.x);
+    computer.digRoomAtY = uint16_t(kept.y);
+    store32(&computer.digRoomAtCurrentX, load32(&computer.digRoomAtX));
+    computer.maxX = char(uint8_t(kept.width));
+    computer.maxY = char(uint8_t(kept.height));
+}
+
 namespace {
     // -----------------------------------------------------------------------------------------------------------------
     // [economy.mining_relief]. A gem seam is never mined out, so its marks keep every Imp near it at work, and when the
@@ -16729,12 +17252,15 @@ namespace {
                 ((terrainFlags(computer, workX, workY) & 1) ||
                  ownerAt(computer.world, uint32_t(workX), uint32_t(workY)) != tag))
                 work = phase == 7 ? "route" : "plot";
+            // An allied keeper's tile holds no work for the Imps: nothing is dug or claimed there.
+            if (work && alliedLandAt(computer, workX, workY)) work = nullptr;
         }
         // [attack.army] drop_in_sight: the ground towards the front that an army waits for.
         if (!work && use.armyDropInSight) {
             const auto &claim = use.memory->development(computer).frontClaim;
             if (claim.wanted && now >= claim.tick && now - claim.tick < frontClaimTicks &&
-                inMap(computer, claim.x, claim.y) && ownerAt(computer.world, claim.x, claim.y) != tag) {
+                inMap(computer, claim.x, claim.y) && ownerAt(computer.world, claim.x, claim.y) != tag &&
+                !alliedLandAt(computer, claim.x, claim.y)) {
                 workX = claim.x;
                 workY = claim.y;
                 work = "front";
@@ -16977,26 +17503,57 @@ namespace {
     //     or onto a Treasury of the keeper that holds gold. The engine's drop then starts the eating (state 92) or the
     //     taking of the pay (188, 189) there, by its own rules, with the keeper's own chickens and gold.
     //   - A creature that eats, sleeps or takes its pay (state kind 7) is never lifted, as in every native move; one that
-    //     fights an enemy, answers the Call to Arms or belongs to an operation or the army neither.
-    enum WelfareNeed : uint8_t { NeedNone, NeedHungry, NeedUnpaid, NeedLeaving };
+    //     fights an enemy, answers the Call to Arms or belongs to an operation neither.
+    // Further rules, so that creatures do not leave for hunger, for want of a bed or for pay while food, free beds and
+    // gold are at hand:
+    //   - The bed. A creature of a type that sleeps in a Lair gains "no Lair" anger every tick while it has no bed
+    //     (00478D00, bucket 2), whether it is sleepy or not; it makes its bed by itself only when it joins, idles or is
+    //     due to sleep, and never while it is busy, called to arms or within five seconds of a drop on a room. Such a
+    //     creature is held like a hungry one, and with critical_recovery the hand carries it onto a Lair of the keeper
+    //     that has a free bed place: the Lair's drop state 79 (0046F4F0) then makes its home there.
+    //   - Early. With critical_recovery an unhappy creature (mood 1: its greatest grievance is half way to anger) with
+    //     a need is carried at once, not after need_ticks: an angry one (mood 2) takes the angry job within five seconds
+    //     (004784C0), sooner than the step looks again.
+    //   - The army. A fighter with a lasting need is carried also while the army is gathered or fights, unless it
+    //     fights an enemy, answers the Call to Arms or was sent to the front a moment ago; the army for its part sends a
+    //     content fighter before one with a need or a grievance (creatureContent).
+    //   - When more creatures wait after a carry, the step looks again after a quarter of its interval.
+    enum WelfareNeed : uint8_t { NeedNone, NeedHungry, NeedUnpaid, NeedLeaving, NeedHomeless };
 
+    // The bed grievance: no bed, and the engine's "no Lair" anger is growing (it does so only for a type that has a bed
+    // while the keeper owns or may build a Lair).
+    bool withoutBed(const CCreature &creature) {
+        return model::lairBed(creature) == 0 && model::hasBedType(*model::definition(creature)) &&
+            model::angerBucket(creature, model::angerNoLair) > 0;
+    }
+
+    // The need to see to first: of several the one whose anger is the greatest; of equals food, then pay, then the bed.
     WelfareNeed needOf(const CCreature &creature) {
-        const bool unpaid = model::payOwed(creature) != 0;
-        const bool hungry = model::hungerFill(*model::definition(creature)) != 0 && model::hungerNeed(creature) != 0;
-        if (unpaid && hungry)
-            return model::angerBucket(creature, model::angerNoPay) > model::angerBucket(creature, model::angerHunger)
-                ? NeedUnpaid : NeedHungry;
-        return unpaid ? NeedUnpaid : hungry ? NeedHungry : NeedNone;
+        WelfareNeed need = NeedNone;
+        int32_t anger = 0;
+        const auto weigh = [&](bool has, WelfareNeed which, unsigned bucket) {
+            if (!has) return;
+            const int32_t value = model::angerBucket(creature, bucket);
+            if (need != NeedNone && value <= anger) return;
+            need = which;
+            anger = value;
+        };
+        weigh(model::hungerFill(*model::definition(creature)) != 0 && model::hungerNeed(creature) != 0, NeedHungry,
+            model::angerHunger);
+        weigh(model::payOwed(creature) != 0, NeedUnpaid, model::angerNoPay);
+        weigh(withoutBed(creature), NeedHomeless, model::angerNoLair);
+        return need;
     }
 
     const char *needName(unsigned need) {
-        return need == NeedHungry ? "hungry" : need == NeedUnpaid ? "unpaid" : need == NeedLeaving ? "leaving" : "none";
+        return need == NeedHungry ? "hungry" : need == NeedUnpaid ? "unpaid" : need == NeedLeaving ? "leaving"
+             : need == NeedHomeless ? "homeless" : "none";
     }
 
     // The keeper's room for a need nearest to the point: a Hatchery with food; a Treasury that holds gold, else its
-    // Heart when that holds gold (the rooms the pay state 187 takes, 00472390).
+    // Heart when that holds gold (the rooms the pay state 187 takes, 00472390); a Lair with a free bed place.
     CRoom *remedyRoom(MyComputerPlayer &computer, WelfareNeed need, int x, int y) {
-        if (need != NeedHungry && need != NeedUnpaid) return nullptr;
+        if (need != NeedHungry && need != NeedUnpaid && need != NeedHomeless) return nullptr;
         CRoom *nearest = nullptr, *heart = nullptr;
         uint32_t best = 0;
         unsigned walked = 0;
@@ -17005,6 +17562,8 @@ namespace {
             if (model::roomDestroyed(*room)) continue;
             if (need == NeedHungry) {
                 if (room->typeId != hatcheryType || !model::hatcheryHasFood(*room)) continue;
+            } else if (need == NeedHomeless) {
+                if (room->typeId != uint8_t(lairType) || !model::lairHasRoom(*room)) continue;
             } else {
                 if (room->typeId == 5 && model::roomGold(*room) != 0) heart = room;
                 if (room->typeId != treasuryType || model::roomGold(*room) == 0) continue;
@@ -17046,7 +17605,8 @@ namespace {
 
     bool onWayToNeed(const CCreature &creature) {
         const uint32_t group = model::stateGroup(model::state(creature));
-        return group == model::eatStateGroup || group == model::payStateGroup;
+        if (group == model::eatStateGroup || group == model::payStateGroup) return true;
+        return group == model::homeStateGroup && model::lairBed(creature) == 0; // it makes its home
     }
 
     bool heldForWelfare(MyComputerPlayer &computer, const CCreature &creature, const aao::recon::Use &use) {
@@ -17069,9 +17629,11 @@ namespace {
         return true;
     }
 
-    // The hand may take the creature for its need now.
+    // The hand may take the creature for its need now. A fighter the army would take is no exception: one in a
+    // fight with an enemy, answering the Call to Arms or sent to the front a moment ago is left (combatEngaged), every
+    // other one sees to its need first.
     bool welfareLiftable(MyComputerPlayer &computer, CCreature &creature, const aao::recon::Use &use) {
-        if (combatEngaged(combatState(computer, creature, use)) || armyNeeds(computer, use, creature)) return false;
+        if (combatEngaged(combatState(computer, creature, use))) return false;
         if (heldByAntiThrash(computer, creature)) return false;
         if (model::stateKind(model::stateId(creature)) == stateKindNeverMoved) return false;
         if (computer.cplayer->hasThingInHand(int16_t(model::tag(creature)))) return false;
@@ -17085,20 +17647,45 @@ namespace {
     }
 
     // [creatures.welfare] critical_recovery. Critical: the engine's leaving flag, or an angry mood (2 or more);
-    // the cause names the remedy the welfare step can bring (food, pay) or none. Ordinary dissatisfaction (unhappy, mood
-    // 1, or a need without anger) is not critical: such a creature stays available.
-    enum CriticalCause : uint8_t { CriticalNone, CriticalHunger, CriticalPay, CriticalLeaving, CriticalAnger };
+    // the cause names the remedy the welfare step can bring (food, pay, a bed) or none. Ordinary dissatisfaction
+    // (unhappy, mood 1, or a need without anger) is not critical: such a creature stays available; with a need it is
+    // helped at once all the same (tendCreatures).
+    enum CriticalCause : uint8_t { CriticalNone, CriticalHunger, CriticalPay, CriticalLeaving, CriticalAnger, CriticalBed };
 
     const char *criticalName(unsigned cause) {
         return cause == CriticalHunger ? "hunger" : cause == CriticalPay ? "pay" : cause == CriticalLeaving ? "leaving"
-             : cause == CriticalAnger ? "anger" : "none";
+             : cause == CriticalAnger ? "anger" : cause == CriticalBed ? "bed" : "none";
     }
 
     CriticalCause criticalCause(const CCreature &creature) {
         if (model::stateFlags(creature) & model::flagLeaving) return CriticalLeaving;
         if (model::mood(creature) < 2) return CriticalNone;
         const WelfareNeed need = needOf(creature);
-        return need == NeedHungry ? CriticalHunger : need == NeedUnpaid ? CriticalPay : CriticalAnger;
+        return need == NeedHungry ? CriticalHunger : need == NeedUnpaid ? CriticalPay
+             : need == NeedHomeless ? CriticalBed : CriticalAnger;
+    }
+
+    // The army's choice of fighters ([attack.army] with [creatures.welfare] enabled): content is a creature with no
+    // need to see to (food, pay, a bed) and no grievance that has made it unhappy.
+    bool creatureContent(MyComputerPlayer &, const aao::recon::Use &use, const CCreature &creature) {
+        if (!use.welfare) return true;
+        return model::mood(creature) == 0 && needOf(creature) == NeedNone;
+    }
+
+    // Where the hand brings a fighter home to after a battle: the room of its need nearest the Heart when the keeper
+    // has one that can serve it, else the Lair nearest the Heart (a creature dropped on the Lair of its bed goes to
+    // bed, state 79), else the Heart.
+    dk2::Vec3i welfareHome(MyComputerPlayer &computer, const aao::recon::Use &, const CCreature &creature,
+                           const char *&to) {
+        const dk2::Pos2us *const heart = computer.cplayer->getDungeonHeartPosition();
+        int x = 0, y = 0;
+        const CRoom *const room = remedyRoom(computer, needOf(creature), int(heart->x), int(heart->y));
+        if (room && roomTileOf(computer, *room, x, y)) {
+            to = room->typeId == hatcheryType ? "hatchery" : room->typeId == uint8_t(lairType) ? "lair" : "gold";
+            return tilePoint(x, y);
+        }
+        to = "home";
+        return homePoint(computer);
     }
 
     Development::Resting::Creature *restingEntry(Development::Resting &resting, uint16_t tag) {
@@ -17178,7 +17765,8 @@ namespace {
             return false;
         const unsigned grievance = model::greatestAnger(*creature);
         const WelfareNeed need = grievance == model::angerHunger && model::hungerNeed(*creature) != 0 ? NeedHungry
-            : grievance == model::angerNoPay && model::payOwed(*creature) != 0 ? NeedUnpaid : NeedNone;
+            : grievance == model::angerNoPay && model::payOwed(*creature) != 0 ? NeedUnpaid
+            : grievance == model::angerNoLair && use.welfareCritical && withoutBed(*creature) ? NeedHomeless : NeedNone;
         const dk2::Vec3i &at = model::position(*creature);
         CRoom *const room = need == NeedNone ? nullptr : remedyRoom(computer, need, at.x >> 12, at.y >> 12);
         int x = 0, y = 0;
@@ -17191,7 +17779,8 @@ namespace {
             unsigned(model::payOwed(*creature)), unsigned(model::payAttempts(*creature)));
         if (carried) {
             Development::Welfare &welfare = use.memory->development(computer).welfare;
-            ++(need == NeedHungry ? welfare.carriedHungry : welfare.carriedUnpaid);
+            ++(need == NeedHungry ? welfare.carriedHungry : need == NeedUnpaid ? welfare.carriedUnpaid
+                                                                               : welfare.carriedHomeless);
         }
         return carried;
     }
@@ -17207,7 +17796,7 @@ char aao::recon::tendCreatures(MyComputerPlayer &computer, char actionsLeft, con
     welfare.tick = now;
 
     // 1. The needs of the keeper's creatures, into the memory.
-    unsigned walked = 0, hungry = 0, unpaid = 0, unhappy = 0, angry = 0, creatures = 0;
+    unsigned walked = 0, hungry = 0, unpaid = 0, homeless = 0, unhappy = 0, angry = 0, creatures = 0;
     for (CCreature *creature = model::firstCreature(*computer.cplayer); creature && walked < armyCreatureWalk;
          creature = model::nextOwned(*creature), ++walked) {
         if (model::isWorker(*model::definition(*creature)) || model::health(*creature) <= 0) continue;
@@ -17222,6 +17811,7 @@ char aao::recon::tendCreatures(MyComputerPlayer &computer, char actionsLeft, con
         angry += mood >= 2;
         hungry += need == NeedHungry;
         unpaid += need == NeedUnpaid;
+        homeless += need == NeedHomeless;
         Development::Welfare::Creature *entry = welfareEntry(welfare, tag);
         if (need == NeedNone) {
             if (entry) {
@@ -17272,21 +17862,26 @@ char aao::recon::tendCreatures(MyComputerPlayer &computer, char actionsLeft, con
             if (entry.tag && entry.seen != now) entry = {};
 
     // 2. One creature whose need has lasted is carried to its remedy: the angriest first, then the longest need. One in
-    // critical condition (critical_recovery) goes before every other and at once, the army notwithstanding.
-    if (actionsLeft <= 0 || model::handCount(*computer.cplayer) != 0 || (!use.welfareFeed && !use.welfarePay))
+    // critical condition (critical_recovery) goes before every other and at once, the army notwithstanding; an unhappy
+    // one (mood 1) with a need at once as well, before it turns angry. A creature without a bed goes onto a Lair with a
+    // free bed place (critical_recovery).
+    if (actionsLeft <= 0 || model::handCount(*computer.cplayer) != 0 ||
+        (!use.welfareFeed && !use.welfarePay && !use.welfareCritical))
         return actionsLeft;
     CCreature *chosen = nullptr;
     Development::Welfare::Creature *chosenEntry = nullptr;
     CRoom *chosenRoom = nullptr;
     uint64_t best = 0;
-    unsigned waiting = 0, noRemedy = 0;
+    unsigned waiting = 0, noRemedy = 0, liftable = 0;
     for (auto &entry : welfare.creatures) {
         if (!entry.tag || entry.need == NeedLeaving) continue;
-        if (entry.need == NeedHungry ? !use.welfareFeed : !use.welfarePay) continue;
+        if (entry.need == NeedHungry ? !use.welfareFeed : entry.need == NeedUnpaid ? !use.welfarePay
+                                                                                   : !use.welfareCritical) continue;
         CCreature *const creature = model::creature(entry.tag);
         if (!creature) continue;
         const bool critical = use.welfareCritical && creatureResting(computer, use, *creature);
-        if (!critical && now - entry.since < use.welfareNeedTicks) continue;
+        const bool early = critical || (use.welfareCritical && model::mood(*creature) >= 1);
+        if (!early && now - entry.since < use.welfareNeedTicks) continue;
         if (entry.carried && now - entry.carried < 2 * use.welfareNeedTicks) continue; // the last carry has its time
         ++waiting;
         // One that is on its way by itself is given twice the time (a critical one all the time it walks).
@@ -17299,6 +17894,7 @@ char aao::recon::tendCreatures(MyComputerPlayer &computer, char actionsLeft, con
         }
         if (roomOn(computer, at.x >> 12, at.y >> 12) == room) continue; // it stands there already
         if (!welfareLiftable(computer, *creature, use)) continue;
+        ++liftable;
         const uint64_t rank = uint64_t(critical) << 48 | uint64_t(model::mood(*creature)) << 40 | uint64_t(now - entry.since);
         if (chosen && rank <= best) continue;
         chosen = creature;
@@ -17309,25 +17905,35 @@ char aao::recon::tendCreatures(MyComputerPlayer &computer, char actionsLeft, con
     if (!chosen) {
         if (noRemedy)
             report(computer, use, "CREATURE_POLICY", "WELFARE_NO_REMEDY", true, 0,
-                "policy=creatures.welfare creatures=%u hungry=%u unpaid=%u unhappy=%u angry=%u without_remedy=%u gold=%d",
-                creatures, hungry, unpaid, unhappy, angry, noRemedy, int(computer.cplayer->money));
+                "policy=creatures.welfare creatures=%u hungry=%u unpaid=%u homeless=%u unhappy=%u angry=%u "
+                "without_remedy=%u gold=%d", creatures, hungry, unpaid, homeless, unhappy, angry, noRemedy,
+                int(computer.cplayer->money));
         return actionsLeft;
     }
     int x = 0, y = 0;
     const dk2::Vec3i &from = model::position(*chosen);
     const int fromX = from.x >> 12, fromY = from.y >> 12;
     const uint32_t stateBefore = model::stateId(*chosen);
+    const unsigned moodBefore = unsigned(model::mood(*chosen));
     const bool dropped = carryToRemedy(computer, *chosen, *chosenRoom, x, y);
     chosenEntry->carried = now ? now : 1;
-    if (dropped) ++(chosenEntry->need == NeedHungry ? welfare.carriedHungry : welfare.carriedUnpaid);
+    if (dropped)
+        ++(chosenEntry->need == NeedHungry ? welfare.carriedHungry : chosenEntry->need == NeedUnpaid ? welfare.carriedUnpaid
+                                                                                                   : welfare.carriedHomeless);
+    // More creatures wait for the hand: the next look comes after a quarter of the interval, not after all of it.
+    const unsigned soon = use.welfareCheckTicks / 4 ? use.welfareCheckTicks / 4 : 1;
+    if (liftable > 1 && now + soon >= use.welfareCheckTicks) welfare.tick = now + soon - use.welfareCheckTicks;
     report(computer, use, "CREATURE_POLICY", "WELFARE_CARRIED", false, 0,
         "policy=creatures.welfare creature=%u creature_type=%u level=%u need=%s need_ticks=%u mood=%u hunger=%u owed=%u "
-        "pay_attempts=%u state=%u dropped=%u room=%u x=%d y=%d from_x=%d from_y=%d waiting=%u fed=%u paid=%u",
+        "pay_attempts=%u state=%u dropped=%u room=%u x=%d y=%d from_x=%d from_y=%d waiting=%u liftable=%u fed=%u paid=%u "
+        "housed=%u anger_hunger=%d anger_no_lair=%d anger_no_pay=%d",
         unsigned(model::tag(*chosen)), unsigned(chosen->typeId), unsigned(model::level(*chosen)),
-        needName(chosenEntry->need), unsigned(now - chosenEntry->since), unsigned(model::mood(*chosen)),
+        needName(chosenEntry->need), unsigned(now - chosenEntry->since), moodBefore,
         unsigned(model::hungerNeed(*chosen)), unsigned(model::payOwed(*chosen)), unsigned(model::payAttempts(*chosen)),
-        unsigned(stateBefore), unsigned(dropped), unsigned(chosenRoom->typeId), x, y, fromX, fromY, waiting,
-        welfare.carriedHungry, welfare.carriedUnpaid);
+        unsigned(stateBefore), unsigned(dropped), unsigned(chosenRoom->typeId), x, y, fromX, fromY, waiting, liftable,
+        welfare.carriedHungry, welfare.carriedUnpaid, welfare.carriedHomeless,
+        model::angerBucket(*chosen, model::angerHunger), model::angerBucket(*chosen, model::angerNoLair),
+        model::angerBucket(*chosen, model::angerNoPay));
     return char(actionsLeft - 1);
 }
 
@@ -17346,6 +17952,16 @@ char aao::recon::tendCreatures(MyComputerPlayer &computer, char actionsLeft, con
 // an enabled recipe uses, at most maximum_level, not in a fight, a combat operation or the army, not resting
 // (critical_recovery), not refused by the interface's drop test (CCreature +0x3EA & 0x100) and taken by the pick-up tests of
 // the expulsion.
+// exchange_only: a type of that list is never unwanted (templeLimit) and never leaves through a Portal. Its creatures
+// beyond the number kept ([creatures.sacrifice.maximum]; none kept without one) are offered under the same conditions,
+// but only as a step of an enabled recipe that can be completed now: the offering completes it, or after it the rest is
+// at hand (judgeOffering's `ready`: the other creatures can be taken now, every spell is castable and within the mana,
+// and the Temple's ring and the recipes' order let it be completed). Each later step asks the same again, the spell's
+// own included. Until then the creature stays in the army and does everything a creature does. The first exchange-only
+// creature offered for a recipe begins an exchange: for replenish_ticks after its last offering, and while the ring
+// holds what was offered, that Temple takes only offerings that bring this recipe on. An exchange is no removal (the
+// army's replenishing is not asked and not started by it); a new exchange begins replenish_ticks after the last offering
+// of the one before at the earliest, and the offerings of one recipe follow each other without that wait.
 // One offering at a time, chosen by what it does to the Temple's ring (judgeOffering): the one that completes an enabled
 // recipe goes first, then the one after which the rest of a recipe is at hand, then the one that brings a recipe furthest,
 // then any other; of equals the weakest creature. Nothing is reserved and nothing waits for creatures that may come: a
@@ -17441,6 +18057,7 @@ namespace {
     constexpr int spellCastable = 3;              // 004BAFA0
     constexpr uint8_t createImpSpell = 4;         // 004BE560 scales its cost with the keeper's Imps
     constexpr unsigned offeringLimitTicks = 240;  // an offering not recorded by then is given up
+
     constexpr unsigned templeSearchReach = 10;    // the pool tiles are looked for within this of the Temple's centre
 
     unsigned worldRecipes(const MyComputerPlayer &computer, SacrificeRecipe *recipes) {
@@ -17510,6 +18127,20 @@ namespace {
              creature = model::nextOwned(*creature), ++walked)
             count += creature->typeId == type && !model::isWorker(*model::definition(*creature));
         return count;
+    }
+
+    // Does the creature count against the Portal limit (004DBF90: only a creature the Portal brought does; a recipe's
+    // reward does not).
+    bool countsAtPortal(const CCreature &creature) { return (model::stateFlags(creature) & model::flagCounted) != 0; }
+
+    // Do the two rings hold the same offerings (their count, and each from the newest on).
+    bool sameRing(const SacrificeRing &a, const SacrificeRing &b) {
+        if (a.count != b.count || (a.count && a.newest != b.newest)) return false;
+        for (unsigned i = 0; i < a.count && i < 3; ++i) {
+            const unsigned slot = (uint32_t(int32_t(a.newest)) + i) % 3;
+            if (a.slots[slot].kind != b.slots[slot].kind || a.slots[slot].id != b.slots[slot].id) return false;
+        }
+        return true;
     }
 
     // The interface's conditions for a spell offering (004075E0): castable, and its cost (004BE560) within the mana
@@ -17604,12 +18235,24 @@ namespace {
         return state;
     }
 
-    void offeringEnds(MyComputerPlayer &computer, const aao::recon::Use &use, Sacrifice &state, const char *cause) {
+    // `alive`: the offered creature when it still stands (the engine did not take it): where it is and in what state.
+    void offeringEnds(MyComputerPlayer &computer, const aao::recon::Use &use, Sacrifice &state, const char *cause,
+                      const CCreature *alive = nullptr) {
         ++state.abandoned;
+        const uint32_t now = computer.world->getGameTick();
+        // What the engine's landing may have met (static reading of 0046EAB0, 004E8DA0, 00472930): a Temple with no free
+        // place (CRoom +0x6B + 1 > +0x67), the keeper's Call to Arms taking the creature, an unhappy creature's own job.
+        const CRoom *const temple = roomObject(state.temple);
         report(computer, use, "CREATURE_POLICY", "SACRIFICE_ABANDONED", false, 0,
-            "policy=creatures.sacrifice cause=%s temple=%u kind=%s id=%u creature=%u abandoned=%u", cause,
-            unsigned(state.temple), state.kind == offeredCreature ? "creature" : "spell", unsigned(state.item),
-            unsigned(state.tag), state.abandoned);
+            "policy=creatures.sacrifice cause=%s temple=%u kind=%s id=%u creature=%u abandoned=%u alive=%u x=%d y=%d "
+            "creature_state=%u health=%d full_health=%d mood=%u call_stands=%u temple_used=%u temple_capacity=%u ticks=%u",
+            cause, unsigned(state.temple), state.kind == offeredCreature ? "creature" : "spell", unsigned(state.item),
+            unsigned(state.tag), state.abandoned, unsigned(alive != nullptr),
+            alive ? int(model::position(*alive).x >> 12) : -1, alive ? int(model::position(*alive).y >> 12) : -1,
+            alive ? unsigned(model::stateId(*alive)) : 0u, alive ? int(model::health(*alive)) : 0,
+            alive ? int(model::fullHealth(*alive)) : 0, alive ? unsigned(model::mood(*alive)) : 0u,
+            unsigned(callStands(computer)), temple ? unsigned(temple->usedCapacity) : 0u,
+            temple ? unsigned(temple->totalCapacity) : 0u, now >= state.tick ? unsigned(now - state.tick) : 0u);
         state.active = false;
     }
 
@@ -17662,27 +18305,34 @@ bool sacrificeUnderWay(MyComputerPlayer &computer, const aao::recon::Use &use) {
         return false;
     }
     const uint32_t now = computer.world->getGameTick();
-    const bool gone = state.kind != offeredCreature || !ownCreatureOf(computer, state.tag);
+    // The offered creature is known by its tag and its type. The tag alone is not the creature: the engine gives the tag
+    // of a consumed creature to the next one it creates (a Portal arrival, a recipe's reward), often within the same
+    // ticks, so a creature of the keeper may carry the tag again although the offering was taken.
+    const CCreature *const tagged = state.kind == offeredCreature ? ownCreatureOf(computer, state.tag) : nullptr;
+    const bool gone = !tagged || tagged->typeId != state.item;
     const SacrificeRing ring = templeRing(*temple);
-    // 004F1780 clears the ring before it pays; without a recipe the ring holds the offering as its newest.
-    bool recorded = state.completes ? ring.count == 0
+    // 004F1780 clears the ring before it pays; without a recipe the ring holds the offering as its newest. The ring
+    // decides: it is the Temple's own record, and the next offering is chosen from it. (A recipe of one item on an
+    // empty ring leaves the ring as it was, so there the creature must be gone as well.)
+    bool recorded = state.completes ? ring.count == 0 && (state.ring.count > 1 || gone)
                                     : ring.count == state.ring.count && ring.newest == state.ring.newest;
     for (unsigned i = 0; !state.completes && recorded && i < ring.count; ++i) {
         const unsigned slot = (uint32_t(int32_t(ring.newest)) + i) % 3;
         recorded = ring.slots[slot].kind == state.ring.slots[slot].kind && ring.slots[slot].id == state.ring.slots[slot].id;
     }
-    if (!gone) {
-        if (now - state.tick < offeringLimitTicks) return true;
-        offeringEnds(computer, use, state, "OFFERING_NOT_RECORDED");
-        return false;
-    }
     if (!recorded) {
+        if (!gone) { // the creature still stands: the engine has not taken it (yet)
+            if (now - state.tick < offeringLimitTicks) return true;
+            offeringEnds(computer, use, state, "OFFERING_NOT_RECORDED", tagged);
+            return false;
+        }
         offeringEnds(computer, use, state, "RING_CHANGED");
         return false;
     }
     state.active = false;
     if (state.completes) {
         ++state.completed;
+        if (state.exchangeTemple == state.temple) state.exchangeRecipe = 0xFF; // the exchange is done
         report(computer, use, "CREATURE_POLICY", "SACRIFICE_COMPLETED", false, 0,
             "policy=creatures.sacrifice recipe=%u reward=%u temple=%u reward_before=%u reward_now=%u ticks=%u completed=%u",
             unsigned(state.recipe), unsigned(state.reward), unsigned(state.temple), state.rewardBefore,
@@ -17696,21 +18346,28 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
     Sacrifice &state = use.memory->development(computer).sacrifice;
     const uint32_t now = computer.world->getGameTick();
 
-    // The unwanted creatures of the offered types that can be taken now: their number and the weakest, by type.
+    // The creatures of the offered types that can be taken now, their number and the one that goes first, by type: the
+    // unwanted ones (the weakest first), and of an exchange-only type those beyond the number kept (one that counts
+    // against the Portal limit first, since only its exchange frees a place at the Portal; then the weakest).
     uint8_t available[64] = {};
     CCreature *weakest[64] = {};
-    unsigned unwanted = 0, protectedLevel = 0, walked = 0;
+    unsigned unwanted = 0, exchangeable = 0, protectedLevel = 0, walked = 0;
     for (CCreature *creature = model::firstCreature(*computer.cplayer); creature && walked < creatureWalkLimit;
          creature = model::nextOwned(*creature), ++walked) {
         const unsigned type = creature->typeId;
         if (!templeOffered(computer, use, type) || model::isWorker(*model::definition(*creature))) continue;
+        const unsigned kept = aao::recon::exchangeLimit(use, type);
+        const bool exchange = kept != aao::recon::populationUnlimited;
         uint32_t rooms = 0;
-        if (!surplusCreature(computer, *creature, use, 0, rooms)) continue;
-        ++unwanted;
+        if (exchange ? !beyondLimit(computer, *creature, kept) : !surplusCreature(computer, *creature, use, 0, rooms))
+            continue;
+        ++(exchange ? exchangeable : unwanted);
         protectedLevel += model::level(*creature) > use.sacrificeMaxLevel;
         if (!offerable(computer, use, *creature)) continue;
         if (available[type] < 255) ++available[type];
-        if (!weakest[type] || model::level(*creature) < model::level(*weakest[type])) weakest[type] = creature;
+        const bool sooner = !weakest[type] || (exchange && countsAtPortal(*creature) != countsAtPortal(*weakest[type])
+            ? countsAtPortal(*creature) : model::level(*creature) < model::level(*weakest[type]));
+        if (sooner) weakest[type] = creature;
     }
     SacrificeRecipe recipes[recipeTableLimit];
     const unsigned count = worldRecipes(computer, recipes);
@@ -17727,7 +18384,11 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
     OfferingVerdict best;
     SacrificeItem bestItem;
     CRoom *bestTemple = nullptr;
-    unsigned held = 0, blocked = 0; // offerings that wait for the army, or would complete another recipe
+    // Offerings that wait for the army, would complete another recipe, are exchange-only creatures whose recipe cannot
+    // be completed now, or wait behind an exchange under way.
+    unsigned held = 0, blocked = 0, notReady = 0, behind = 0, paced = 0;
+    const bool exchangeDue = !use.replenishTicks || !state.exchanges || now < state.exchangeTick ||
+        now - state.exchangeTick >= use.replenishTicks;
     walked = 0;
     for (CRoom *room = roomObject(computer.cplayer->roomList); room && walked < roomWalkLimit;
          room = roomObject(room->playerRoomListNodeY), ++walked) {
@@ -17736,6 +18397,24 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
             roomIsolated(computer, use, model::tag(*room)) || !templePool(computer, *room, x, y))
             continue;
         const SacrificeRing ring = templeRing(*room);
+        // The exchange under way in this Temple stands while its recipe is worth completing, the ring is as the last
+        // offering for it left it, and replenish_ticks have not passed since that offering (no time of its own).
+        bool exchanging = false;
+        if (state.exchangeRecipe != 0xFF && state.exchangeTemple == model::tag(*room)) {
+            const char *const ended = state.exchangeRecipe >= count || !useful[state.exchangeRecipe] ? "RECIPE"
+                : !sameRing(ring, state.exchangeRing) ? "RING_CHANGED"
+                : now < state.exchangeTick || now - state.exchangeTick >= use.replenishTicks ? "TIME" : nullptr;
+            exchanging = !ended;
+            if (ended) {
+                ++state.lapsed;
+                report(computer, use, "CREATURE_POLICY", "SACRIFICE_EXCHANGE_LAPSED", false, 0,
+                    "policy=creatures.sacrifice cause=%s temple=%u recipe=%u held=%u ticks=%u lapsed=%u mana=%d", ended,
+                    unsigned(state.exchangeTemple), unsigned(state.exchangeRecipe), unsigned(state.exchangeRing.count),
+                    now >= state.exchangeTick ? unsigned(now - state.exchangeTick) : 0u, state.lapsed,
+                    int(computer.cplayer->mana));
+                state.exchangeRecipe = 0xFF;
+            }
+        }
         for (unsigned index = 0; index < 96; ++index) { // the creature types, then the keeper spells
             const bool creature = index < 64;
             if (creature ? !weakest[index] : !(spells >> (index - 64) & 1)) continue;
@@ -17746,12 +18425,27 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
                 blocked += creature;
                 continue;
             }
+            // An exchange-only creature is offered only as a step of a recipe that can be completed now: it completes
+            // one, or the rest of one is at hand (the creatures can be taken, the spells are castable and within the
+            // mana). Otherwise it stays in the army.
+            const bool exchange = creature && (use.templeExchange >> index & 1) != 0;
+            if (exchange && verdict.score < OfferingVerdict::ready) {
+                ++notReady;
+                continue;
+            }
             // The wait after a removal holds an offering that only sends a creature away; one that finishes a recipe
             // under way brings its reward.
             const bool finishes = verdict.score >= OfferingVerdict::completes ||
                 verdict.score >= OfferingVerdict::ready + 20;
-            if (!due && !finishes) {
-                ++held;
+            // While an exchange is under way in this Temple, only the next step of its recipe is offered here.
+            if (exchanging && (verdict.recipe != int(state.exchangeRecipe) || !finishes)) {
+                ++behind;
+                continue;
+            }
+            // An exchange is no removal: the army's replenishing is not asked for it. A new exchange waits
+            // replenish_ticks after the last offering of the one before; the offerings of one recipe follow at once.
+            if (exchange ? !finishes && !exchangeDue : !due && !finishes) {
+                ++(exchange ? paced : held);
                 continue;
             }
             if (bestTemple && (verdict.score < best.score || (verdict.score == best.score &&
@@ -17764,11 +18458,14 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
         }
     }
     if (!bestTemple) {
-        if (unwanted)
+        if (unwanted || exchangeable)
             report(computer, use, "CREATURE_POLICY", "SACRIFICE_WAITS", true, 0,
-                "policy=creatures.sacrifice cause=%s unwanted=%u above_maximum_level=%u other_recipe=%u creatures=%u "
-                "before_last=%u", held ? "REPLENISH" : blocked ? "OTHER_RECIPE" : "NOT_TAKEN_NOW", unwanted, protectedLevel,
-                blocked, armyPopulation(computer), use.memory->development(computer).removal.populationBefore);
+                "policy=creatures.sacrifice cause=%s unwanted=%u exchange_only=%u above_maximum_level=%u other_recipe=%u "
+                "not_ready=%u behind_exchange=%u exchange_interval=%u spells=0x%X mana=%d creatures=%u before_last=%u",
+                held ? "REPLENISH" : behind ? "EXCHANGE_UNDER_WAY" : paced ? "EXCHANGE_INTERVAL" : blocked ? "OTHER_RECIPE"
+                    : notReady ? "EXCHANGE_NOT_READY" : "NOT_TAKEN_NOW", unwanted, exchangeable, protectedLevel, blocked,
+                notReady, behind, paced, spells, int(computer.cplayer->mana), armyPopulation(computer),
+                use.memory->development(computer).removal.populationBefore);
         return actionsLeft;
     }
 
@@ -17789,13 +18486,31 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
     state.rewardBefore = state.reward ? ownCount(computer, state.reward) : 0u;
     state.ring = templeRing(*bestTemple);
     aao::recon::sacrificeOffer(state.ring, bestItem);
+    const bool exchange = isCreature && (use.templeExchange >> bestItem.id & 1) != 0,
+               counted = offered && countsAtPortal(*offered);
     if (offered) {
         if (!carry(computer, *offered, tilePoint(x, y))) {
             offeringEnds(computer, use, state, "NOT_TAKEN");
             return char(actionsLeft - 1);
         }
-        if (!state.completes) creatureRemoved(computer, use, populationBefore);
-    } else {
+        if (!state.completes && !exchange) creatureRemoved(computer, use, populationBefore); // an exchange is no removal
+    }
+    // An exchange begins with the first exchange-only creature offered for a recipe and goes on with every offering
+    // for that recipe, until one completes it.
+    const bool continues = state.exchangeRecipe != 0xFF && state.exchangeTemple == state.temple &&
+        best.recipe == int(state.exchangeRecipe);
+    if (exchange || continues) {
+        state.exchanges += !continues;
+        state.exchangeTick = now;
+        // A completing offering ends the exchange when the engine has recorded the recipe (sacrificeUnderWay). Without
+        // replenish_ticks nothing is held for an exchange.
+        if (!state.completes && best.recipe >= 0 && use.replenishTicks) {
+            state.exchangeRecipe = uint8_t(best.recipe);
+            state.exchangeTemple = state.temple;
+            state.exchangeRing = state.ring;
+        }
+    }
+    if (!offered) {
         dk2::GameAction action{};
         action.data1 = bestItem.id;
         action.data2 = (uint32_t(x) << 12) + 0x800;
@@ -17807,10 +18522,149 @@ char sacrificeStep(MyComputerPlayer &computer, char actionsLeft, const aao::reco
     ++state.offered;
     report(computer, use, "CREATURE_POLICY", "SACRIFICE_OFFERED", false, 0,
         "policy=creatures.sacrifice temple=%u kind=%s id=%u creature=%u level=%u effect=%s recipe=%d reward=%u unwanted=%u "
-        "creatures=%u x=%d y=%d mana=%d", unsigned(state.temple), isCreature ? "creature" : "spell", unsigned(bestItem.id),
+        "creatures=%u x=%d y=%d mana=%d mode=%s at_portal_limit=%u exchange_only=%u", unsigned(state.temple),
+        isCreature ? "creature" : "spell", unsigned(bestItem.id),
         unsigned(state.tag), level, state.completes ? "completes" : best.score >= OfferingVerdict::ready ? "ready"
             : best.recipe >= 0 ? "progress" : "removal", best.recipe, unsigned(state.reward), unwanted, populationBefore, x, y,
-        int(computer.cplayer->mana));
+        int(computer.cplayer->mana), !isCreature ? "spell" : exchange ? "exchange" : "remove", unsigned(counted),
+        exchangeable);
     return char(actionsLeft - 1);
 }
 } // namespace
+
+// A loaded game without a memory file of its own. The engine restores the computer player's state (004F86B0); AAO's
+// memory of the keeper is not part of a save. It comes from the save's memory file when there is a usable one (the
+// caller's concern); without one it starts empty, and at the keeper's first tick it is given here what it needs to go
+// on with the task the saved slot holds, read from the saved state and the map alone:
+//   - a launched attack route (task phase 7, next phase 4, the planner's nibble +0x4BA names the attacked player) and
+//     a resumed tunnel (no nibble; the route's target is the end of a tunnel slot whose start the planner cleared,
+//     004FB2B1..004FB2E2): the attack route record, so that the route dig serves it with the planner and judges its
+//     end, and with [attack] primary_opponent the primary opponent;
+//   - any other route of phase 7 with next phase 4 is the route of an expansion objective (pursue starts them with
+//     these flags, as the native Portal claim 004FCBD8 does). Its kind is not in the saved state: it is the first
+//     kind of the configured list that has a candidate at the route's target (savedObjective). The memory takes the
+//     objective as started, from the cursor, by a keeper that was ready (keep_ready judges a running route), and the
+//     route goes on where it stands: the route dig plans its path from the cursor, and its rules (the development
+//     turn, the stall, the guards, doors and devices on the way) hold again. A route whose target no kind has a
+//     candidate at (the target was taken or is gone, or the route was not an objective's) is given up as the route
+//     dig gives up a route to a taken target; nothing of it is remembered as a failure;
+//   - without an attack route: with primary_opponent the attacked bits (+0x9B) hold only the primary's bit
+//     (concentrateOnPrimary); one bit of a rival that stands names the primary opponent again.
+// Gold routes (next phase 6), room tasks and the gold dig need nothing: the planner and the native tasks keep no
+// memory of them. Nothing under the native policy, which has no memory.
+namespace {
+    // The objective a saved route leads to: the first kind of the configured list with a candidate within resumeReach
+    // of the route's target (the nearest of that kind). Objective(0): none. Infinite gold starts with the gold dig
+    // (task phase 5) and has no route of this kind.
+    Objective savedObjective(MyComputerPlayer &computer, const aao::recon::Use &use, unsigned x, unsigned y,
+                             Candidate &found) {
+        static Survey survey; // fixed storage, as in pursue
+        survey = {};
+        if (listed(use, Objective::ManaVault) || listed(use, Objective::MagicItem)) surveyMap(computer, use, survey);
+        const unsigned count = use.objectiveCount < aao::recon::Memory::objectiveKinds ? use.objectiveCount
+                                                                                      : aao::recon::Memory::objectiveKinds;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto kind = Objective(use.objectives[i]);
+            Candidate local[candidateLimit];
+            const Candidate *candidates = local;
+            unsigned candidateCount = 0;
+            switch (kind) {
+                case Objective::Portal: candidateCount = portalCandidates(computer, use, local); break;
+                case Objective::NeutralCreature: candidateCount = neutralCreatureCandidates(computer, use, local); break;
+                case Objective::ManaVault: candidates = survey.vaults; candidateCount = survey.vaultCandidates; break;
+                case Objective::MagicItem: candidates = survey.items; candidateCount = survey.itemCandidates; break;
+                default: break;
+            }
+            int at = -1, least = resumeReach * resumeReach + 1;
+            for (unsigned c = 0; c < candidateCount; ++c) {
+                const int dx = int(candidates[c].x) - int(x), dy = int(candidates[c].y) - int(y);
+                if (dx * dx + dy * dy >= least) continue;
+                least = dx * dx + dy * dy;
+                at = int(c);
+            }
+            if (at >= 0) {
+                found = candidates[at];
+                return kind;
+            }
+        }
+        return Objective(0);
+    }
+}
+
+void aao::recon::restoreFromSave(MyComputerPlayer &computer, const Use &use) {
+    if (!use.memory) return;
+    const uint32_t flags = computer.flags;
+    const uint32_t now = computer.world->getGameTick();
+    const bool route = ((flags >> taskShift) & taskMask) == routeTask && ((flags >> nextTaskShift) & taskMask) == attackNextTask;
+    const bool attackMemory = use.attackRoutePlanner || use.attackRefund || use.primaryOpponent;
+    int attacked = -1;
+    bool launched = false;
+    if (route) {
+        const uint32_t nibble = uint32_t(computer.blibBlubBlob) & attackNibble;
+        if (nibble) {
+            attacked = int(nibble - 1);
+            launched = true;
+        } else {
+            for (unsigned number = 0; number < attackPlayers && attacked < 0; ++number)
+                for (const dk2::AABBs &tunnel : computer.enemyBreaches[number].tunnels)
+                    if (tunnel.startX == 0 && tunnel.endX != 0 && tunnel.endX == computer.digRoomAtX &&
+                        tunnel.endY == computer.digRoomAtY) {
+                        attacked = int(number);
+                        break;
+                    }
+        }
+    }
+    if (route && attacked >= 0) {
+        if (attackMemory) {
+            Memory::AttackRoute record;
+            record.active = true;
+            record.launched = launched;
+            record.number = uint8_t(attacked);
+            record.targetX = computer.digRoomAtX;
+            record.targetY = computer.digRoomAtY;
+            record.startX = computer.digRoomAtCurrentX;
+            record.startY = computer.digRoomAtCurrentY;
+            record.startTick = now;
+            use.memory->attackRoute(computer) = record;
+            report(computer, use, "MILITARY_POLICY", "ATTACK_ROUTE_RESTORED", false, 0,
+                "policy=saved_game kind=%s attacked_player=%d target_x=%u target_y=%u cursor_x=%u cursor_y=%u task_ticks=%u",
+                launched ? "launch" : "resume", attacked, unsigned(record.targetX), unsigned(record.targetY),
+                unsigned(record.startX), unsigned(record.startY), unsigned(computer.taskTimeCounter));
+        }
+    } else if (route && use.expansion) {
+        Candidate found;
+        const Objective kind = savedObjective(computer, use, computer.digRoomAtX, computer.digRoomAtY, found);
+        if (kind != Objective(0)) {
+            auto &state = use.memory->development(computer);
+            state.routeFromX = computer.digRoomAtCurrentX;
+            state.routeFromY = computer.digRoomAtCurrentY;
+            state.follows = 0;
+            state.bridges.targets[state.bridges.nextTarget++ % state.bridges.targetSlots] = {computer.digRoomAtX,
+                computer.digRoomAtY};
+            use.memory->objectiveStarted(computer, kind, computer.digRoomAtX, computer.digRoomAtY, tiles(found.distance));
+            if (use.guardedKeepReady) state.startedReady = true;
+            report(computer, use, "EXPANSION_OBJECTIVE", "ROUTE_RESTORED", false, 0,
+                "policy=saved_game kind=%u target_x=%u target_y=%u cursor_x=%u cursor_y=%u task_ticks=%u", unsigned(kind),
+                unsigned(computer.digRoomAtX), unsigned(computer.digRoomAtY), unsigned(computer.digRoomAtCurrentX),
+                unsigned(computer.digRoomAtCurrentY), unsigned(computer.taskTimeCounter));
+        } else {
+            report(computer, use, "EXPANSION_OBJECTIVE", "ROUTE_NOT_RESTORED", false, 0,
+                "policy=saved_game target_x=%u target_y=%u cursor_x=%u cursor_y=%u task_ticks=%u cause=NO_OBJECTIVE_AT_TARGET",
+                unsigned(computer.digRoomAtX), unsigned(computer.digRoomAtY), unsigned(computer.digRoomAtCurrentX),
+                unsigned(computer.digRoomAtCurrentY), unsigned(computer.taskTimeCounter));
+            computer.taskTimeCounter = 0;
+            computer.flags = (computer.flags & 0xD13FFFFF) | 0x11000000; // as giveUpRoute
+        }
+    }
+    if (use.primaryOpponent && !use.memory->development(computer).primary.set) {
+        int primary = attacked;
+        if (primary < 0) {
+            const uint32_t bits = computer.playersAttackedFlags;
+            if (bits && !(bits & (bits - 1)))
+                for (unsigned number = 0; number < attackPlayers; ++number)
+                    if ((bits >> number) & 1) primary = int(number);
+        }
+        if (primary >= 0 && !rivalGone(computer, playerOfNumber(computer, unsigned(primary))))
+            notePrimary(computer, use, unsigned(primary));
+    }
+}

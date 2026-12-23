@@ -57,6 +57,7 @@ add_library(aaocm_core STATIC
         src/search.cpp
         src/wad.cpp
         src/catalog.cpp
+        src/consistency.cpp
         src/names.cpp
         src/local_art.cpp
         src/lang.cpp
@@ -94,6 +95,9 @@ endif()
 
 add_executable(aaocm_tests tests/test_config_manager.cpp)
 target_link_libraries(aaocm_tests PRIVATE aaocm_core advapi32)
+# The logical checks between settings: targeted cases, the supplied profiles and configuration fuzzing.
+add_executable(aaocm_consistency_tests tests/test_consistency.cpp)
+target_link_libraries(aaocm_consistency_tests PRIVATE aaocm_core)
 # Stand-ins for the game, as itself and as a program that needs administrator rights (error 740).
 add_executable(aaocm_game_stub WIN32 tests/stub/game_stub.cpp)
 add_executable(aaocm_game_stub_admin WIN32 tests/stub/game_stub.cpp tests/stub/game_stub_admin.rc)

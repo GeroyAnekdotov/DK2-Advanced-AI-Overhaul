@@ -53,6 +53,9 @@ namespace aao {
     const char *keeperProfileName(unsigned logicalPlayer);
     // The same profile's label as the lobby shows it ("AAO - Normal"); null for any other keeper. For presentation.
     const wchar_t *keeperProfileLabel(unsigned logicalPlayer);
+    // The stored decision state of the keeper with this logical number, as plain values (strategy_view.h). A read
+    // accessor for presentation: it calls no decision function and changes nothing. False without such a player.
+    bool strategyView(unsigned logicalPlayer, strategy::View &view);
     // After the level or the save is loaded, before the match records begin: which keepers AAO plays.
     void designateKeepers(bool loadedFromSave);
     // A keeper of an AAO profile, from the map load to the next one: also before the first tick and after the match has

@@ -8,7 +8,7 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 
 ## Download
 
-**[⬇ Download Advanced AI Overhaul 0.9.7](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.7/DK2_Advanced_AI_Overhaul_0.9.7.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
+**[⬇ Download Advanced AI Overhaul 0.9.8](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
 
 ![The AAO launcher: settings of the AAO - Normal profile](images/launcher.png)
 
@@ -27,27 +27,29 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 Pick a profile for each computer opponent in the Skirmish lobby. Different opponents in one match can use different profiles, and the original computer personalities are still there.
 
 - **AAO - Normal**: the full AAO experience and the one to try first. It plays two actions per game turn, where the original plays one.
-- **AAO - Easy**: AAO's smarter play with a familiar dungeon: the original building order, standard 5×5 rooms and one action per game turn. It only throws Flies out of its dungeon.
+- **AAO - Easy**: AAO's smarter play with a familiar dungeon: the original building order, standard 5×5 rooms and one action per game turn. It only throws Flies out of its dungeon, and it waits for a bigger army before it attacks.
 - **My Keeper**: build your own opponent. It starts out as the original Master Keeper, and you change what you like in the launcher. Resetting it brings back the original behaviour.
+
+In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. After a match the lobby remembers your set-up.
 
 ## The launcher
 
-`Advanced_AI_Overhaul.exe` starts the game and lets you change more than 450 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. The launcher also sets the display mode, window size, resolution and sound.
+`Advanced_AI_Overhaul.exe` starts the game and lets you change more than 450 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. When settings contradict each other so that a Keeper would get stuck, the launcher says so beside them; it never changes them for you. The launcher also sets the display mode, window size, resolution and sound.
 
-Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view and a live overview of every Keeper (F11 shows or hides it), start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
+Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view and a live overview of every Keeper (F11 shows or hides it; F8 opens the Strategy Inspector, which shows what one Keeper is doing and why), start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
 
 **Cheats & Sandbox** gives you the original Dungeon Keeper II cheats for your own single-player games: extra gold and mana, reveal the map, level 10 creatures, unlock rooms, traps, doors and spells, or win the level. Use them right away, put them on Ctrl+Alt hotkeys, or apply them at the start of every match. AAO runs the game's own cheat routine, so the effects are the original ones. Cheats are off unless you switch them on, never work in network games or AI vs AI matches, and do not change the computer Keepers.
 
 ## Installation
 
-1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.7/DK2_Advanced_AI_Overhaul_0.9.7.zip) `DK2_Advanced_AI_Overhaul_0.9.7.zip`.
+1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip) `DK2_Advanced_AI_Overhaul_0.9.8.zip`.
 2. Extract the whole archive into your Dungeon Keeper II folder, where `DKII-DX.exe` is, keeping its folders. Allow it to replace `patch.dll`.
 3. Start `Advanced_AI_Overhaul.exe` and select **Launch game**.
 4. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
 
 If you already use Flame or another mod, back up your game folder first.
 
-**Updating:** extract the new version over the old one and open `Advanced_AI_Overhaul.exe` once. Your settings are kept and backed up. You can also bring settings over from another AAO installation with **More... > Import settings...**.
+**Updating:** extract the new version over the old one and open `Advanced_AI_Overhaul.exe` once. The settings you changed are kept and your earlier file is backed up; settings you never touched take the new version's defaults. You can also bring settings over from another AAO installation with **More... > Import settings...**.
 
 **Uninstalling:** delete `Advanced_AI_Overhaul.exe` and the `AAO` and `flame` folders, then restore the original `patch.dll` from your backup or with GOG Galaxy's Verify / Repair. Keep the `AAO` folder somewhere if you want your settings later.
 
@@ -61,13 +63,13 @@ If you already use Flame or another mod, back up your game folder first.
 
 - Only computer Keepers in Skirmish use AAO. The campaign, My Pet Dungeon and multiplayer keep the original computer players.
 - In AAO - Normal and AAO - Easy the computer does not place traps and doors by itself, and does not cast Sight of Evil, which used up much of its mana. Both can be switched back on in the launcher.
-- In 0.9.7 a Keeper can stop building when the next room costs more gold than it can store. With the supplied AAO - Normal settings this can happen at the Temple until the Keeper has a second Treasury. A Treasury of 20 tiles or more avoids it; see the [release notes](RELEASE_NOTES.md#known-limitation-rooms-that-cost-more-than-the-keeper-can-store). A hotfix (0.9.8) is on its way.
 - My Keeper's "Original" values are the Master Keeper's. A map that gives its computer players other values may play differently.
 - The game's menus only work reliably at 640 × 480, so the launcher offers no larger menu size. The gameplay resolution is up to you.
 - The recommended maximum full screen resolution is **1920 × 1440** (4:3), the highest we tested that shows the whole interface. Above it the bottom of the in-game panel is partly cut off. 4K (3840 × 2160) starts, but is not stable: the game can crash during play in Flame's software renderer, whose texture cache runs out. This happens with Flame alone as well.
 - If Windows is set to run the game as administrator, the launcher asks for the rights with the usual Windows prompt when it starts the game.
 - GOG Galaxy's Verify / Repair restores the game's own `patch.dll`, which turns AAO off until you extract the archive again.
-- Some plans in progress are not stored in saved games. After loading, the Keeper simply starts them again.
+- Saved games: beside each save AAO writes a small file, `<save file>.aao`, with its Keepers' plans; the save itself is not changed. Copy, rename or delete the two together. Without that file the save still loads, and the Keepers work their plans out again from what they see. With AAO installed, loading a save no longer resets the computer opponents, as the original game does.
+- Team mates do not plan attacks together yet, and AAO is not used in multiplayer.
 - AAO has been tested on a limited set of Skirmish maps, so results on other maps may differ.
 
 ## Feedback and bug reports
@@ -89,7 +91,7 @@ A short form asks for the details that help, such as the AAO version and the map
 
 ## Credits
 
-Created and maintained by GeroyAnekdotov. Built on [Flame](https://github.com/DiaLight/Flame) by DiaLight. Dungeon Keeper II was made by Bullfrog Productions and published by Electronic Arts.
+Created and maintained by GeroyAnekdotov. Built on [Flame](https://github.com/DiaLight/Flame) by DiaLight. The choice of the Keeper colour in Skirmish follows the findings of [justMORTISS](https://github.com/justMORTISS/Flame), who shared them for this mod. Dungeon Keeper II was made by Bullfrog Productions and published by Electronic Arts.
 
 Advanced AI Overhaul is a free, non-commercial, fan-made modification for Dungeon Keeper II. Original Dungeon Keeper II artwork, graphics and World Editor icons are credited to Bullfrog Productions and Electronic Arts. All rights remain with their respective copyright holders.
 

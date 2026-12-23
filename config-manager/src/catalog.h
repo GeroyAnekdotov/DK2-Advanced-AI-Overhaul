@@ -68,6 +68,7 @@ namespace aaocm {
         std::string summary;     // one sentence: what it controls
         std::string details;     // the tooltip: how changing it plays, dependencies, limits
         std::string unit;        // "tiles", "creatures", "ticks", "%", "gold", "level", ...
+        int tickScale = 0;       // game ticks per step of the value: 1 ("ticks"), 4 ("x4 ticks"); 0: no time in ticks
         std::string nativeText;  // what "Original" means, when the schema alone cannot say it
         std::vector<std::string> choices; // display names of a number that is a choice (0..n-1), or of a choice entry
         int dependsOn = -1;      // the entry whose "off" makes this one inactive
@@ -89,6 +90,14 @@ namespace aaocm {
     const GroupInfo *findGroup(const std::string &key);
     const std::vector<SettingInfo> &settings();
     const SettingInfo &settingInfo(EntryId id);
+
+    // Game time: the game runs four ticks per second at normal speed.
+    inline constexpr int ticksPerSecond = 4;
+    // The seconds of `ticks` game ticks: "25", "7.5", "0.25".
+    std::string secondsText(long long ticks);
+    // The unit of `number` as the window shows it: "1 tiles" reads "tile", and a value counted in game ticks is followed
+    // by its game time, "ticks (25 s)".
+    std::string unitText(const SettingInfo &setting, int number);
 
     // The page a setting is edited on: its group's page for an everyday setting, the Advanced page otherwise.
     Page editingPage(const SettingInfo &setting);

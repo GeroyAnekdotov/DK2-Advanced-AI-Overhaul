@@ -87,6 +87,7 @@ namespace aao {
     void emitCheatEvent(unsigned player, unsigned tick, const char *fields);
     // Developer-only AI vs AI mode: setup, the stock keeper's first tick, observer refusals, summary.
     void emitAiVsAiEvent(unsigned keeper, unsigned tick, const char *fields);
+    void emitSkirmishSetupEvent(unsigned keeper, unsigned tick, const char *fields);
     void observeOriginalGoldUntag(const dk2::MyComputerPlayer &computer, unsigned task,
                                   unsigned x, unsigned y, int handlerResult);
     void observeGoldGate(const dk2::MyComputerPlayer &computer, int phase, bool searchAllowed, bool aaoOwnsSearch);

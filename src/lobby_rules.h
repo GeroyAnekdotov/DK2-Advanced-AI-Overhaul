@@ -19,9 +19,10 @@ namespace aao::lobby {
     constexpr int original = -1;
     constexpr int unset = -2; // not touched since the slot was filled: the launcher's designated keeper then decides
 
-    // The position of the AAO profile the slot plays with, or `original`. `count`: the offered profiles, 0 when AAO is
-    // not offered. The launcher's keeper gets the launcher's profile, `launcherPosition`, or the first one when that is
-    // not an offered position.
+    // The position of the AAO profile the slot (a row of the lobby) plays with, or `original`. `count`: the offered
+    // profiles, 0 when AAO is not offered. The launcher's keeper, the row `designatedKeeper` less firstKeeper, gets
+    // the launcher's profile, `launcherPosition`, or the first one when that is not an offered position; the row
+    // keeps it on whichever seat (colour) it sits.
     constexpr int played(int choice, unsigned slot, unsigned designatedKeeper, unsigned count, int launcherPosition = 0) {
         if (!count) return original;
         if (choice == unset) {

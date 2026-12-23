@@ -60,8 +60,8 @@ gold_search_threshold = "native"
 # Values: 1 to 16 actions. "native" = original: 1 action.
 actions_per_tick = "native"
 
-# Maximum Imps. The most Imps the Keeper creates. A map that sets a smaller limit keeps its own. More Imps cost more
-#   mana. Set to 0 to stop creating Imps.
+# Maximum Imps. Limits the number of Imps the Keeper creates. A lower limit set by the map takes priority. More Imps
+#   cost more mana. Set to 0 to stop creating Imps.
 # Values: 0 to 255 Imps. "native" = original: 20 Imps.
 max_imps = "native"
 
@@ -173,15 +173,16 @@ plan_resumed_tunnels = "native"
 # Values: true or false. "native" = original: Off.
 resume_first_tunnel = "native"
 
-# One enemy at a time. Attack one rival until it is defeated. Do not dig attack tunnels towards other rivals meanwhile.
-#   The rival of the first attack becomes the main enemy. Attacks by other rivals on remote territory are accepted while
-#   the offensive runs; the main dungeon is still defended.
+# One enemy at a time. Focus attacks on one enemy at a time. The first attacked Keeper becomes the main enemy. The
+#   Keeper does not dig new or resume stored attack tunnels towards other enemies while that target remains active. The
+#   target changes if defeated, no longer hostile or unreachable for the configured time. The dungeon is still defended.
 # Values: true or false. "native" = original: Off.
 primary_opponent = "native"
 
-# Change the enemy after no progress for. Choose another enemy when attacks against the main enemy make no progress for
-#   this long. Digging, bridge building and fighting count as progress. Time spent not ready to attack does not count.
-# Values: 600 to 100000 ticks. "native" = original: 3600 ticks. Needs [attack] primary_opponent.
+# Change enemy after no progress for. Sets how long the Keeper pursues the main enemy without progress before choosing
+#   another target. Digging, building bridges, advancing and fighting count as progress. Time spent waiting until the
+#   army is ready to attack does not count.
+# Values: 600 to 100000 ticks. "native" = original: 3600 ticks (900 s). Needs [attack] primary_opponent.
 primary_unreachable_ticks = "native"
 
 
@@ -217,7 +218,7 @@ muster_percent = "native"
 
 # Maximum gathering time. Cast Call to Arms after this delay even if the full army has not arrived. 0 casts without
 #   waiting.
-# Values: 0 to 10000 ticks. "native" = original: 240 ticks. Needs [attack.army] enabled.
+# Values: 0 to 10000 ticks. "native" = original: 240 ticks (60 s). Needs [attack.army] enabled.
 muster_limit_ticks = "native"
 
 # Send reinforcements. Keep bringing fighters to the current frontline during an attack. Applies with or without Call to
@@ -226,7 +227,7 @@ muster_limit_ticks = "native"
 reinforce = "native"
 
 # Fighter drop cooldown. Wait this long before lifting the same fighter again after a drop at the front.
-# Values: 60 to 100000 ticks. "native" = original: 300 ticks. Needs [attack.army] enabled.
+# Values: 60 to 100000 ticks. "native" = original: 300 ticks (75 s). Needs [attack.army] enabled.
 redeploy_ticks = "native"
 
 # Attack without Call to Arms. Deploy the army by hand even when Call to Arms is unavailable. Requires leading the army
@@ -236,7 +237,7 @@ without_call_to_arms = "native"
 
 # Retry idle army drops after. Without Call to Arms, drop an idle fighter at the front again after this delay. Subject
 #   to the operation's contact and retry rules.
-# Values: 30 to 10000 ticks. "native" = original: 120 ticks. Needs [attack.army] without_call_to_arms.
+# Values: 30 to 10000 ticks. "native" = original: 120 ticks (30 s). Needs [attack.army] without_call_to_arms.
 hand_redeploy_ticks = "native"
 
 # Frontline distance. Set how far behind the frontline a drop point may be. Nearby fighters walk the remaining distance.
@@ -246,17 +247,20 @@ front_tiles = "native"
 
 # Keep Call to Arms during attacks. Prevent the normal timer from removing the attack’s Call to Arms during combat
 #   before this time. With frontline deployment, the banner is placed at the first fight. It stays while the army fights
-#   nearby enemies, doors or traps and moves forward as the army advances. 0 uses the normal timer.
-# Values: 0 to 100000 ticks. "native" = original: 2400 ticks. Needs [attack.army] enabled.
+#   nearby enemies, doors or traps and moves forward as the army advances. For attacks using Call to Arms, 0 uses the
+#   normal timer. For attacks without Call to Arms, 0 ends the attack immediately.
+# Values: 0 to 100000 ticks. "native" = original: 2400 ticks (600 s). Needs [attack.army] enabled.
 call_to_arms_hold_ticks = "native"
 
-# Carry survivors home. Return surviving fighters outside owned land to the Lair after combat. Off: they walk home. A
-#   retreat always carries them home.
+# Carry survivors home. Carry surviving fighters back to the dungeon after combat. Off: survivors walk home; a retreat
+#   always carries them home. Normally, the Keeper carries fighters from outside its territory. With creature welfare
+#   enabled, it also carries survivors on its own land outside the home area and drops them at food, gold or a Lair as
+#   needed.
 # Values: true or false. "native" = original: On. Needs [attack.army] enabled.
 return_after_combat = "native"
 
 # Survivor collection time limit. Stop collecting survivors after this much time.
-# Values: 60 to 100000 ticks. "native" = original: 600 ticks. Needs [attack.army] return_after_combat.
+# Values: 60 to 100000 ticks. "native" = original: 600 ticks (150 s). Needs [attack.army] return_after_combat.
 return_limit_ticks = "native"
 
 # No-contact attack limit. End an attack if no fighter has engaged an enemy for this long. Applies with or without Call
@@ -300,7 +304,7 @@ call_to_arms_value = "native"
 
 # Call to Arms duration. Sets how long Call to Arms lasts before its timer removes it. Other conditions may remove it
 #   sooner.
-# Values: 0 to 65535 ticks. "native" = original: 240 ticks.
+# Values: 0 to 65535 ticks. "native" = original: 240 ticks (60 s).
 remove_call_to_arms_after = "native"
 
 # Retry Call to Arms removal. Try removing Call to Arms again if it is still active after this delay.
@@ -339,9 +343,9 @@ response_to_threat_fix = "native"
 # Values: true or false. "native" = original: On.
 blocking_response_to_threat_fix = "native"
 
-# Home area during an attack. While attacking the main enemy, defend only this area around the Dungeon Heart. Losses of
-#   remote territory are accepted. Creatures at home answer threats here; attacking fighters are called back only when
-#   the Heart itself is threatened.
+# Home area during an attack. Sets the area around the Dungeon Heart to defend during an attack on the main enemy.
+#   Threats beyond this area are ignored unless they are at the active attack front. Creatures at home defend the area;
+#   fighters from the attacking army are called back only for threats within 8 tiles of the Heart.
 # Values: 4 to 128 tiles. "native" = original: 20 tiles. Needs [attack] primary_opponent.
 home_radius_tiles = "native"
 
@@ -414,7 +418,7 @@ guard_room = "native"
 
 # Task time limit. Give up a room, mining or expansion task if it takes too long. Higher values allow longer tasks but
 #   can delay other plans.
-# Values: 100 to 100000 ticks. "native" = original: 1680 ticks.
+# Values: 100 to 100000 ticks. "native" = original: 1680 ticks (420 s).
 task_timeout_ticks = "native"
 
 # Training check chance. Chance each tick to check army readiness and send creatures to training. 0 disables this check,
@@ -499,8 +503,8 @@ make_happy = "native"
 # ======================================================================================================================
 [spells]
 
-# Allow healing Imps. Allow the Keeper to cast Heal on wounded Imps. Healing of other creatures and prisoners is not
-#   affected.
+# Allow healing Imps. Allow the Keeper to cast Heal on wounded Imps. Does not change healing of other creatures or
+#   prisoners.
 # Values: true or false. "native" = original: On.
 heal_imps = "native"
 
@@ -775,6 +779,14 @@ initial_tiles_percent = "native"
 # Values: true or false. "native" = original: On.
 free_room_tiles = "native"
 
+# Prevent gold storage deadlocks. Build or enlarge the Treasury when the next room needs more starting gold than the
+#   Keeper can store. If there is no Treasury, build it first; if needed, start it at a smaller size. Otherwise enlarge
+#   the Treasury before returning to the building order. A room that cannot be made affordable is skipped and
+#   reconsidered later. This does not depend on “Expand on creature request”, does not create gold or change room costs,
+#   and does not change ordinary waiting for gold.
+# Values: true or false. "native" = original: Off.
+storage_recovery = "native"
+
 
 # ======================================================================================================================
 # [rooms.priority]
@@ -819,10 +831,10 @@ allowed_expansion_requests = "native"
 # Values: true or false. "native" = original: Off.
 combat_pit_first = "native"
 
-# Pair melee fighters in the Combat Pit. Place melee fighters in the Combat Pit in pairs and ranged fighters as far away
-#   from them as possible. A melee fighter without a melee partner waits outside. Ranged fighters may spar with anyone.
-#   A melee fighter that ends up fighting a ranged one is taken out for a while. In a very small Combat Pit the original
-#   placement is used.
+# Pair melee fighters in the Combat Pit. Place melee fighters in pairs and place ranged fighters as far from them as
+#   possible in the Combat Pit. A melee fighter waits outside if no partner is available. Ranged fighters may spar with
+#   anyone. A melee fighter that ends up sparring with a ranged fighter is temporarily carried out. Very small Combat
+#   Pits use the original placement.
 # Values: true or false. "native" = original: Off.
 combat_pit_pairs = "native"
 
@@ -855,7 +867,7 @@ train_to_level = "native"
 objectives = "native"
 
 # Expansion check interval. Sets how often the Keeper checks expansion goals. Room planning continues between checks.
-# Values: 30 to 100000 ticks. "native" = original: 300 ticks.
+# Values: 30 to 100000 ticks. "native" = original: 300 ticks (75 s).
 check_interval_ticks = "native"
 
 # Portal search distance. Pursue neutral Portals within this distance of the nearest owned room.
@@ -875,12 +887,12 @@ infinite_gold_deposits = "native"
 mana_vault_max_distance = "native"
 
 # Retry failed goals after. Wait this long before retrying a failed expansion goal.
-# Values: 60 to 1000000 ticks. "native" = original: 2400 ticks.
+# Values: 60 to 1000000 ticks. "native" = original: 2400 ticks (600 s).
 retry_ticks = "native"
 
 # Route progress limit. Give up a route that makes no progress for this long. Expansion and attack routes. Digging,
 #   bridging and walking forward count as progress.
-# Values: 60 to 1000000 ticks. "native" = original: 1200 ticks.
+# Values: 60 to 1000000 ticks. "native" = original: 1200 ticks (300 s).
 stall_ticks = "native"
 
 # Rooms before more Portals. Require the listed rooms before claiming additional Portals. Unavailable rooms are skipped.
@@ -1395,8 +1407,8 @@ plot_stall_ticks = "native"
 # Values: 1 to 60 tiles. "native" = original: nearby sites only.
 extended_connection_tiles = "native"
 
-# Open walls around the Heart. Let routes to gold, building sites and objectives open a one-tile passage through the
-#   Keeper's own Heart walls. Existing ways are preferred.
+# Open walls around the Heart. Allow a one-tile passage through the Keeper’s own walls around the Dungeon Heart when
+#   needed. Prefer existing routes.
 # Values: true or false. "native" = original: Off.
 open_heart_ring = "native"
 
@@ -1451,12 +1463,14 @@ always = "native"
 
 # Expulsion check interval. Sets how often the Keeper looks for unwanted creatures. Lower values allow unwanted
 #   creatures to be expelled sooner.
-# Values: 10 to 100000 ticks. "native" = original: 30 ticks.
+# Values: 10 to 100000 ticks. "native" = original: 30 ticks (7.5 s).
 check_interval_ticks = "native"
 
-# Time between removals. After a creature is removed, wait this long or until a new creature arrives. Applies to the
-#   Portal and the Temple, so the army can replenish between removals. An offering that completes a recipe does not
-#   wait. 0 removes the wait.
+# Time between removals. Sets the wait between creature removals and between separate Temple exchanges. After an
+#   expulsion or unwanted creature sacrifice, wait this long or until the army returns to its previous size, whichever
+#   comes first. The first removal and offerings that can continue or complete an available recipe do not wait. A new
+#   Exchange only recipe waits this long after the previous exchange’s last offering, even if the army has replenished.
+#   Offerings within the same recipe do not wait for this interval. Set to 0 for no wait.
 # Values: 0 to 100000 ticks. "native" = original: no wait.
 replenish_ticks = "native"
 
@@ -1835,220 +1849,263 @@ elite_dark_angel = "native"
 
 # ======================================================================================================================
 # [creatures.sacrifice]
-# Unwanted creatures once the keeper has a Temple its creatures can reach: a type that an enabled recipe uses is offered
-# in the Temple, any other leaves through the Portal. Creatures are offered one at a time, the lowest level first; a
-# complete recipe is not needed.
+# The creature rules once the keeper has a Temple its creatures can reach. A type of `always` is removed completely; a
+# type with a maximum is kept up to that number. A removed creature of a type that an enabled recipe uses is offered in
+# the Temple, one at a time, the lowest level first, whether or not the recipe can be completed; any other leaves
+# through the Portal. A type of `exchange_only` is never removed: its creatures are offered only when an enabled recipe
+# can be completed now (the other creatures at hand, the spells researched, allowed and within the keeper's mana).
 # ======================================================================================================================
 [creatures.sacrifice]
 
-# Enable Temple sacrifices. With a working Temple, offer unwanted creatures there to obtain the creatures of the enabled
-#   recipes. Offers creatures on the Temple's pool and keeper spells at no mana cost, as a player can. The Keeper does
-#   not wait for a complete recipe: it offers what it has, taking the Temple's earlier offerings into account.
+# Enable Temple sacrifices. Use the After the Temple rules and enabled recipes when the Keeper has a working, reachable
+#   Temple. Off: the Before the Temple rules always apply. On: the Keeper uses the creature modes and offers ingredients
+#   in recipe order, taking previous offerings into account. Unwanted creatures may be sacrificed without a reward.
+#   Exchange only creatures are offered only when all remaining recipe ingredients are available. Spell offerings
+#   require sufficient current mana, but do not spend it.
 # Values: true or false. "native" = original: Off.
 enabled = "native"
 
-# Always unwanted. Choose creature types the Keeper does not want once it has a working Temple. Types an enabled recipe
-#   can use are offered in the Temple. Other types leave through the Portal.
+# Creatures set to Remove. Creature types to remove while the Keeper has a working Temple. Select Remove in the creature
+#   table. If an enabled recipe uses the type, the Keeper offers it in the Temple even when the recipe cannot currently
+#   be completed. Otherwise it is expelled through the Portal.
 # Values: an ordered list of creature names. "native" = original: none. Needs [creatures.sacrifice] enabled.
 always = "native"
 
-# Highest level offered. Creatures above this level are never offered. They are not expelled through the Portal either
-#   when an enabled recipe uses their type.
+# Creatures set to Exchange only. Creature types to sacrifice only when an enabled recipe can currently be completed.
+#   Select Exchange only in the creature table. Keep at least protects the specified number of the strongest creatures
+#   of that type. All remaining ingredients must be available, including researched and permitted spells with enough
+#   current mana. The Keeper checks the remaining requirements before every offering. While these rules apply, Exchange
+#   only creatures are never expelled through the Portal and remain available for training, research, work and combat
+#   when no exchange is possible. An exchange may still be interrupted if conditions change after an offering.
+# Values: an ordered list of creature names. "native" = original: none. Needs [creatures.sacrifice] enabled.
+exchange_only = "native"
+
+# Highest level offered. Protect creatures above this level from Temple sacrifices. Applies to all creature modes.
+#   Unwanted creatures of a type used by an enabled recipe are also protected from Portal expulsion above this level
+#   while the After the Temple rules apply.
 # Values: 1 to 10 level. "native" = original: 10 level. Needs [creatures.sacrifice] enabled.
 maximum_level = "native"
 
 
 # ======================================================================================================================
 # [creatures.sacrifice.maximum]
-# The largest number of creatures of a type the keeper keeps once it has a Temple. "native": no maximum.
+# For a type the keeper keeps: the largest number it keeps once it has a Temple ("native": no maximum). For a type of
+# `exchange_only`: the number of creatures that are never exchanged ("native": none).
 # ======================================================================================================================
 [creatures.sacrifice.maximum]
 
-# Bile Demon: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Bile Demon: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 bile_demon = "native"
 
-# Mistress: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Mistress: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 mistress = "native"
 
-# Warlock: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Warlock: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 warlock = "native"
 
-# Dark Elf: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Dark Elf: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 dark_elf = "native"
 
-# Goblin: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Goblin: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 goblin = "native"
 
-# Vampire: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Vampire: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 vampire = "native"
 
-# Skeleton: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Skeleton: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 skeleton = "native"
 
-# Troll: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Troll: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least the
+#   selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 troll = "native"
 
-# Salamander: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Salamander: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 salamander = "native"
 
-# Firefly: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Firefly: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least
+#   the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 firefly = "native"
 
-# Black Knight: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Black Knight: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 black_knight = "native"
 
-# Dark Angel: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Dark Angel: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 dark_angel = "native"
 
-# Rogue: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Rogue: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at least the
+#   selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 rogue = "native"
 
-# Maiden of the Nest: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Maiden of the Nest: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect
+#   at least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 maiden_of_the_nest = "native"
 
-# Elite Firefly: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Firefly: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_firefly = "native"
 
-# Elite Goblin: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Goblin: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_goblin = "native"
 
-# Elite Warlock: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Warlock: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_warlock = "native"
 
-# Elite Troll: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Troll: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_troll = "native"
 
-# Elite Dark Elf: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Dark Elf: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_dark_elf = "native"
 
-# Elite Skeleton: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Skeleton: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_skeleton = "native"
 
-# Elite Mistress: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Mistress: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_mistress = "native"
 
-# Elite Salamander: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Salamander: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect
+#   at least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_salamander = "native"
 
-# Elite Rogue: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Rogue: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_rogue = "native"
 
-# Elite Bile Demon: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Bile Demon: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect
+#   at least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_bile_demon = "native"
 
-# Elite Vampire: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Vampire: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect at
+#   least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_vampire = "native"
 
-# Elite Black Knight: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Black Knight: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect
+#   at least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_black_knight = "native"
 
-# Elite Dark Angel: maximum. With a working Temple, creatures of this type above this number are unwanted.
+# Elite Dark Angel: maximum / Keep at least. Keep: remove creatures above the selected maximum. Exchange only: protect
+#   at least the selected number from exchange. Remove: no quantity limit applies.
 # Values: 1 to 200 creatures. "native" = original: no limit. Needs [creatures.sacrifice] enabled.
 elite_dark_angel = "native"
 
 
 # ======================================================================================================================
 # [creatures.sacrifice.recipes]
-# The Temple's recipes the keeper may complete, named by the creature each gives. Only creatures that the rules above no
-# longer want are offered.
+# The Temple's recipes the keeper may complete, named by the creature each gives. Only removed creatures and those of
+# `exchange_only` are offered.
 # ======================================================================================================================
 [creatures.sacrifice.recipes]
 
-# Bile Demon. Offer Vampire + Vampire in the Temple to receive a Bile Demon.
+# Bile Demon. Offer two Vampires in the Temple to receive a Bile Demon.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 bile_demon = "native"
 
-# Warlock. Offer Troll + Troll in the Temple to receive a Warlock.
+# Warlock. Offer two Trolls in the Temple to receive a Warlock.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 warlock = "native"
 
-# Mistress. Offer Salamander + Salamander in the Temple to receive a Mistress.
+# Mistress. Offer two Salamanders in the Temple to receive a Mistress.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 mistress = "native"
 
-# Troll. Offer Dark Elf + Dark Elf in the Temple to receive a Troll.
+# Troll. Offer two Dark Elves in the Temple to receive a Troll.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 troll = "native"
 
-# Goblin. Offer Warlock + Warlock in the Temple to receive a Goblin.
+# Goblin. Offer two Warlocks in the Temple to receive a Goblin.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 goblin = "native"
 
-# Salamander. Offer Rogue + Rogue in the Temple to receive a Salamander.
+# Salamander. Offer two Rogues in the Temple to receive a Salamander.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 salamander = "native"
 
-# Dark Elf. Offer Skeleton + Skeleton + Firefly in the Temple to receive a Dark Elf.
+# Dark Elf. Offer two Skeletons, then a Firefly, in the Temple to receive a Dark Elf.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 dark_elf = "native"
 
-# Vampire. Offer Black Knight + Black Knight in the Temple to receive a Vampire.
+# Vampire. Offer two Black Knights in the Temple to receive a Vampire.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 vampire = "native"
 
-# Rogue. Offer Bile Demon + Bile Demon in the Temple to receive a Rogue.
+# Rogue. Offer two Bile Demons in the Temple to receive a Rogue.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 rogue = "native"
 
-# Skeleton. Offer Mistress + Mistress in the Temple to receive a Skeleton.
+# Skeleton. Offer two Mistresses in the Temple to receive a Skeleton.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 skeleton = "native"
 
-# Knight. Offer Black Knight + spell Turncoat in the Temple to receive a Knight.
+# Knight. Offer a Black Knight, then the Turncoat spell, in the Temple to receive a Knight.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 knight = "native"
 
-# Dwarf. Offer Goblin + spell Create Imp in the Temple to receive a Dwarf.
+# Dwarf. Offer a Goblin, then the Create Imp spell, in the Temple to receive a Dwarf.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 dwarf = "native"
 
-# Giant. Offer Bile Demon + Salamander + spell Tremor in the Temple to receive a Giant.
+# Giant. Offer a Bile Demon, a Salamander and then the Tremor spell in the Temple to receive a Giant.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 giant = "native"
 
-# Wizard. Offer Warlock + spell Inferno in the Temple to receive a Wizard.
+# Wizard. Offer a Warlock, then the Inferno spell, in the Temple to receive a Wizard.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 wizard = "native"
 
-# Elven Archer. Offer Dark Elf + spell Sight of Evil in the Temple to receive an Elven Archer.
+# Elven Archer. Offer a Dark Elf, then the Sight of Evil spell, in the Temple to receive an Elven Archer.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 elven_archer = "native"
 
-# Thief. Offer Mistress + spell Create Gold in the Temple to receive a Thief.
+# Thief. Offer a Mistress, then the Create Gold spell, in the Temple to receive a Thief.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 thief = "native"
 
-# Fairy. Offer Mistress + Firefly + spell Thunderbolt in the Temple to receive a Fairy.
+# Fairy. Offer a Mistress, a Firefly and then the Thunderbolt spell in the Temple to receive a Fairy.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 fairy = "native"
 
-# Guard. Offer Rogue + Dark Elf + spell Call to Arms in the Temple to receive a Guard.
+# Guard. Offer a Rogue, a Dark Elf and then the Call to Arms spell in the Temple to receive a Guard.
 # Values: true or false. "native" = original: Off. Needs [creatures.sacrifice] enabled.
 guard = "native"
 
@@ -2073,7 +2130,7 @@ during_combat = "native"
 imps_per_creature = "native"
 
 # Rescue retry delay. Send another Imp if the creature is still waiting after this long.
-# Values: 30 to 10000 ticks. "native" = original: 120 ticks. Needs [creatures.rescue] enabled.
+# Values: 30 to 10000 ticks. "native" = original: 120 ticks (30 s). Needs [creatures.rescue] enabled.
 retry_ticks = "native"
 
 # Imps reserved for work. Keep at least this many Imps free for normal work instead of rescue.
@@ -2096,14 +2153,15 @@ max_distance_tiles = "native"
 # Values: true or false. "native" = original: Off.
 conversion_priorities = "native"
 
-# Kill unwanted prisoners for the Graveyard. With a working Graveyard, slap prisoners marked Never convert to death in
-#   the Prison. Bodies carried to the Graveyard can produce a Vampire. Without a Graveyard these prisoners stay in the
-#   Prison, where most of them starve and become Skeletons.
+# Kill unwanted prisoners for the Graveyard. With a working, reachable Graveyard, kill prisoners set to Never convert by
+#   slapping them in the Prison. Only creatures that leave a body are killed this way. Their bodies can be carried to
+#   the Graveyard to produce Vampires. Without a Graveyard, or for creatures that leave no body, prisoners remain in the
+#   Prison and can become Skeletons when they starve.
 # Values: true or false. "native" = original: Off. Needs [prisoners] conversion_priorities.
 kill_unwanted = "native"
 
-# Heal tortured prisoners. Cast Heal on prisoners being converted in the Torture Chamber, the highest conversion
-#   priority first. Every category except Never convert is healed. Requires Heal to be researched and available.
+# Heal prisoners being converted. Cast Heal on prisoners being converted in the Torture Chamber, in order of conversion
+#   priority. Prisoners set to Never convert are not healed. Heal must be researched and available.
 # Values: true or false. "native" = original: Off.
 heal_tortured = "native"
 
@@ -2307,7 +2365,7 @@ defence_steps = "native"
 minimum_health_percent = "native"
 
 # Reinforcement delay. Send another fighter after the obstacle has taken no damage for this long.
-# Values: 60 to 100000 ticks. "native" = original: 480 ticks. Needs [expansion.door_breach] enabled.
+# Values: 60 to 100000 ticks. "native" = original: 480 ticks (120 s). Needs [expansion.door_breach] enabled.
 engage_ticks = "native"
 
 # Reinforcement attempts. Sets how many times another fighter may be sent if an obstacle takes no damage.
@@ -2315,7 +2373,7 @@ engage_ticks = "native"
 escalations = "native"
 
 # Breach time limit. Limits how long the Keeper attempts to break through one obstacle.
-# Values: 120 to 1000000 ticks. "native" = original: 2880 ticks. Needs [expansion.door_breach] enabled.
+# Values: 120 to 1000000 ticks. "native" = original: 2880 ticks (720 s). Needs [expansion.door_breach] enabled.
 limit_ticks = "native"
 
 # Call to Arms at obstacles. Try Call to Arms beside the obstacle after the last reinforcement fails. Requires the spell
@@ -2366,13 +2424,13 @@ retreat_after_losses = "native"
 
 # Retreat collection time limit. Stop carrying retreating fighters home after this long. Fighters still in combat are
 #   carried home too.
-# Values: 60 to 100000 ticks. "native" = original: 480 ticks. Needs [operations.retreat] retreat.
+# Values: 60 to 100000 ticks. "native" = original: 480 ticks (120 s). Needs [operations.retreat] retreat.
 retreat_limit_ticks = "native"
 
 # Attack delay after retreat. Wait this long before starting another attack after a retreat. Defence continues. After
 #   this delay, attack the same Keeper again only when the army is strong enough for the defence that defeated it.
 #   Bridges, tunnels and claimed ground are kept.
-# Values: 60 to 1000000 ticks. "native" = original: 2880 ticks. Needs [operations.retreat] retreat.
+# Values: 60 to 1000000 ticks. "native" = original: 2880 ticks (720 s). Needs [operations.retreat] retreat.
 retreat_hold_ticks = "native"
 
 
@@ -2450,7 +2508,7 @@ range_margin_tiles = "native"
 
 # Remember enemy firing positions. Keep recently seen firing positions marked as dangerous for this long. 0 uses only
 #   current enemy positions.
-# Values: 0 to 20000 ticks. "native" = original: 1800 ticks. Needs [economy.infinite_gold_cover] enabled.
+# Values: 0 to 20000 ticks. "native" = original: 1800 ticks (450 s). Needs [economy.infinite_gold_cover] enabled.
 memory_ticks = "native"
 
 
@@ -2474,7 +2532,7 @@ sell_neutral = "native"
 keep_gold_treasury = "native"
 
 # Captured room check interval. Sets how often the Keeper looks for newly captured rooms to sell.
-# Values: 10 to 10000 ticks. "native" = original: 30 ticks.
+# Values: 10 to 10000 ticks. "native" = original: 30 ticks (7.5 s).
 check_interval_ticks = "native"
 
 
@@ -2516,7 +2574,7 @@ required_rooms = "native"
 
 # Research stall limit. If no research is completed for this long, let researchers return to training until progress
 #   resumes.
-# Values: 240 to 100000 ticks. "native" = original: 4800 ticks. Needs [training.research] enabled.
+# Values: 240 to 100000 ticks. "native" = original: 4800 ticks (1200 s). Needs [training.research] enabled.
 stall_ticks = "native"
 
 
@@ -2600,7 +2658,7 @@ crossing_value = "native"
 
 # Outpost check interval. Sets how often the Keeper looks for missing support rooms and retries strategic Guard Room
 #   sites.
-# Values: 30 to 100000 ticks. "native" = original: 480 ticks. Needs [defence.guard_room] strategic_placement.
+# Values: 30 to 100000 ticks. "native" = original: 480 ticks (120 s). Needs [defence.guard_room] strategic_placement.
 check_interval_ticks = "native"
 
 
@@ -2621,11 +2679,11 @@ restore_damaged = "native"
 expand_undersized = "native"
 
 # Room upkeep check interval. Sets how often the Keeper checks for damaged or undersized rooms.
-# Values: 30 to 100000 ticks. "native" = original: 240 ticks.
+# Values: 30 to 100000 ticks. "native" = original: 240 ticks (60 s).
 check_interval_ticks = "native"
 
 # Repair delay. Wait this long after the last room tile was lost before rebuilding.
-# Values: 0 to 100000 ticks. "native" = original: 600 ticks. Needs [rooms.upkeep] restore_damaged.
+# Values: 0 to 100000 ticks. "native" = original: 600 ticks (150 s). Needs [rooms.upkeep] restore_damaged.
 quiet_ticks = "native"
 
 # Room repair safety distance. Pause room repair and expansion while hostile fighters are this close.
@@ -2649,34 +2707,37 @@ prefer_combat_pit = "native"
 
 # Maximum wait for required rooms. Stop waiting for missing required rooms after this long. The timer starts when a
 #   check first finds a required room missing. When it expires, automatic room expansion can continue without that room.
-# Values: 60 to 1000000 ticks. "native" = original: 2400 ticks. Needs [rooms.upkeep] expand_undersized.
+# Values: 60 to 1000000 ticks. "native" = original: 2400 ticks (600 s). Needs [rooms.upkeep] expand_undersized.
 required_rooms_wait_ticks = "native"
 
-# Rebuild destroyed rooms. Build a room lost completely again, at its old place when that ground is still the Keeper's,
-#   reachable and safe, otherwise elsewhere after a while. Only while the room type has fewer tiles than before the
-#   loss. Lair, Hatchery and Treasury go first. A remote Treasury is rebuilt only at its old place.
+# Rebuild destroyed rooms. Rebuild rooms completely destroyed, at their original site or elsewhere if still needed.
+#   Reuse the original site if it is owned, reachable and safe. Otherwise choose a new site after the rebuild delay.
+#   Lair, Hatchery and Treasury take priority. Remote Treasuries are rebuilt only at their original site; rooms
+#   deliberately sold are not restored.
 # Values: true or false. "native" = original: Off.
 rebuild_destroyed = "native"
 
-# Remove unnecessary bridges. Sell the Keeper's bridges that no longer lead anywhere useful. A bridge stays while it
-#   leads to land, rooms, gold, an active goal or an enemy, or saves creatures a long way round.
+# Sell unnecessary bridges. Sell bridges, or unused sections of bridges, that the Keeper no longer needs. Keep bridges
+#   needed to reach rooms, territory, gold, enemies or planned objectives, or to avoid a long detour. Do not sell during
+#   an active attack or route, near hostile fighters or with creatures on or beside the bridge.
 # Values: true or false. "native" = original: Off.
 dispose_bridges = "native"
 
-# Restore access to cut-off rooms. Dig, bridge or break through to a room the creatures can no longer reach. A Treasury
-#   the Imps still reach is not cut off. A cut-off room is never the start of a new route. Two attempts at most.
+# Restore access to cut-off rooms. Dig, build bridges or break through obstacles to reconnect unreachable rooms. A
+#   Treasury is not considered isolated if Imps can still reach it. The Keeper makes at most two attempts and does not
+#   start new routes from isolated rooms.
 # Values: true or false. "native" = original: Off.
 restore_access = "native"
 
-# Rebuild cut-off rooms elsewhere. When access to a room of these types cannot be restored, build one in the connected
-#   dungeon. Only if the type is needed there: fewer tiles than one room of its configured size, a Lair too small for
-#   the creatures, or Treasuries too small for the gold. Portals are never rebuilt.
+# Rebuild cut-off rooms elsewhere. Rebuild the selected room types in the connected dungeon if access cannot be
+#   restored. Rebuild only when the room type is still needed: for its configured size, enough Lair space or enough gold
+#   storage. Portals cannot be rebuilt.
 # Values: a list of room names. "native" = original: none.
 rebuild_isolated = "native"
 
-# Rebuild elsewhere after. How long a destroyed room waits for its old place, and a cut-off room for its access, before
-#   it is built elsewhere. Keeps development going when lost ground cannot be taken back soon.
-# Values: 0 to 100000 ticks. "native" = original: 1200 ticks.
+# Rebuild elsewhere after. Sets how long to wait before rebuilding a destroyed or unreachable room elsewhere. A lower
+#   value restores essential rooms sooner when their original site or access cannot be recovered.
+# Values: 0 to 100000 ticks. "native" = original: 1200 ticks (300 s).
 rebuild_elsewhere_after_ticks = "native"
 
 
@@ -2704,7 +2765,7 @@ reserve_gold = "native"
 resume_gold = "native"
 
 # Mining pause check interval. Sets how often the Keeper checks whether to pause or resume Gem mining.
-# Values: 30 to 100000 ticks. "native" = original: 120 ticks. Needs [economy.mining_relief] enabled.
+# Values: 30 to 100000 ticks. "native" = original: 120 ticks (30 s). Needs [economy.mining_relief] enabled.
 check_interval_ticks = "native"
 
 
@@ -2721,7 +2782,7 @@ enabled = "native"
 
 # Imp relocation check interval. Sets how often the Keeper checks whether to move an Imp to work. At most one Imp is
 #   moved per check.
-# Values: 30 to 100000 ticks. "native" = original: 240 ticks. Needs [creatures.imp_relocation] enabled.
+# Values: 30 to 100000 ticks. "native" = original: 240 ticks (60 s). Needs [creatures.imp_relocation] enabled.
 check_interval_ticks = "native"
 
 # Imp work area radius. Count Imps within this distance of the task as nearby workers.
@@ -2739,12 +2800,14 @@ imps_at_work = "native"
 # ======================================================================================================================
 [creatures.welfare]
 
-# Care for hungry and unpaid creatures. Check whether creatures need food or wages. Enables the welfare settings below.
+# Care for creature needs. Help creatures meet their needs for food, wages and a bed. Enables the welfare settings
+#   below. When deploying an army, prefer content fighters and then the healthier ones. Fighters with unmet needs are
+#   sent only when the front is below the army’s minimum size.
 # Values: true or false. "native" = original: Off.
 enabled = "native"
 
-# Let creatures meet their needs. Do not move hungry or unpaid creatures into training or jobs while food or gold is
-#   available.
+# Let creatures meet their needs. Leave creatures out of training and jobs while they need food, wages or a bed, if the
+#   dungeon can meet that need.
 # Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
 hold_needy = "native"
 
@@ -2756,26 +2819,29 @@ carry_hungry = "native"
 # Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
 carry_unpaid = "native"
 
-# Feed or pay angry creatures. Move hungry or unpaid angry creatures to food or gold instead of expelling them.
+# Help angry creatures instead of expelling them. Carry angry creatures to food or gold instead of expelling them. With
+#   “Help unhappy and angry creatures recover” enabled, this also applies to creatures needing a bed.
 # Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
 keep_angry_with_remedy = "native"
 
-# Creature welfare check interval. Sets how often the Keeper checks for creatures needing help. At most one creature is
-#   carried per check.
-# Values: 15 to 100000 ticks. "native" = original: 60 ticks. Needs [creatures.welfare] enabled.
+# Creature welfare check interval. Sets how often the Keeper checks for creatures needing help. Carry at most one
+#   creature per check. If more creatures are waiting for help, check again after a quarter of this interval.
+# Values: 15 to 100000 ticks. "native" = original: 60 ticks (15 s). Needs [creatures.welfare] enabled.
 check_interval_ticks = "native"
 
 # Help creatures after. Wait this long before carrying a hungry or unpaid creature to food or gold. Creatures already
-#   walking there get twice as long.
-# Values: 30 to 100000 ticks. "native" = original: 300 ticks. Needs [creatures.welfare] enabled.
+#   heading to food or pay are given twice as long. With “Help unhappy and angry creatures recover” enabled, unhappy
+#   creatures with unmet needs are helped immediately.
+# Values: 30 to 100000 ticks. "native" = original: 300 ticks (75 s). Needs [creatures.welfare] enabled.
 need_ticks = "native"
 
 # Maximum time off work. Stop holding a creature out of training or jobs if its need lasts this long.
-# Values: 60 to 100000 ticks. "native" = original: 2400 ticks. Needs [creatures.welfare] enabled.
+# Values: 60 to 100000 ticks. "native" = original: 2400 ticks (600 s). Needs [creatures.welfare] enabled.
 hold_limit_ticks = "native"
 
-# Let creatures close to leaving recover. Keep angry creatures, and creatures about to leave, out of attacks and defence
-#   until they have recovered. A hungry or unpaid one is carried to food or gold at once. Ordinary dissatisfaction does
-#   not count.
+# Help unhappy and angry creatures recover. Help unhappy creatures before they become angry, and let angry or leaving
+#   creatures recover before sending them to battle. Carry creatures with unmet needs to available food, gold or a free
+#   bed. Unhappy creatures are helped without the usual waiting time and remain available for attacks and defence. Angry
+#   or leaving creatures rest until recovered.
 # Values: true or false. "native" = original: Off. Needs [creatures.welfare] enabled.
 critical_recovery = "native"

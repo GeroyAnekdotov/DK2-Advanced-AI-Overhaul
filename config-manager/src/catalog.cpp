@@ -300,6 +300,13 @@ namespace aaocm {
                 "The share of a room's price the keeper must hold before it starts building.",
                 "Original 100: the whole room. 50: a room is started with half its price and finished from the "
                 "income that follows. With free room tiles (General) a lower share is a larger advantage.", "%");
+            b.S(B::ConStorageRecovery, E, "Recover from gold storage deadlocks",
+                "Build or enlarge the Treasury first when a room needs more gold than the keeper can store.",
+                "Gold is kept only in the Dungeon Heart and on Treasury tiles. A room whose starting cost is above "
+                "that limit can never be started, and the original computer player then stops building. On: the "
+                "keeper builds the Treasury first, or enlarges it by the tiles the room needs, and returns to the "
+                "building order; a room nothing can make affordable is skipped. The expansion requests of creatures "
+                "are a separate setting and are not asked.");
             b.S(B::ConGuardRoom, E, "Build Guard Rooms",
                 "The keeper may build Guard Rooms: at their place in the room order, and when a creature asks.",
                 "Off: no Guard Room is built, and one already planned is cancelled; existing ones stay.");
@@ -697,6 +704,16 @@ namespace aaocm {
 
         // ---------------------------------------------------------------------------------------------------------
         void creatures(Builder &b) {
+            // What both rule sets share: the pace of removals.
+            b.G("creatures.removal", Page::Creatures, Layout::Rows, "Unwanted creatures: shared settings",
+                "These settings apply to both rule sets below: Portal expulsions and Temple sacrifices.");
+            b.S(B::ExpelReplenishTicks, E, "Time between removals",
+                "After a creature is expelled or sacrificed the keeper waits this long, or until the army is back to "
+                "its previous size.",
+                "Holds for the Portal and for the Temple. The first removal does not wait, and neither does an "
+                "offering that completes a recipe or continues one whose other ingredients are at hand.", "ticks")
+                .native("no wait");
+
             b.G("creatures.expel", Page::Creatures, Layout::CreatureRules, "Creature removal before the Temple",
                 "Creatures the keeper sends away through the Portal: always, once certain rooms exist, or when there are "
                 "too many of a kind. The weakest go first; a creature in a fight stays until it is over.");
@@ -714,9 +731,6 @@ namespace aaocm {
                     b.S(d.id, E, "At most", "Only the creatures above this number are expelled, whatever the rooms.",
                         {}, "creatures").native("no limit").item(d.room);
             }
-            b.S(B::ExpelReplenishTicks, E, "Time between removals",
-                "After a creature is removed the keeper waits this long, or until a new creature has come.",
-                "Holds for the Portal and for the Temple.", "ticks").native("no wait");
             b.S(B::ExpelCheckIntervalTicks, A, "Check for unwanted creatures every",
                 "Lower: several unwanted creatures leave in quicker succession.", {}, "ticks");
 
@@ -727,11 +741,16 @@ namespace aaocm {
             b.S(B::SacEnabled, E, "Enable Temple sacrifices",
                 "Offer surplus creatures in the Keeper's own Temple to obtain the creatures of the enabled recipes.")
                 .native("Off");
-            b.S(B::SacAlways, E, "Always unwanted", "Creatures of these kinds are unwanted while there is a Temple.")
+            b.S(B::SacAlways, E, "Creatures set to Remove", "Creatures of these kinds are removed while there is a Temple.")
+                .native("none").dep(B::SacEnabled);
+            b.S(B::SacExchangeOnly, E, "Creatures set to Exchange only",
+                "Creatures of these kinds are offered only to complete an enabled recipe.")
                 .native("none").dep(B::SacEnabled);
             for (const auto &d : B::descriptors) {
                 if (sectionOf(d.id) == "creatures.sacrifice.maximum")
-                    b.S(d.id, E, "At most", "Creatures above this number are unwanted.", {}, "creatures")
+                    b.S(d.id, E, "Maximum / Keep at least",
+                        "Keep: creatures above this number are removed. Exchange only: this many are never exchanged.", {},
+                        "creatures")
                         .native("no limit").dep(B::SacEnabled).item(d.room);
                 if (sectionOf(d.id) == "creatures.sacrifice.recipes")
                     b.S(d.id, E, d.key, "A Temple recipe.").native("Off").dep(B::SacEnabled).item(d.room);
@@ -1225,6 +1244,9 @@ namespace aaocm {
                 setting.summary = lang::optional(base + "description");
                 setting.details = lang::optional(base + "details");
                 setting.unit = lang::optional(base + "unit");
+                // By the English unit, so that a translated unit keeps its game time.
+                const std::string_view englishUnit = lang::english(base + "unit");
+                setting.tickScale = englishUnit == "ticks" ? 1 : englishUnit == "x4 ticks" ? 4 : 0;
                 setting.nativeText = lang::optional(base + "original");
                 for (const auto &tier : texts::tiers)
                     if (key == tier.key) {
@@ -1362,6 +1384,22 @@ namespace aaocm {
         static const SettingInfo missing{};
         const int at = catalog().index[id];
         return at < 0 ? missing : catalog().settings[size_t(at)];
+    }
+
+    std::string secondsText(long long ticks) {
+        const long long whole = ticks / ticksPerSecond, quarters = ticks % ticksPerSecond;
+        static const char *const fractions[] = {"", ".25", ".5", ".75"};
+        const long long part = quarters < 0 ? -quarters : quarters;
+        return (ticks < 0 && whole == 0 ? "-" : "") + std::to_string(whole) + fractions[part];
+    }
+
+    std::string unitText(const SettingInfo &setting, int number) {
+        std::string text = setting.unit;
+        // "1 tiles" reads "1 tile".
+        if ((number == 1 || number == -1) && text.size() > 1 && text.back() == 's' && text.front() != 'x') text.pop_back();
+        if (setting.tickScale)
+            text += " " + lang::format("ui.value.seconds", {secondsText(1LL * number * setting.tickScale)});
+        return text;
     }
 
     Page editingPage(const SettingInfo &setting) {

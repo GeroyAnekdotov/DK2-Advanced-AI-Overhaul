@@ -250,6 +250,31 @@ namespace hudtest {
         if (s.matchActive || s.allowed || s.toggle() || s.shouldDraw(false)) return fail("match end");
         s.beginMatch(true, true, 1);
         if (!s.visible || s.toggles) return fail("every match starts shown");
+        // One request per press of the toggle key. The first press hides, the next shows, a held key asks once.
+        hud::KeyEdge key;
+        hud::State t;
+        t.beginMatch(true, true, 2);
+        const auto send = [&](bool pressed, uint64_t ms) { if (key.press(pressed, ms)) t.toggle(); };
+        send(true, 1000);
+        if (t.visible || t.toggles != 1) return fail("the first press hides");
+        for (uint64_t ms = 1030; ms < 9000; ms += 30) send(true, ms); // held: a keyboard that repeats
+        if (t.visible || t.toggles != 1) return fail("a held key asks once");
+        send(false, 9000);
+        if (t.visible || t.toggles != 1) return fail("a release asks nothing");
+        send(true, 9010);
+        if (!t.visible || t.toggles != 2) return fail("the next press shows");
+        send(false, 9020);
+        for (unsigned i = 0; i < 40; ++i) { // throughout a match, fast presses included
+            send(true, 10000 + i * 20);
+            send(false, 10010 + i * 20);
+            if (t.visible != (i % 2 != 0) || t.toggles != 3 + i) return fail("repeated toggling");
+        }
+        // A release that never arrived does not swallow a later press; a repeat sooner than staleMs is still the hold.
+        hud::KeyEdge lost;
+        if (!lost.press(true, 100) || lost.press(true, 100 + hud::KeyEdge::staleMs) ||
+            lost.press(true, 100 + 2 * hud::KeyEdge::staleMs)) return fail("repeats at the limit are the same press");
+        if (!lost.press(true, 101 + 3 * hud::KeyEdge::staleMs)) return fail("a press after a lost release counts");
+        if (lost.press(false, 9000000) || !lost.press(true, 9000001)) return fail("a press right after a release counts");
         return true;
     }
 

@@ -14,12 +14,19 @@ namespace aaocm {
     namespace B = behavior;
 
     const std::vector<ChangedDefault> &changedDefaults() {
-        // Sight of Evil is off in every AAO profile.
-        static const std::vector<ChangedDefault> table = {
-            {B::FnSightOfEvil, "\"native\"", "false", B::TrnPitHeal, "0.2.0-test.33"},
-            {B::MaxImps, "\"native\"", "15", B::SplHealImps, "0.9.7"},
-            {B::ConInitialTilesPercent, "50", "100", B::SplHealImps, "0.9.7"},
-        };
+        static const std::vector<ChangedDefault> table = [] {
+            const auto at = [](const char *section, const char *key) { return EntryId(findEntry(section, key)); };
+            return std::vector<ChangedDefault>{
+                // Sight of Evil is off in every AAO profile.
+                {B::FnSightOfEvil, "\"native\"", "false", B::TrnPitHeal, "0.2.0-test.33"},
+                {B::MaxImps, "\"native\"", "15", B::SplHealImps, "0.9.7"},
+                {B::ConInitialTilesPercent, "50", "100", B::SplHealImps, "0.9.7"},
+                // 0.9.8: new supplied values of AAO - Normal and AAO - Easy. A file of a published version that still has
+                // the value it was supplied with takes the new one; a value the player chose stays.
+                {B::ConInitialTilesPercent, "50", "80", B::SplHealImps, "0.9.8"}, // a file from before 0.9.7
+#include "changed_defaults_0_9_8.inc"
+            };
+        }();
         return table;
     }
 
@@ -101,7 +108,7 @@ namespace aaocm {
     }
 
     std::string carrySettings(const std::string &oldBytes, const std::string *oldDefault, const std::string &templateBytes,
-                              CarryReport &report) {
+                              CarryReport &report, unsigned profileId) {
         const ConfigDocument old = ConfigDocument::fromBytes(oldBytes);
         const ConfigDocument before = ConfigDocument::fromBytes(oldDefault ? *oldDefault : std::string());
         ConfigDocument result = ConfigDocument::fromBytes(templateBytes);
@@ -125,7 +132,8 @@ namespace aaocm {
                 bool replaced = false;
                 for (const auto &change : changedDefaults())
                     replaced |= change.id == id && value == change.oldValue && !old.present(change.marker) &&
-                        (!change.newValue || result.valueText(id) == change.newValue);
+                        (!change.newValue || result.valueText(id) == change.newValue) &&
+                        (!change.profile || change.profile == profileId);
                 if (replaced) continue;
             }
             const std::string shipped = result.valueText(id);
@@ -178,7 +186,8 @@ namespace aaocm {
             ok = false;
             if (!readFile(own.defaults, templateBytes, error)) return lang::format("message.import.default_missing", {label});
             CarryReport report;
-            const std::string bytes = carrySettings(oldBytes, oldDefault, templateBytes, report);
+            const std::string bytes =
+                carrySettings(oldBytes, oldDefault, templateBytes, report, aao::profiles::table[profile].id);
             if (!ConfigDocument::fromBytes(bytes).validate().empty())
                 return lang::format("message.import.result_invalid", {label});
             std::string present;

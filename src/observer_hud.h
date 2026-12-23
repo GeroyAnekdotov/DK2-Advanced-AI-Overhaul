@@ -22,6 +22,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "team_numbers.h"
+
 namespace aao::hud {
 
     // ---- Configuration and state ------------------------------------------------------------------------------------
@@ -62,6 +64,24 @@ namespace aao::hud {
             return true;
         }
         bool shouldDraw(bool inMenu) const { return matchActive && allowed && visible && !inMenu; }
+    };
+
+    // The toggle key: one request per press. DirectInput reports a key's changes only, so a held key arrives once; a
+    // repeated "pressed" without a release between (a keyboard that repeats, a remote desktop) is the same press. A
+    // release that never arrived (the window lost the keyboard meanwhile) must not swallow the next press, so a
+    // "pressed" later than staleMs after the last one counts as a new press: a repeating key repeats faster.
+    struct KeyEdge {
+        static constexpr uint64_t staleMs = 1500;
+        bool down = false;
+        uint64_t lastMs = 0;
+
+        // Returns true for a new press.
+        bool press(bool pressed, uint64_t nowMs) {
+            const bool edge = pressed && (!down || nowMs - lastMs > staleMs);
+            if (pressed) lastMs = nowMs;
+            down = pressed;
+            return edge;
+        }
     };
 
     // ---- Colours ----------------------------------------------------------------------------------------------------
@@ -361,6 +381,10 @@ namespace aao::hud {
         int heartPercent = -1;       // -1 when the Heart cannot be read
         int status = 0;              // CPlayer +0x19A: 0 playing, 2 won, 1 and 3 defeated
         bool listComplete = true;    // the creature list was walked to its end
+        // Bit n: allied both ways with the keeper of logical number n (the ally tables CPlayer +0x1AE, the players 0
+        // to 7 only, so the keepers 8 and 9 never show a team).
+        uint8_t allies = 0;
+        char team = 0;               // '1', '2', ...: its team's number (assignTeams); 0 without an ally
     };
 
     inline constexpr unsigned maxKeepers = 7; // logical keepers 3..9
@@ -370,6 +394,24 @@ namespace aao::hud {
         unsigned count = 0;
         KeeperRow rows[maxKeepers];
     };
+
+    // Teams as the game has them now: the connected groups of mutual allies among the snapshot's keepers, numbered by
+    // the one rule of team_numbers.h (`lobby`: the team the lobby gave every keeper of this match, by logical number;
+    // all 0 when it gave none). A keeper without an ally in the snapshot has no team. The alliances are read every
+    // tick, so a team made or broken during the match shows at once.
+    inline void assignTeams(Snapshot &s, const teams::Numbers &lobby = {}) {
+        teams::Numbers mutual{};
+        const unsigned count = s.count < maxKeepers ? s.count : maxKeepers;
+        for (unsigned a = 0; a < count; ++a)
+            for (unsigned b = 0; b < count; ++b) {
+                const unsigned first = s.rows[a].number, second = s.rows[b].number;
+                if (a == b || first >= teams::playerLimit || second >= teams::playerLimit) continue;
+                if ((s.rows[a].allies >> second & 1) && (s.rows[b].allies >> first & 1)) mutual[first] |= uint8_t(1u << second);
+            }
+        const teams::Numbers team = teams::numbers(mutual, lobby);
+        for (unsigned i = 0; i < count; ++i)
+            s.rows[i].team = s.rows[i].number < teams::playerLimit ? teams::mark(team[s.rows[i].number]) : char(0);
+    }
 
     inline const char *colourName(unsigned number) {
         static constexpr const char *names[] = {"Red", "Blue", "Green", "Yellow", "Purple"};
@@ -417,14 +459,18 @@ namespace aao::hud {
         }
     };
 
-    // Planned panels share this model; only the keeper table exists in Stage 1.
+    // The panels share this model: the keeper table (Stage 1) and the Strategy Inspector (strategy_panel.h).
     enum class PanelKind : uint8_t { KeeperTable, StrategyInspector };
+
+    // The keeper table at its largest has 2 + 2 * maxKeepers lines, the inspector at its fullest 18.
+    inline constexpr unsigned maxLines = 20;
+    static_assert(maxLines >= 2 + 2 * maxKeepers);
 
     struct PanelText {
         PanelKind kind = PanelKind::KeeperTable;
         uint8_t columns = 0;
         uint8_t lineCount = 0;
-        Line lines[2 + 2 * maxKeepers];
+        Line lines[maxLines];
 
         Line *addLine(unsigned gapBefore = 0, bool rule = false) {
             if (lineCount >= sizeof(lines) / sizeof(lines[0])) return nullptr;
@@ -499,8 +545,16 @@ namespace aao::hud {
             else if (*k.name) std::snprintf(who, sizeof(who), "Keeper %u  %s", unsigned(k.number), k.name);
             else std::snprintf(who, sizeof(who), "Keeper %u", unsigned(k.number));
             const size_t profileLength = std::strlen(k.profile) > table::profileChars ? table::profileChars : std::strlen(k.profile);
-            const unsigned nameChars = unsigned(table::columns - 2 - profileLength - 1);
-            identity->add(SegmentKind::Text, Align::Left, 2, nameChars, out ? palette::inactive : palette::name, who);
+            // The team mark "T1" stands before the name, so that a long name never hides it; without a team the name
+            // starts where it did.
+            unsigned nameColumn = 2;
+            if (k.team) {
+                const char mark[3] = {'T', k.team, 0};
+                identity->add(SegmentKind::Text, Align::Left, nameColumn, 2, out ? palette::inactive : palette::accent, mark);
+                nameColumn += 3;
+            }
+            const unsigned nameChars = unsigned(table::columns - nameColumn - profileLength - 1);
+            identity->add(SegmentKind::Text, Align::Left, nameColumn, nameChars, out ? palette::inactive : palette::name, who);
             const Rgb profileColour = out ? palette::inactive
                 : k.controller == Controller::Aao ? palette::aaoProfile
                 : k.controller == Controller::Human ? palette::humanProfile : palette::originalProfile;

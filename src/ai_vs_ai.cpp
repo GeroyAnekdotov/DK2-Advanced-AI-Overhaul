@@ -7,6 +7,10 @@
 // another computer slot (stock_local). Nothing here applies a configuration: the keeper
 // module (native_keeper.cpp) does that for the designated keeper, whichever slot it is.
 //
+// The local keeper is the one the level gives the local player: keeper 3 in the original seating, another keeper of
+// the map when the lobby seated the local row elsewhere (lobby_teams.h; gameCfg.useFe_unkTy). The takeover is the
+// same for every number: the slot binder leaves a keeper the lobby marked as human alone, whatever its number.
+//
 // Native basis (docs/NATIVE_ENGINE_RESEARCH.md, "native walk geometry, fight branch and the local slot"):
 // - CPlayer init 004B8640 allocates a MyComputerPlayer (0x4F9 bytes, 004F82E0, 004F8330) for every player whose
 //   number is not 1 (heroes) or 2 (neutral), the local keeper included; computerPlayerOn (+0x10FA) stays 0.
@@ -42,7 +46,7 @@
 
 namespace {
     constexpr int masterKeeperProfile = 0;   // native AI profile table 0066F168, ID 0 (docs/DK2_NATIVE_AI_PROFILES.md)
-    constexpr unsigned localSlot = 3;        // the local keeper slot of a Skirmish (lobby index 0)
+    constexpr unsigned localSlot = 3;        // the first keeper; the local one in the original seating (lobby row 0)
     constexpr int skirmishPlayMode = 2;
     constexpr unsigned keeperSlots = 10;
     constexpr unsigned refusalReportTicks = 600;
@@ -173,13 +177,15 @@ void aao::prepareAiVsAiMatch(bool loadedFromSave) {
     if (loadedFromSave) {
         // The save carries computerPlayerOn: an AI vs AI save comes back with the computer player on the local slot,
         // a passive one without.
-        state.takeover = player->computerPlayerOn && player->playerNumber == localSlot;
+        state.takeover = player->computerPlayerOn && player->playerNumber >= localSlot &&
+            player->playerNumber < keeperSlots;
         state.result = state.takeover ? "RESTORED_FROM_SAVE" : "REFUSED_SAVE_WITHOUT_STOCK_AI";
         state.computerAfter = player->computerPlayerOn;
         state.statusAfter = player->status;
         return;
     }
-    if (player->playerNumber != localSlot) state.result = "REFUSED_LOCAL_SLOT_NOT_3";
+    if (player->playerNumber < localSlot || player->playerNumber >= keeperSlots)
+        state.result = "REFUSED_LOCAL_PLAYER_NOT_A_KEEPER";
     else if (player->computerPlayerOn) state.result = "REFUSED_LOCAL_SLOT_ALREADY_COMPUTER";
     else if (!player->pComputerPlayer || !player->taskStack) state.result = "REFUSED_NO_NATIVE_CONTROLLER";
     else {
@@ -199,6 +205,8 @@ void aao::prepareAiVsAiMatch(bool loadedFromSave) {
     state.computerAfter = player->computerPlayerOn;
     state.statusAfter = player->status;
 }
+
+unsigned aao::aiVsAiLocalKeeper() { return state.takeover ? state.localNumber : 0; }
 
 void aao::beginAiVsAiMatch() {
     if (!aiVsAiConfigured()) return;

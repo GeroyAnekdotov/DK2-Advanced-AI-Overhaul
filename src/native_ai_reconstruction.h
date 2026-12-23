@@ -355,6 +355,7 @@ namespace aao::recon {
             NoRoute,             // no path from the route's start to the target
             // [economy.infinite_gold_cover]: every side a gem seam could be worked from lies under fire
             NoSafeSide,
+            AlliedLand,          // the target lies on land of a keeper the keeper is allied with
         };
         // The step runs at most once per `interval` ticks: true (and the check is stamped) when it is due.
         virtual bool expansionDue(dk2::MyComputerPlayer &computer, unsigned interval) = 0;
@@ -656,6 +657,17 @@ namespace aao::recon {
                 uint16_t x = 0, y = 0, fromX = 0, fromY = 0;
                 uint32_t tick = 0;
             } resume;
+            // Diagnostics only (the Observer HUD's Strategy Inspector): what the last check of the ranks said of every
+            // objective kind (ObjectiveVerdict; when ineligible, the nearest candidate's Ineligible), its tick, and the
+            // rank it stopped before (0: it judged every rank; else the attack's rank, and the kinds from that rank on
+            // stay NotJudged). No decision reads it.
+            struct LastCheck {
+                bool known = false;
+                bool timed = false; // 	ick is the check's own (a check before the attack); else the reader dates it
+                uint8_t below = 0;
+                uint32_t tick = 0;
+                uint8_t verdict[objectiveKinds + 1] = {}, why[objectiveKinds + 1] = {};
+            } lastCheck;
             // [attack] resume_first_tunnel: the target of the last halted tunnel that was kept, and how often.
             struct TunnelTry {
                 uint8_t number = 0, count = 0;
@@ -750,6 +762,24 @@ namespace aao::recon {
                 uint32_t known = 0, givenUp = 0;
                 uint32_t tick[32] = {};
             } neutralClaim;
+            // [construction] storage_recovery. By room type (bit: the type): the rooms of the order whose starting
+            // funds the keeper cannot store (`blocked`, since `since`), and those nothing permitted lifts the limit for
+            // (`givenUp`, with the store it had then): such a room is passed over until the store changes or
+            // storageRetryTicks have passed. The recovery under way: the room it serves (`room`; 0: none), the store
+            // when it last grew, the build token the selection took in the room's place and the area that token is
+            // planned with (`area`; 0: the configured one). `pending`: the token is in the next-room slot;
+            // `running`: room planning took it, and the plan under way is the recovery's. `stalled`: a recovery ended
+            // because the store did not grow (at `stalledTick`, with the store `stalledCapacity`); until the store
+            // changes or storageRetryTicks have passed the Treasury is not tried for another room either.
+            struct Storage {
+                uint32_t blocked = 0, givenUp = 0;
+                uint32_t since[32] = {}, givenUpTick[32] = {}, givenUpCapacity[32] = {};
+                bool pending = false, running = false, stalled = false;
+                uint8_t room = 0, token = 0, area = 0;
+                uint32_t capacity = 0, grewTick = 0, stalledTick = 0, stalledCapacity = 0;
+                uint32_t unavailable = 0; // the rooms given up while the keeper could not build a Treasury (a bit each)
+                uint16_t needTiles = 0;   // the Treasury tiles the room of the recovery's expansion still lacks
+            } storage;
             // [rooms.upkeep]: the keeper's rooms as it has seen them whole. A room is found again by its
             // type and its ground (the bounding boxes meet). `tiles` and the box are the largest it had; a room with fewer
             // tiles now has lost some (`lossTick`: when it was last seen to lose one). `selling`: tiles of it wait for the
@@ -817,6 +847,7 @@ namespace aao::recon {
                 bool known = false;
                 uint32_t tick = 0;
                 unsigned carriedHungry = 0, carriedUnpaid = 0, held = 0, satisfied = 0, left = 0; // of the match
+                unsigned carriedHomeless = 0; // of the match: creatures without a bed carried to a Lair with room
             } welfare;
             // [rooms.upkeep] rebuild_destroyed, restore_access, rebuild_isolated. Kept by the room upkeep's look.
             // `isolated`: the keeper's rooms its creatures cannot walk to from the Heart (a Treasury: its Imps), by tag:
@@ -882,6 +913,14 @@ namespace aao::recon {
                 SacrificeRing ring;
                 unsigned rewardBefore = 0;
                 unsigned completed = 0, abandoned = 0, offered = 0; // of the match
+                // exchange_only: the exchange under way. The recipe (0xFF: none) an exchange-only creature was offered
+                // for, the Temple, its ring as the last offering for the recipe leaves it, and the tick of the last
+                // offering of any exchange. While it stands, that Temple takes only the next step of this recipe.
+                uint8_t exchangeRecipe = 0xFF;
+                uint16_t exchangeTemple = 0;
+                uint32_t exchangeTick = 0;
+                SacrificeRing exchangeRing;
+                unsigned exchanges = 0, lapsed = 0; // of the match: exchanges begun, and those that ended unfinished
             } sacrifice;
             // [prisoners] kill_unwanted: the prisoner being slapped, its health at the last slap, and the slaps that did
             // nothing in a row.
@@ -1347,6 +1386,15 @@ namespace aao::recon {
         // free by 004C5B40); false stops the tile build 004FD2B0 at such a tile, remembers the plot, and room planning
         // resumes it when the keeper holds the price of the next tile.
         bool freeRoomTiles = true;
+        // [construction] storage_recovery: the reconstructed selection 004F93B0 compares the gold the price test of
+        // 004FC690 will ask for a room (roomStartFunds) with the gold the keeper's Heart and Treasuries can hold
+        // (goldStore, the limits of the deposit 004F4090). A room that asks for more can never be started: the
+        // selection takes the Treasury in its place (a missing one of the room order, or the growth of the one that
+        // stands, whatever expansionRequestRooms permits to the creatures), planned no larger than the store pays for and
+        // enlarged no further than the room's funds need, and passes the room over when nothing lifts the limit. A room
+        // the store can pay for is chosen as natively, however little gold the keeper holds now. False is the original
+        // selection.
+        bool storageRecovery = false;
         // [rooms.priority]: the reactions of the message handler 004FA400 to message 41 (a room is missing) and
         // 42 (a room is too small) pass a request on only for a room of the allow list, and a request for a room that is
         // not basic waits while a basic room the map allows is missing. [economy] capacity_request_gold_untag: the rooms
@@ -1522,7 +1570,8 @@ namespace aao::recon {
         uint8_t expelMaximum[64] = {}, expelKeep[64] = {};
         bool expelLimits = false; // a maximum is set
         bool expels() const {
-            return expelAlwaysCount || expelIfRoomsCount || expelLimits || (sacrifice && (templeAlwaysCount || templeLimits));
+            return expelAlwaysCount || expelIfRoomsCount || expelLimits ||
+                (sacrifice && (templeAlwaysCount || templeLimits || templeExchange));
         }
         unsigned expelCheckTicks = 100;
         // replenish_ticks: the longest wait after a removal for the army to replenish (0: none).
@@ -1534,6 +1583,9 @@ namespace aao::recon {
         bool sacrifice = false, templeLimits = false;
         uint8_t templeAlways[32] = {}, templeAlwaysCount = 0;
         uint8_t templeMaximum[64] = {};
+        // exchange_only (bit: creature type): never unwanted; offered only as a step of a recipe that can be completed
+        // now, and templeMaximum is then the number of the type kept out of every exchange.
+        uint64_t templeExchange = 0;
         uint64_t sacrificeRecipes = 0;
         unsigned sacrificeMaxLevel = 10;
 
@@ -1753,6 +1805,10 @@ namespace aao::recon {
         // native plot dig and tile build.
         bool guardInOrder = false;
         bool guardRooms = false;
+        // [rooms.priority] order is set: a room lost to an enemy (message 35) does not put the next room of the order
+        // in front of the room the keeper is saving for (selectRoomAfterLoss). Natively the selection passes over the
+        // room of the build slot whether or not that room is being built.
+        bool orderKeepsPlanned = false;
         unsigned guardMaximum = 1, guardHeartDistance = 20, guardLairTiles = 9, guardHatcheryTiles = 9;
         unsigned guardSupportDistance = 8, guardSiteDistance = 6, guardConnectionTiles = 8;
         unsigned guardSharedValue = 40, guardDepthCost = 3, guardNarrowValue = 5, guardCrossingValue = 15;
@@ -1866,6 +1922,10 @@ namespace aao::recon {
     // Call sites: exactly one implementation runs per call.
     int selectRoom(dk2::MyComputerPlayer &computer, const Use &use);
     void planRoom(dk2::MyComputerPlayer &computer, const Use &use);
+    // A loaded game: the keeper's first tick with the saved native state and an empty memory. What the memory needs to
+    // go on with the task the slot holds is read from the saved state (the attack route, the primary opponent, the
+    // objective of a route). Nothing under the native policy.
+    void restoreFromSave(dk2::MyComputerPlayer &computer, const Use &use);
     char selectRoomSite(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     void searchGold(dk2::MyComputerPlayer &computer, const Use &use);
     char digRoomPlot(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
@@ -2018,6 +2078,34 @@ namespace aao::recon {
     // The extended site search: the window of `side` x `side` or side x (side + 1) tiles the native search
     // plans for an area: the square of its integer root, one row or column more when that is smaller.
     void plotSides(unsigned area, unsigned &side, unsigned &longSide);
+    // [construction] storage_recovery.
+    // roomStartFunds: the gold the price test of 004FC690 asks before a room of `area` tiles starts: the price of all
+    // its tiles, or of the initial share (ceil(area x percent / 100), at least one tile) below 100 percent.
+    // heartStoreTiles: the Heart holds gold on the outer ring of its 5 x 5 tiles (004DA1B0), each tile up to the level
+    // variable at Obj6F2550 +0x58; a Treasury on every tile, each up to +0x54 (004F4090).
+    // goldStoreOf: the gold a keeper with a standing Heart (or none) and that many Treasury tiles can hold.
+    // storableArea: the largest area from `area` down to `minimum` whose starting funds are within `capacity`; 0: none.
+    constexpr unsigned heartStoreTiles = 16;
+    uint32_t roomStartFunds(uint32_t tilePrice, uint32_t area, unsigned percent);
+    uint32_t goldStoreOf(bool heart, uint32_t treasuryTiles, uint32_t heartTileGold, uint32_t treasuryTileGold);
+    unsigned storableArea(uint32_t tilePrice, unsigned area, unsigned percent, uint32_t capacity, unsigned minimum);
+    // The gold the keeper's standing Heart and Treasuries can hold now; 0 when the level's limits are not known.
+    uint32_t goldStore(dk2::MyComputerPlayer &computer);
+    // The area the recovery plans the build token with (a Treasury no larger than the store pays for); 0: the
+    // configured area. For the room area the native readers see.
+    unsigned storageFittedArea(dk2::MyComputerPlayer &computer, const Use &use, unsigned token);
+    // The expansion of the Treasury the storage recovery asked for is planned no larger than the deadlock needs. The
+    // native expansion 004FBE00 plans one strip of tiles beyond every side of the room that has space. Of those strips
+    // storageTrimmedPlan keeps the combination that adds the fewest tiles and still adds `needTiles` (the first such in
+    // the order north, south, west, east and their combinations); when none adds that many, or the room does not lie
+    // inside the plan, the plan stays whole. A rectangle is x, y, width, height in tiles; `roomTiles` is the room's size.
+    struct PlanBox {
+        int x = 0, y = 0, width = 0, height = 0;
+        bool operator==(const PlanBox &) const = default;
+    };
+    PlanBox storageTrimmedPlan(PlanBox room, PlanBox plan, unsigned roomTiles, unsigned needTiles);
+    // Applies it to the plan room planning has just made for `room` (task phase 2), when that plan is the recovery's.
+    void trimStorageExpansion(dk2::MyComputerPlayer &computer, const Use &use, dk2::CRoom *room);
 
     // Local Treasury: the plot on a square window of ground. `usable[y * side + x]` says whether a Treasury tile may be
     // placed on the window tile (x, y); (anchorX, anchorY) is the window tile beside the deposit. The plot is the
@@ -2048,6 +2136,9 @@ namespace aao::recon {
     unsigned populationLimit(const Use &use, unsigned creatureType, uint32_t owned, uint32_t &rooms);
     // The same under [creatures.sacrifice]: 0 for its always list, else its maximum.
     unsigned templeLimit(const Use &use, unsigned creatureType);
+    // [creatures.sacrifice] exchange_only: how many creatures of the type are kept out of every exchange
+    // (populationUnlimited: the type is not exchange-only; 0: every one may be exchanged).
+    unsigned exchangeLimit(const Use &use, unsigned creatureType);
 
     // The ground of a tile as the route planner sees it.
     // A ground byte may carry this bit beside its RouteGround: the tile lies inside the reach
@@ -2195,6 +2286,9 @@ namespace aao::recon {
         static constexpr uint16_t typeMask = 0x1F, classShift = 5, classMask = 0x60, everOwn = 0x80, pending = 0x100;
         // A captured Treasury tile kept for a gem seam: its previous owner's class stays, and it is judged again.
         static constexpr uint16_t kept = 0x200;
+        // The keeper sold the captured room tile that stood here. Kept while no room stands on the tile, so that the
+        // room upkeep does not take the sold room for a lost one and build it again (noteLostRoom).
+        static constexpr uint16_t sold = 0x400;
         static uint16_t make(unsigned type, CapturedFrom from, bool ever, bool waits) {
             return uint16_t((type & typeMask) | (unsigned(from) << classShift) | (ever ? everOwn : 0) |
                             (waits ? pending : 0));

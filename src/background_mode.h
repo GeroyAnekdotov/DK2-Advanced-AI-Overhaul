@@ -90,8 +90,13 @@ namespace aao::background {
     }
 
     // An Observer hotkey counts only while the game window has the keyboard focus in background mode, so a key
-    // typed into another application never switches the view.
-    constexpr bool acceptHotkey(bool enabled, bool foreground) { return !enabled || foreground; }
+    // typed into another application never switches the view. The rule belongs to a game in a window, whose DirectInput
+    // keyboard is DISCL_BACKGROUND. In full screen the keyboard is DISCL_FOREGROUND (MyDxInputManagerCb::call, event
+    // 7): a key reaches the game only while it is in front, the mode does not run (effect=unsupported_fullscreen) and no
+    // window is followed, so every key the game receives counts.
+    constexpr bool acceptHotkey(bool enabled, bool windowed, bool foreground) {
+        return !enabled || !windowed || foreground;
+    }
 
     enum class WindowState : uint8_t { Unknown, Focused, Unfocused, Minimized };
 

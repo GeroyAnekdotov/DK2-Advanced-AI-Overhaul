@@ -1,4 +1,4 @@
-Dungeon Keeper II - Advanced AI Overhaul 0.9.7
+Dungeon Keeper II - Advanced AI Overhaul 0.9.8
 THIRD-PARTY NOTICES
 
 Advanced AI Overhaul was created and is maintained by GeroyAnekdotov. Copyright (c) 2026 GeroyAnekdotov. Its source
@@ -27,6 +27,12 @@ Flame is the Dungeon Keeper II integration platform Advanced AI Overhaul runs on
 publication of Advanced AI Overhaul's changes to Flame and the distribution of a free build containing the Flame loader,
 DKII.dll and the modified Flame.dll. This is the author's permission, not an open-source licence; Flame is published
 without a licence file. Components included in Flame keep their own licences (below).
+
+== The Flame fork of justMORTISS (https://github.com/justMORTISS/Flame)
+The choice of the Keeper colour in the Skirmish lobby follows two findings of justMORTISS's fork of Flame (the lobby's
+local player slot, and the set-up step that leaves the red Keeper without a computer player). Its author shared them
+for Advanced AI Overhaul ("Feel free to use whatever helps."). No code of the fork is included: Advanced AI Overhaul's
+implementation is its own.
 
 == Icons of the Dungeon Keeper II World Editor
 AAO\Launcher\icons holds sixteen 64-pixel icons cut from the Graphics folder of the Dungeon Keeper II World

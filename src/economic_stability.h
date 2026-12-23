@@ -19,6 +19,7 @@
 #include "native_ai_reconstruction.h"
 
 namespace dk2 { struct MyComputerPlayer; }
+namespace aao::strategy { struct View; }
 
 namespace aao::economy {
     // [economy] of AAO_Behavior_Normal.toml as far as this module needs it. The defaults are the native behaviour.
@@ -42,6 +43,22 @@ namespace aao::economy {
     // unfinished plot included: accepted technical debt).
     void reset();
 
+    // The memory file of a saved game ("<save>.aao", memory_file.h): the part of AAO's memory of its keepers that
+    // cannot be read from the world again. The save itself is the engine's and is never changed; a save without a
+    // memory file, or with one that is damaged, of another format or of another save, is loaded as before.
+    //   gameSaved: after the engine has written a save file; writes the memory of every AAO keeper beside it.
+    //   loadBegins: before the engine reads a save file; reads and judges its memory file.
+    //   restoreKeeper: a keeper's first tick after the load; its memory from the file, when the file holds it.
+    //     Returns the sections read (bit: the section's id); with routeSections the running routes are among them.
+    //   forgetLoadedMemory: a match that is not a loaded game.
+    constexpr uint32_t routeSections = 1u << 3 | 1u << 4;
+    void gameSaved(const char *savePath);
+    void loadBegins(const char *savePath);
+    uint32_t restoreKeeper(dk2::MyComputerPlayer &computer);
+    void forgetLoadedMemory();
+    const char *loadedMemoryState();    // for the record: NO_FILE, GOOD, OTHER_SAVE, DAMAGED, OTHER_FORMAT, ...
+    uint32_t loadedMemoryKeepers();     // the keepers the loaded file held memory for (bit: the number)
+
     // The memory the policy branches of the reconstructions read and write, for the keeper the configuration is applied
     // to. The settings are kept for the memory's own rules (expiry of failed seams, the stall rule's need signal).
     recon::Memory *memory(const Settings &settings);
@@ -49,6 +66,13 @@ namespace aao::economy {
     // True while the keeper holds an unfinished plot that room planning resumes before anything new is planned
     // (the room area scope then leaves the selection to the planning).
     bool plotHeld(const dk2::MyComputerPlayer &computer);
+
+    // The stored decision state of a computer keeper as plain values (strategy_view.h): the native task slot, and for a
+    // keeper with AAO memory its routes, operations, last check and the values its last readiness tests compared.
+    // Reads fields only: it calls no decision function and no engine function, and writes nothing but `view`.
+    // `use` is the keeper's policy (its ranks); `tick` the game tick.
+    void strategyView(const dk2::MyComputerPlayer &computer, const recon::Use &use, unsigned tick,
+                      strategy::View &view);
 
     // The untag step's second expiry, called by the tick right after the native untag timer. With the stock
     // settings it returns at once. When the keeper's gold marks made no progress for gold_stall_release_ticks in task

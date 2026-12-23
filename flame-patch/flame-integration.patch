@@ -1,5 +1,5 @@
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index c3813e5..36d344b 100644
+index c3813e5..c05140b 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -1,5 +1,10 @@
@@ -13,7 +13,7 @@ index c3813e5..36d344b 100644
  set(RESOURCES_FILE ${CMAKE_CURRENT_BINARY_DIR}/resources.rc)
  set(WELCOME__HEADER ${CMAKE_CURRENT_LIST_DIR}/patches/welcome_window/resources/resources.h)
  set(WELCOME__MAIN_BACKGROUND ${CMAKE_CURRENT_LIST_DIR}/patches/welcome_window/resources/main_background.png)
-@@ -22,7 +27,33 @@ collect_sources(GAME_LAYOUT_SOURCES dk2/gui/game)
+@@ -22,7 +27,34 @@ collect_sources(GAME_LAYOUT_SOURCES dk2/gui/game)
  collect_sources(GOG_PATCH_SOURCES gog_patch_dll)
  collect_sources(WEANETR_SOURCES weanetr_dll)
  
@@ -43,11 +43,12 @@ index c3813e5..36d344b 100644
 +        "${AAO_ROOT}/src/cheats.cpp"
 +        "${AAO_ROOT}/src/player_activity.cpp"
 +        "${AAO_ROOT}/src/session_log.cpp"
++        "${AAO_ROOT}/src/skirmish_setup.cpp"
 +        "${AAO_ROOT}/src/spell_prisoner_diagnostics.cpp"
          main.cpp
          dkii_exe_functions.cpp
          dk2/MyWindow.cpp
-@@ -171,6 +202,27 @@ add_library(${TARGET} SHARED
+@@ -171,6 +203,27 @@ add_library(${TARGET} SHARED
          ${RESOURCES_FILE}
          )
  target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR} gog_patch_dll)
@@ -160,10 +161,10 @@ index 34dbff3..2ba45b6 100644
      bool v2; // al
      if ( this->smthEnabled || !this->ddSceneInitialized )
 diff --git a/src/dk2/CWorld.cpp b/src/dk2/CWorld.cpp
-index d2db715..ebb6a92 100644
+index d2db715..3427e2a 100644
 --- a/src/dk2/CWorld.cpp
 +++ b/src/dk2/CWorld.cpp
-@@ -2,11 +2,18 @@
+@@ -2,11 +2,19 @@
  // Created by DiaLight on 19.10.2024.
  //
  #include <dk2/CWorld.h>
@@ -172,6 +173,7 @@ index d2db715..ebb6a92 100644
 +#include "engine_guards.h"
 +#include "observer_runtime.h"
 +#include "cheats_runtime.h"
++#include "skirmish_setup.h"
  #include <dk2/entities/CActionPoint.h>
  #include <dk2/entities/CCreature.h>
  #include <dk2/entities/CPlayer.h>
@@ -182,7 +184,7 @@ index d2db715..ebb6a92 100644
  #include <dk2/world/nav/MyNavigationSystem.h>
  #include <patches/gui/game/esc_options/btn_autosave.h>
  
-@@ -266,6 +273,22 @@ int dk2::CWorld::WorldTrigger_cpp_519F90(__int16 a2_heroPartyIdx, int a3_actionP
+@@ -266,6 +274,22 @@ int dk2::CWorld::WorldTrigger_cpp_519F90(__int16 a2_heroPartyIdx, int a3_actionP
      return spawnWholeParty(this, (uint8_t) a2_heroPartyIdx, a3_actionPointId, (uint8_t) a4_bool);
  }
  
@@ -205,7 +207,7 @@ index d2db715..ebb6a92 100644
  BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
          int x,
          int y,
-@@ -277,13 +300,18 @@ BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
+@@ -277,13 +301,20 @@ BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
  int dk2::CWorld::saveToFile(const char *path) {
      int status;
      MyFile_Disc *file = nullptr;
@@ -219,6 +221,8 @@ index d2db715..ebb6a92 100644
      MyFile_Disc_delete(&status, file);
      patch::autosave::updateLastAutoSaveTime();
 +    aao::saveGameResult(saved);
++    // AAO: the memory of its keepers beside the save; the save itself is the engine's
++    if (saved) aao::savedGameWritten(path);
      return 1;
  }
  int dk2::CWorld::loadFromFile(const char *a2_savePath) {
@@ -226,7 +230,18 @@ index d2db715..ebb6a92 100644
      int status;
      Pos2i v9 = {0, 0};
      static_MyInputManagerCb_setCursorIconAndDraw(&status, 0, 0, &v9);
-@@ -320,6 +348,7 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -303,7 +334,10 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+     } else {
+         this->v_fun_510730((int)sub_510790, (int)this);
+     }
++    // AAO: the save, not the lobby's rows, says who plays each seat (saved_seats.h)
++    aao::savedGameLoadBegins(a2_savePath);
+     bool v3_failedToload = this->v_fun_50E920_loadsaveFile((int)a2_savePath) == 0;
++    aao::savedGameLoadEnds();
+     int buf_field_A3A3 = this->buf_field_A3A3;
+     if (v3_failedToload) {
+         if (buf_field_A3A3) {
+@@ -320,6 +354,7 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
              CNetworkCommunication_instance.fun_524050(1, 0);
          char Buffer[292];
          sprintf(Buffer, "Failed to load saved game (%s)", a2_savePath);
@@ -234,7 +249,7 @@ index d2db715..ebb6a92 100644
          return 0;
      }
      patch::autosave::updateLastAutoSaveTime();
-@@ -333,8 +362,13 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -333,8 +368,14 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      }
      this->v_sub_509820();
      this->fA3AF = 0;
@@ -244,12 +259,13 @@ index d2db715..ebb6a92 100644
 +        aao::observerWorldReloaded();
 +        aao::cheatsWorldReloaded();
 +        aao::inPlaceLoadResult(true, tickBeforeLoad);
++        aao::reportSavedSeats();
          return 1;
 +    }
      CNetworkCommunication_instance.fun_524050(1, 0);
      if (MyResources_instance.gameCfg.useFe_playMode != 3)
          return 1;
-@@ -363,6 +397,8 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -363,6 +404,8 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      this->fA3AF = 0;
      if (MyResources_instance.gameCfg.useFe_playMode == 3)
          CNetworkCommunication_instance.fun_524050(1, 0);
@@ -675,7 +691,7 @@ index 30ac49c..cb4d1ce 100644
                      GameSession_worldHighestTickTime = v27;
                  if (v27 > 25) {
 diff --git a/src/dk2/button/button_functions.cpp b/src/dk2/button/button_functions.cpp
-index a5eab96..8dc891a 100644
+index a5eab96..ae5c0f2 100644
 --- a/src/dk2/button/button_functions.cpp
 +++ b/src/dk2/button/button_functions.cpp
 @@ -12,6 +12,7 @@
@@ -686,15 +702,51 @@ index a5eab96..8dc891a 100644
  #include "patches/logging.h"
  #include "weanetr_dll/MLDPlay.h"
  
-@@ -715,6 +716,7 @@ int __cdecl dk2::CButton_handleLeftClick_changeMenu(uint32_t idx, int command, C
+@@ -255,6 +256,7 @@ int __cdecl dk2::CButton_handleLeftClick_changeMenu(uint32_t idx, int command, C
+             comp->fun_533460(0);
+             if (comp->fun_53EF60(2u, comp->playersCount))
+                 comp->loadMapThumbnail(comp->mapName);
++            aao::lobby::lobbyOpens(*comp); // AAO: the lobby's choices start anew (the rows follow: lobbyFilled)
+             break;
+         case 22:
+             if (g_network_string_list) {
+@@ -499,6 +501,12 @@ int __cdecl dk2::CButton_handleLeftClick_changeMenu(uint32_t idx, int command, C
+                     break;
+                 }
+             }
++            if (command == 88) {
++                // AAO: the Skirmish list's own handler for the entry of the lobby's map, and the list scrolled to it.
++                // The original calls the multiplayer list's handler for both (below).
++                aao::lobby::mapSelectOpens(*comp, foundBtn);
++                break;
++            }
+             if (foundBtn) ((CVerticalSlider *) foundBtn->f78_next)->v_fun_529000(0);
+             CButton_handleLeftClick_5415D0(0, 0, comp);
+         } break;
+@@ -715,14 +723,21 @@ int __cdecl dk2::CButton_handleLeftClick_changeMenu(uint32_t idx, int command, C
                      v56_playerIdx = 0;
                  --v57_left;
              } while (v57_left);
-+            aao::lobby::matchStarts(); // AAO: the slots with an AAO profile
++            // AAO: the personalities, the AAO profiles and the teams by seat; the keeper the local player plays (3 in
++            // the original)
++            const unsigned localKeeper = aao::lobby::matchStarts(*comp);
              MyResources_instance.gameCfg._aiPlayercount = g__aiPlayersCount;
              MyResources_instance.gameCfg.useFe_playMode = 2;
-             MyResources_instance.gameCfg.useFe_unkTy = 3;
-@@ -1068,6 +1070,7 @@ uint8_t __cdecl dk2::Button_addAiPlayer(int a1, int a2, CFrontEndComponent *a3_f
+-            MyResources_instance.gameCfg.useFe_unkTy = 3;
++            MyResources_instance.gameCfg.useFe_unkTy = int(localKeeper);
+             wcsncpy(MyResources_instance.gameCfg.levelName, comp->mapName, 0x40u);
+             MyResources_instance.gameCfg.levelName[63] = 0;
+             MyResources_instance.gameCfg.hasSaveFile = 0;
+             MyResources_instance.playerCfg.mgIntroSwitch = 45;
+             comp->applyLevelVariables();
++            // AAO: the Game Speed of the Skirmish lobby is kept as the game keeps the speed of its in-game options
++            // (0042AECD): applyLevelVariables only sets it for a Skirmish (0054A0C4), so the front end showed 100%
++            // again after a match, and a game loaded after a new start of the program ran at the stored speed
++            MyResources_instance.gameCfg.saveGameSpeed(MyResources_instance.gameCfg.gameSpeed);
+             comp->gotoComponent(&CGameComponent_instance);
+         } break;
+         case 92:
+@@ -1068,6 +1083,7 @@ uint8_t __cdecl dk2::Button_addAiPlayer(int a1, int a2, CFrontEndComponent *a3_f
      g_MyPlayerConfig_instance_arr[v6_playerIdx].totalTimeMs_shr4 = 0;
      g_MyPlayerConfig_instance_arr[v6_playerIdx]._physMem_mb = 0;
      *(DWORD *)g_MyPlayerConfig_instance_arr[v6_playerIdx].name_or_aiId = 0;
@@ -702,11 +754,30 @@ index a5eab96..8dc891a 100644
      a3_frontend->findBtnBySomeId(681, 9)->f30_arg = (uint32_t *) 8;
      uint8_t *MbString = MyMbStringList_idx1091_getMbString(g_Obj66F168_arr[*(DWORD *)g_MyPlayerConfig_instance_arr[v5_playerIdx].name_or_aiId].strId);
      MBToUni_convert(MbString, g_wchar_buf, 511);
+@@ -1086,7 +1102,9 @@ uint8_t __cdecl dk2::Button_addAiPlayer(int a1, int a2, CFrontEndComponent *a3_f
+             g_MyPlayerConfig_instance_arr[v5_playerIdx].totalTimeMs_shr4,
+             g_MyPlayerConfig_instance_arr[v5_playerIdx]._physMem_mb,
+             MultiByteStr);
+-    return (uint8_t) ++g__aiPlayersCount;
++    const uint8_t count = (uint8_t) ++g__aiPlayersCount;
++    aao::lobby::lobbyFilled(*a3_frontend); // AAO: back from a Skirmish, the lobby as it was started
++    return count;
+ }
+ 
+ char dk2::CFrontEndComponent::lobbyMapWasChanged(int a2) {
+@@ -1127,6 +1145,7 @@ char dk2::CFrontEndComponent::lobbyMapWasChanged(int a2) {
+             }
+         }
+     }
++    if (this->_tableTy == 7) aao::lobby::mapChanged(*this); // AAO: the keepers the count above missed
+     return 0;
+ }
+ 
 diff --git a/src/dk2/components/CGameComponent.cpp b/src/dk2/components/CGameComponent.cpp
-index 75ba3cf..1c6f04f 100644
+index 75ba3cf..0f7c85e 100644
 --- a/src/dk2/components/CGameComponent.cpp
 +++ b/src/dk2/components/CGameComponent.cpp
-@@ -2,6 +2,14 @@
+@@ -2,6 +2,15 @@
  // Created by DiaLight on 24.07.2024.
  //
  #include "dk2/components/CGameComponent.h"
@@ -717,11 +788,12 @@ index 75ba3cf..1c6f04f 100644
 +#include "background_runtime.h"
 +#include "observer_runtime.h"
 +#include "observer_hud_runtime.h"
++#include "skirmish_setup.h"
 +#include "cheats_runtime.h"
  
  #include <patches/gui/game/esc_options/btn_autosave.h>
  #include <patches/limit_tps.h>
-@@ -86,6 +94,7 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -86,6 +95,7 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
      }
  
@@ -729,9 +801,14 @@ index 75ba3cf..1c6f04f 100644
      if (MyResources_instance.gameCfg.hasSaveFile) {
          if (patch::buffer_overrun_fix::enabled) {
              char* SavFile = MyResources_instance.gameCfg.getSavFile();
-@@ -100,8 +109,10 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -98,10 +108,15 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+             CWorld_instance.showLoadingScreen();
+             CWorld_instance.releaseSurface();
              CWorld_instance.fun_511180();
++            // AAO: the save, not the lobby's rows, says who plays each seat (saved_seats.h)
++            aao::savedGameLoadBegins(v41);
              int v4 = CWorld_instance._loadSaveFile((int) v41);
++            aao::savedGameLoadEnds();
              CWorld_instance.fun_5111E0();
 -            if (!v4)
 +            if (!v4) {
@@ -741,9 +818,14 @@ index 75ba3cf..1c6f04f 100644
          } else {
              char* SavFile = MyResources_instance.gameCfg.getSavFile();
              wchar_t Buffer[64];
-@@ -115,9 +126,13 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -113,11 +128,18 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+             CWorld_instance.showLoadingScreen();
+             CWorld_instance.releaseSurface();
              CWorld_instance.fun_511180();
++            // AAO: the save, not the lobby's rows, says who plays each seat (saved_seats.h)
++            aao::savedGameLoadBegins(v41);
              int v4 = CWorld_instance._loadSaveFile((int) v41);
++            aao::savedGameLoadEnds();
              CWorld_instance.fun_5111E0();
 -            if (!v4)
 +            if (!v4) {
@@ -756,13 +838,16 @@ index 75ba3cf..1c6f04f 100644
      } else if (!MyResources_instance.gameCfg.useFe2d_unk1) {
          CHAR MultiByteStr[64];
          if (!unicodeToUtf8(MyResources_instance.gameCfg.levelName, MultiByteStr, 64))
-@@ -186,6 +201,23 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -186,6 +208,27 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          g_paletteEntries[0].peRed,
          0xFF, 0});
      patch::autosave::updateLastAutoSaveTime();
 +    // AAO: developer-only AI vs AI (DK2_AAO_AI_VS_AI=ON): the local slot is handed to the stock Master Keeper
 +    // with the slot binder's own calls, after the level load and before the match records describe the slots.
 +    aao::prepareAiVsAiMatch(loadedFromSave);
++    // AAO: the lobby's seats and teams of a new local Skirmish: the keeper of seat 0 when the human plays another
++    // colour, and the alliances of every team (native calls only; a save carries its own)
++    aao::applySkirmishSetup(loadedFromSave);
 +    // AAO: which keepers AAO plays (the lobby, the launcher or the marks of the save)
 +    aao::designateKeepers(loadedFromSave);
 +    // AAO: the launcher's seed (-Seed) for a new local Skirmish match, before the first tick
@@ -772,6 +857,7 @@ index 75ba3cf..1c6f04f 100644
 +    aao::beginKeeperMatch();
 +    aao::beginMatch(loadedFromSave);
 +    aao::beginAiVsAiMatch();
++    aao::beginSkirmishSetup();
 +    if (loadedFromSave) aao::loadGameResult(true);
 +    aao::beginObserverMatch();
 +    aao::beginObserverHud();
@@ -780,7 +866,7 @@ index 75ba3cf..1c6f04f 100644
      // hook::BEFORE_GAME_LOOP
      while (!this->exit_flag) {
          // hook::TICK_GAME_LOOP
-@@ -230,6 +262,15 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -230,6 +273,15 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
          if (!MyResources_instance.gameCfg.useFe2d_unk1 && !this->gameSession.tick(needBlt))
              this->exit_flag = 1;
@@ -796,7 +882,7 @@ index 75ba3cf..1c6f04f 100644
          if (needBlt && (this->gameSession.f268 || MyResources_instance.gameCfg.f12C)) {
              MyWindow_instance.takeScreenshot();
              this->gameSession.f268 = 0;
-@@ -242,11 +283,16 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -242,11 +294,16 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              if (MyResources_instance.gameCfg.useFe3d)
                  CFrontEndComponent_instance.draw2dGui();
          }
@@ -814,7 +900,7 @@ index 75ba3cf..1c6f04f 100644
          patch::autosave::Autosave_tick();
          ++this->fpsCalc_drawCount;
          patch::limit_tps::call();
-@@ -268,6 +314,14 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -268,6 +325,14 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
      }
      // hook::AFTER_GAME_LOOP
@@ -853,7 +939,7 @@ index 9a88962..bf5d4c6 100644
          case WM_SYSCOMMAND: {
              switch ( wParam ) {
 diff --git a/src/dk2/gui/button_render.cpp b/src/dk2/gui/button_render.cpp
-index 92d3732..3612f57 100644
+index 92d3732..899e49e 100644
 --- a/src/dk2/gui/button_render.cpp
 +++ b/src/dk2/gui/button_render.cpp
 @@ -9,6 +9,7 @@
@@ -868,13 +954,13 @@ index 92d3732..3612f57 100644
      uint8_t v91_localTextRenderer_buf[sizeof(MyTextRenderer)];
      MyTextRenderer &v91_localTextRenderer = *(MyTextRenderer*) v91_localTextRenderer_buf;
  
-+    a4_curBtnInfo = aao::lobby::withProfileLabels(a2_bufElementsCount, a4_curBtnInfo); // AAO: the AAO profiles in the lobby
++    a4_curBtnInfo = aao::lobby::withLabels(*this, a2_bufElementsCount, a4_curBtnInfo); // AAO: the profiles, colours and teams in the lobby
 +
      v91_localTextRenderer.constructor();
      int *p_maxX = &v96_aabs[0].maxX;
      int v98_try_level = 0;
 diff --git a/src/dk2/gui/main/single_player/win_skirmish.cpp b/src/dk2/gui/main/single_player/win_skirmish.cpp
-index 9d0c8df..cc507ed 100644
+index 9d0c8df..94fa3c7 100644
 --- a/src/dk2/gui/main/single_player/win_skirmish.cpp
 +++ b/src/dk2/gui/main/single_player/win_skirmish.cpp
 @@ -10,6 +10,7 @@
@@ -885,9 +971,35 @@ index 9d0c8df..cc507ed 100644
  
  namespace {
  
-@@ -41,8 +42,8 @@ namespace {
+@@ -40,9 +41,34 @@ namespace {
+             BT_CTextBox, 459, 0, NULL, NULL, 0, 0, 0x00000000, 0x00000000, 0,
              1480, 460, 960, 120, 0, 0, 0, 0, 0, NULL, dk2::CButton_render_546400, 0x00000000, 1492, 0x00000000, 0x00000000, 0
          },
++        // AAO: the Team column stands before the list: the first button under the cursor takes a click (0052BC50)
++        {  // AAO: the heading of the Team column, the one the multiplayer lobby draws its alliance marks in (005449F5)
++            BT_CTextBox, aao::lobby::teamHeader, 0, NULL, NULL, 0, 0, 0x00000000, 0x00000000, 0,
++            548, 460, 408, 80, 0, 0, 0, 0, 0, NULL, aao::lobby::renderTeamHeader, 0x00000000, 0, 0x00000000, 0x00000000, 0
++        },
++        {  // AAO: the Team cell of the list's item 0
++            BT_CClickButton, aao::lobby::teamCell + 0, 0, aao::lobby::teamCellLeftClick, aao::lobby::teamCellRightClick, 0, 0, 0, 0x00000000, 0,
++            548, 536, 408, 75, 0, 0, 408, 75, 0, NULL, aao::lobby::renderTeamCell, 0x00000000, 0, 0x00000000, 0x00000000, 0
++        },
++        {  // AAO: the Team cell of the list's item 1
++            BT_CClickButton, aao::lobby::teamCell + 1, 0, aao::lobby::teamCellLeftClick, aao::lobby::teamCellRightClick, 0, 0, 1, 0x00000000, 0,
++            548, 611, 408, 75, 0, 0, 408, 75, 0, NULL, aao::lobby::renderTeamCell, 0x00000000, 0, 0x00000000, 0x00000000, 0
++        },
++        {  // AAO: the Team cell of the list's item 2
++            BT_CClickButton, aao::lobby::teamCell + 2, 0, aao::lobby::teamCellLeftClick, aao::lobby::teamCellRightClick, 0, 0, 2, 0x00000000, 0,
++            548, 686, 408, 75, 0, 0, 408, 75, 0, NULL, aao::lobby::renderTeamCell, 0x00000000, 0, 0x00000000, 0x00000000, 0
++        },
++        {  // AAO: the Team cell of the list's item 3
++            BT_CClickButton, aao::lobby::teamCell + 3, 0, aao::lobby::teamCellLeftClick, aao::lobby::teamCellRightClick, 0, 0, 3, 0x00000000, 0,
++            548, 761, 408, 75, 0, 0, 408, 75, 0, NULL, aao::lobby::renderTeamCell, 0x00000000, 0, 0x00000000, 0x00000000, 0
++        },
++        {  // AAO: the Team cell of the list's item 4
++            BT_CClickButton, aao::lobby::teamCell + 4, 0, aao::lobby::teamCellLeftClick, aao::lobby::teamCellRightClick, 0, 0, 4, 0x00000000, 0,
++            548, 836, 408, 75, 0, 0, 408, 75, 0, NULL, aao::lobby::renderTeamCell, 0x00000000, 0, 0x00000000, 0x00000000, 0
++        },
          {
 -            BT_CListBox, 86, 0, NULL, NULL, 0, 0, (uint32_t) dk2::CListBox__5445C0, (uint32_t) dk2::Button_getPlayerDesc, 0,
 -            64, 536, 1328, 300, 0, 0, 1328, 300, 0, dk2::CListBox_sub_530440, dk2::Button_playersRenderTick, (uint32_t) CListBox__ret, 50, (uint32_t) &dk2::g_listItemNum, 0x00000000, 0
@@ -896,7 +1008,7 @@ index 9d0c8df..cc507ed 100644
          },
          {
              BT_CClickButton, 464, 0, dk2::Button_kickPlayer, NULL, 0, 0, 0xFFFFFFFF, 0x00000000, 0,
-@@ -73,7 +74,7 @@ namespace {
+@@ -73,9 +99,13 @@ namespace {
              2336, 1688, 192, 192, 0, 0, 192, 192, 0, NULL, dk2::CClickButton_renderApplyBtn, 0x00000000, 0, 0x00000000, 0x00000000, 35
          },
          {
@@ -904,7 +1016,13 @@ index 9d0c8df..cc507ed 100644
 +            BT_CClickButton, 681, 0, aao::lobby::leftClick, aao::lobby::rightClick, 0, 0, 0x00000000, 0x00000000, 0,
              624, 1044, 776, 108, 0, 0, 776, 108, 0, NULL, dk2::CClickButton_render_532670, 0x00000000, 0, 0x00000000, 0x00090001, 32
          },
++        {  // AAO: the keeper (colour and start) of the selected row; the label is a picture of lobby_keepers.cpp
++            BT_CClickButton, aao::lobby::colourButton, 0, aao::lobby::colourLeftClick, aao::lobby::colourRightClick, 0, 0, 0x00000000, 0x00000000, 0,
++            64, 892, 660, 108, 0, 0, 660, 108, 0, NULL, dk2::CClickButton_render_532670, 0x00000000, 0, 0x00000000, 0x00090001, 32
++        },
  
+         EngOfButtonList,
+     };
 diff --git a/src/dkii_exe_functions.cpp b/src/dkii_exe_functions.cpp
 index 30b0072..a3628b3 100644
 --- a/src/dkii_exe_functions.cpp

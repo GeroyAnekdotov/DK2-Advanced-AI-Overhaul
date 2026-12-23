@@ -17,6 +17,8 @@
 #include "observer_runtime.h"
 #include "player_activity.h"
 #include "session_log.h"
+#include "skirmish_setup.h"
+#include "team_numbers.h"
 
 #include <array>
 #include <cstddef>
@@ -222,7 +224,7 @@ namespace {
             provenance = "local_process";
         } else if (kind == "MATCH_SLOT" || kind == "KEEPER_RESULT") {
             category = "lifecycle";
-        } else if (kind == "AAO_CONTROL" || kind == "AI_VS_AI") {
+        } else if (kind == "AAO_CONTROL" || kind == "AI_VS_AI" || kind == "SKIRMISH_SETUP") {
             category = "lifecycle";
             provenance = "aao_runtime";
         } else if (kind == "KEEPER_PROFILE") {
@@ -726,6 +728,27 @@ namespace {
             ++count;
             tag = player->nextIdx;
         }
+        // Teams: the groups of mutual allies among the keepers, numbered by the rule every place uses that shows a
+        // team (team_numbers.h; the Observer HUD's assignTeams, the lobby's Team column): the lobby's number when it
+        // gave one, else by the lowest keeper. A keeper without an allied keeper, the heroes and the neutral player
+        // have none.
+        const auto keeperAt = [&entries](size_t i) {
+            const unsigned number = entries[i].ref.logical;
+            return entries[i].ref.tag != dk2::g_goodPlayerId && entries[i].ref.tag != dk2::g_neutralPlayerId &&
+                number >= aao::teams::firstKeeper && number < aao::teams::playerLimit;
+        };
+        aao::teams::Numbers mutual{};
+        for (size_t a = 0; a < count; ++a)
+            for (size_t b = 0; b < count; ++b) {
+                if (a == b || !keeperAt(a) || !keeperAt(b)) continue;
+                const unsigned na = entries[a].ref.logical, nb = entries[b].ref.logical;
+                if (allyTable(*entries[a].player)[nb] == 1 && allyTable(*entries[b].player)[na] == 1)
+                    mutual[na] |= uint8_t(1u << nb);
+            }
+        const aao::teams::Numbers teamNumbers = aao::teams::numbers(mutual, aao::lobbyTeams());
+        std::array<char, 16> team{};
+        for (size_t i = 0; i < count; ++i)
+            if (keeperAt(i)) team[i] = aao::teams::mark(teamNumbers[entries[i].ref.logical]);
         for (size_t i = 0; i < count; ++i) {
             const auto &entry = entries[i];
             const auto &player = *entry.player;
@@ -746,14 +769,15 @@ namespace {
                 entry.ref.tag, refs.data(), count);
             char engagedTick[16] = "none";
             if (slot.aaoEngaged) std::snprintf(engagedTick, sizeof(engagedTick), "%u", control->engagedTick);
+            const char teamName[5] = {team[i] ? team[i] : 'n', team[i] ? '\0' : 'o', 'n', 'e', '\0'};
             char fields[640];
             std::snprintf(fields, sizeof(fields),
                 "map_load=%u reason=%s logical_player=%u role=%s control=%s seat=%s computer_player_on=%u "
-                "team=unknown allies=%s allies_complete=%u ally_source=native_ally_table player_status=%d "
+                "team=%s allies=%s allies_complete=%u ally_source=native_ally_table player_status=%d "
                 "aao_control=%s aao_engaged_tick=%s aao_actions=%u aao_action_results_nonzero=%u "
                 "player_list_complete=%u",
                 mapLoad, reason, entry.ref.logical, aao::match::roleName(slot.role), aao::match::controlName(slot),
-                aao::match::seatName(slot), unsigned(slot.computerPlayerOn), allies, unsigned(alliesComplete),
+                aao::match::seatName(slot), unsigned(slot.computerPlayerOn), teamName, allies, unsigned(alliesComplete),
                 player.status, aao::match::aaoControlName(slot), engagedTick,
                 slot.role == Role::Keeper && control ? control->actions : 0u,
                 slot.role == Role::Keeper && control ? control->nonzeroResults : 0u, unsigned(complete));
@@ -1343,6 +1367,11 @@ void aao::emitBackgroundEvent(unsigned tick, const char *fields) {
 void aao::emitAiVsAiEvent(unsigned keeper, unsigned tick, const char *fields) {
     // Outside an observed skirmish the record carries match=0; keeper 0 when the local slot was not found.
     emit("AI_VS_AI", matchActive ? matchNumber : 0, tick, keeper ? int(keeper) : -1, fields, false, "computer");
+}
+
+void aao::emitSkirmishSetupEvent(unsigned keeper, unsigned tick, const char *fields) {
+    // The seats and teams of the Skirmish lobby as skirmish_setup.cpp applied them; the local keeper's tag.
+    emit("SKIRMISH_SETUP", matchActive ? matchNumber : 0, tick, keeper ? int(keeper) : -1, fields);
 }
 
 void aao::emitHumanCommand(unsigned keeper, unsigned tick, const char *fields) {

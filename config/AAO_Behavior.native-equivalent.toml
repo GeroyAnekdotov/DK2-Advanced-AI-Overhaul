@@ -175,6 +175,7 @@ gold_marks_by_demand = "native"
 [construction]
 initial_tiles_percent = "native"
 free_room_tiles = "native"
+storage_recovery = "native"
 
 [rooms.priority]
 order = "native"
@@ -418,6 +419,7 @@ elite_dark_angel = "native"
 [creatures.sacrifice]
 enabled = "native"
 always = "native"
+exchange_only = "native"
 maximum_level = "native"
 
 [creatures.sacrifice.maximum]

@@ -47,4 +47,8 @@ namespace aaocm::lang {
     const std::vector<std::string> &problems();
     // Every key of the built-in English texts, sorted (tests).
     std::vector<std::string> englishKeys();
+    // The built-in English text of `key`, or "" when the program has none: what a text means whatever the language
+    // file says (catalog.cpp tells the tick units by it).
+    const char *english(const char *key);
+    inline const char *english(const std::string &key) { return english(key.c_str()); }
 }

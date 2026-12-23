@@ -26,6 +26,9 @@ namespace aao {
     bool aiVsAiConfigured();
     // After the level load and CWorld::sub_511280, before the match records begin (Flame CGameComponent).
     void prepareAiVsAiMatch(bool loadedFromSave);
+    // The logical number of the local keeper the native computer player took over for this match, 0 without a
+    // takeover. Keeper 3 in the original seating; any keeper of the map when the lobby seated the local row elsewhere.
+    unsigned aiVsAiLocalKeeper();
     // After beginMatch: the setup record (AI_VS_AI).
     void beginAiVsAiMatch();
     // Every native computer-player tick, before the keeper module: counts the ticks of every computer keeper

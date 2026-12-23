@@ -39,19 +39,25 @@ namespace aaocm {
     };
 
     // A default that a version replaced on purpose: an old file that still has the old default takes the new one, in a
-    // profile whose supplied file has that new value (My Keeper keeps its own).
+    // profile whose supplied file has that new value (My Keeper keeps its own). 0.9.8 replaced many defaults of
+    // AAO - Normal and AAO - Easy at once (changed_defaults_0_9_8.inc): a player who never changed a value gets the new
+    // profile whole, and every value the player chose stays.
     struct ChangedDefault {
         EntryId id;
         const char *oldValue; // as written in the files shipped before
         const char *newValue; // as written in the files of the version that changed it; null: any
         EntryId marker;       // an entry that version introduced: a file that names it is not older, and keeps its value
         const char *since;    // the version that changed it
+        unsigned profile = 0; // the profile whose supplied value changed (its id in aao::profiles::table); 0: any, told
+                              // by the new value alone. A row of one profile never acts on another profile's file,
+                              // nor on a file whose profile is not known (a settings file imported by hand)
     };
     const std::vector<ChangedDefault> &changedDefaults();
 
-    // The template's text with the old file's values carried by key (see above). `oldDefault` may be null.
+    // The template's text with the old file's values carried by key (see above). `oldDefault` may be null. `profileId`
+    // is the id of the profile the old file belongs to, 0 when that is not known.
     std::string carrySettings(const std::string &oldBytes, const std::string *oldDefault, const std::string &templateBytes,
-                              CarryReport &report);
+                              CarryReport &report, unsigned profileId = 0);
 
     // The record of AAO_ConfigManager.ini for a profile's file, and the version this program carries files to.
     std::string schemaKey(unsigned profile);
