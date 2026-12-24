@@ -29,6 +29,7 @@ Pick a profile for each computer opponent in the Skirmish lobby. Different oppon
 - **AAO - Normal**: the full AAO experience and the one to try first. It plays two actions per game turn, where the original plays one.
 - **AAO - Easy**: AAO's smarter play with a familiar dungeon: the original building order, standard 5×5 rooms and one action per game turn. It only throws Flies out of its dungeon, and it waits for a bigger army before it attacks.
 - **My Keeper**: build your own opponent. It starts out as the original Master Keeper, and you change what you like in the launcher. Resetting it brings back the original behaviour.
+- **AAO - Hard (in development)**: a more challenging profile inspired by the strategies of experienced DK2 players, featuring optimized dungeon layouts, advanced creature management, efficient training and stronger armies. Not yet available.
 
 In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. Colour selection works in AI vs AI too. After a match the lobby remembers your set-up, including the selected game speed.
 
@@ -62,8 +63,10 @@ If you already use Flame or another mod, back up your game folder first.
 ## Compatibility
 
 - Made and tested for Dungeon Keeper II 1.7, the English GOG edition, on Windows. You need your own copy of the game.
+- Players have reported that AAO also works with the Steam edition, although we have not tested it ourselves yet.
 - Needs the Microsoft DirectX 9.0c runtime (`d3dx9_43.dll`). If the game does not start after installing, install the DirectX End-User Runtime from Microsoft.
-- Other editions, multiplayer and the campaign are not supported.
+- Compatibility with other editions has not been tested.
+- AAO currently supports Skirmish only. Multiplayer and the campaign are not supported yet.
 
 ## Known limitations
 
