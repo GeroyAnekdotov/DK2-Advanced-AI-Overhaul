@@ -70,6 +70,7 @@ If you already use Flame or another mod, back up your game folder first.
 - GOG Galaxy's Verify / Repair restores the game's own `patch.dll`, which turns AAO off until you extract the archive again.
 - Saved games: beside each save AAO writes a small file, `<save file>.aao`, with its Keepers' plans; the save itself is not changed. Copy, rename or delete the two together. Without that file the save still loads, and the Keepers work their plans out again from what they see. With AAO installed, loading a save no longer resets the computer opponents, as the original game does.
 - Team mates do not plan attacks together yet, and AAO is not used in multiplayer.
+- Teams: only 2 against 2 has been played through to a team's victory. Other splits, such as 1 against 3 or three teams, are supported but have not been tried in a full match yet.
 - AAO has been tested on a limited set of Skirmish maps, so results on other maps may differ.
 
 ## Feedback and bug reports
@@ -91,7 +92,7 @@ A short form asks for the details that help, such as the AAO version and the map
 
 ## Credits
 
-Created and maintained by GeroyAnekdotov. Built on [Flame](https://github.com/DiaLight/Flame) by DiaLight. The choice of the Keeper colour in Skirmish follows the findings of [justMORTISS](https://github.com/justMORTISS/Flame), who shared them for this mod. Dungeon Keeper II was made by Bullfrog Productions and published by Electronic Arts.
+Created and maintained by GeroyAnekdotov. Built on [Flame](https://github.com/DiaLight/Flame) by DiaLight. The choice of the Keeper colour in Skirmish follows the findings of [justMORTISS](https://github.com/justMORTISS/Flame), who shared them for this mod. Special thanks to ded_marazm_skleroz (Дед) for inspiring the live Keeper statistics overlay used during AI testing. Dungeon Keeper II was made by Bullfrog Productions and published by Electronic Arts.
 
 Advanced AI Overhaul is a free, non-commercial, fan-made modification for Dungeon Keeper II. Original Dungeon Keeper II artwork, graphics and World Editor icons are credited to Bullfrog Productions and Electronic Arts. All rights remain with their respective copyright holders.
 

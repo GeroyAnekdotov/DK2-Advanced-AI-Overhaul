@@ -7,7 +7,8 @@ Choose your colour and your team in Skirmish, watch what a computer Keeper is th
 ## Skirmish lobby
 
 - **Pick your colour.** The Colour button gives the selected player the next colour of the map, with its starting position. You can play as blue or green, and a computer Keeper can sit on red. It also works in AI vs AI.
-- **Teams.** The player table has a Team column: click a cell to put a player into team 1, 2 or 3, or leave it without a team. Team mates are allied from the first moment, whether they are you, an original computer Keeper or an AAO Keeper, and a team wins together. 2 against 2, 1 against 3 and three teams all work.
+- **Teams.** The player table has a Team column: click a cell to put a player into team 1, 2 or 3, or leave it without a team. Team mates are allied from the first moment, whether they are you, an original computer Keeper or an AAO Keeper, and a team wins together. Any split with at least two sides can be set up: 2 against 2, 1 against 3, 2 against 1, up to three teams, and players without a team.
+- **What has been played so far.** 2 against 2 on a four-Keeper map: a match between computer Keepers up to the team's victory, and a shorter one with a human player, saved and loaded on the way. 2 against 1 was only started and watched for a short time. 1 against 3 and three teams are supported, but have not been tried in an actual match yet; reports are welcome.
 - **AAO Keepers respect their allies.** They never dig into, claim, attack or sell anything of an ally, and they walk through an ally's dungeon and doors. Allies do not plan attacks together yet: each Keeper still fights its own war.
 - **The lobby remembers your set-up.** After a match the map, the computer Keepers with their personalities and AAO profiles, the colours and the teams are as you left them. The Game Speed you chose is remembered as well.
 - **Smaller things.** Player names are shown in their Keeper's colour, the map list opens on the selected map with the right preview, and changing to a smaller map no longer leaves a Keeper too many.
@@ -70,4 +71,4 @@ Please report bugs and ideas on the [Issues](https://github.com/GeroyAnekdotov/D
 - `DK2_Advanced_AI_Overhaul_0.9.8.zip`
 - SHA-256: `9DAC05A93437103500A65EAC95A3FC5D187DAA83A44CAD08BFE817B86F0B2FF1`
 
-Created and maintained by GeroyAnekdotov. Built on Flame by DiaLight. The choice of the Keeper colour in Skirmish follows the findings of justMORTISS.
+Created and maintained by GeroyAnekdotov. Built on Flame by DiaLight. The choice of the Keeper colour in Skirmish follows the findings of justMORTISS. Special thanks to ded_marazm_skleroz (Дед) for inspiring the live Keeper statistics overlay used during AI testing.
