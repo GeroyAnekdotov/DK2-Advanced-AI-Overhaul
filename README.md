@@ -14,12 +14,12 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 
 ## What the computer Keepers do better
 
-- **Economy.** They mine gold and gem seams sensibly, build a Treasury next to distant mines and keep their Imps on the work that matters.
+- **Economy.** They mine gold and gem seams sensibly, build a Treasury next to distant mines, expand their gold storage when needed to keep construction moving, and keep their Imps on the work that matters.
 - **Dungeon building.** They build compact dungeons around the Heart in a sensible order. They repair, rebuild and enlarge their rooms, reconnect the ones that were cut off, and put Guard Rooms where enemies come in.
 - **Expansion.** They go after Portals, gem seams, Mana Vaults, magic items and neutral creatures, and wait until their army is ready before taking on a guarded one. They build bridges over water and lava and break through doors and traps on the way.
-- **Creatures.** They rescue unconscious creatures and trapped Imps, pull wounded fighters out of the Combat Pit, keep an eye on hunger, pay and mood, and convert the prisoners worth keeping. Unwanted creatures leave a few at a time, or are offered in the Temple for better ones.
+- **Creatures.** They rescue unconscious creatures and trapped Imps, pull wounded fighters out of the Combat Pit, keep an eye on hunger, pay and mood, and convert the prisoners worth keeping. Unwanted creatures are removed gradually, one at a time, or offered in the Temple for more useful ones. Exchange only protects selected creatures from being sacrificed unless an enabled recipe can be completed, with an optional minimum number kept in the army.
 - **Training and research.** They prefer the Combat Pit, train up to a target level and research the spells and rooms they need.
-- **Attacks.** They take on one enemy at a time. They gather the army before an attack, drop it at the front with the Hand of Evil and send reinforcements. They use Call to Arms where the fighting is. When a battle is lost they pull back instead of sending in more creatures, then rebuild and come back.
+- **Attacks.** They take on one enemy at a time. They gather the army before an attack, drop it at the front with the Hand of Evil and send reinforcements. They use Call to Arms where the fighting is. When a battle is lost they pull back instead of sending in more creatures, then rebuild and come back. Between battles they carry fighters home to recover and prioritise healthy, content creatures for the next attack.
 - **Fair play, if you want it.** The original AI's built-in advantages, such as free room tiles and free creature levels, can be switched off.
 
 ## Keeper profiles
@@ -30,11 +30,17 @@ Pick a profile for each computer opponent in the Skirmish lobby. Different oppon
 - **AAO - Easy**: AAO's smarter play with a familiar dungeon: the original building order, standard 5×5 rooms and one action per game turn. It only throws Flies out of its dungeon, and it waits for a bigger army before it attacks.
 - **My Keeper**: build your own opponent. It starts out as the original Master Keeper, and you change what you like in the launcher. Resetting it brings back the original behaviour.
 
-In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. After a match the lobby remembers your set-up.
+In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. Colour selection works in AI vs AI too. After a match the lobby remembers your set-up, including the selected game speed.
+
+## Saved games
+
+Loading a saved Skirmish game no longer resets computer Keepers to their original behaviour or drains their mana. They retain their AI profiles and continue their plans. AAO also saves its own strategic memory alongside the original save, so Keepers can resume objectives and operations after loading.
+
+Each save with an AAO Keeper has a companion `<save file>.aao` file. Copy, rename or delete the two together. The original save format is unchanged; if the companion file is missing or unusable, the save still loads and the Keepers reconstruct their plans from the game state.
 
 ## The launcher
 
-`Advanced_AI_Overhaul.exe` starts the game and lets you change more than 450 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. When settings contradict each other so that a Keeper would get stuck, the launcher says so beside them; it never changes them for you. The launcher also sets the display mode, window size, resolution and sound.
+`Advanced_AI_Overhaul.exe` starts the game and lets you change over 500 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. When settings contradict each other so that a Keeper would get stuck, the launcher says so beside them; it never changes them for you. The launcher also sets the display mode, window size, resolution and sound.
 
 Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view and a live overview of every Keeper (F11 shows or hides it; F8 opens the Strategy Inspector, which shows what one Keeper is doing and why), start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
 
@@ -68,7 +74,6 @@ If you already use Flame or another mod, back up your game folder first.
 - The recommended maximum full screen resolution is **1920 × 1440** (4:3), the highest we tested that shows the whole interface. Above it the bottom of the in-game panel is partly cut off. 4K (3840 × 2160) starts, but is not stable: the game can crash during play in Flame's software renderer, whose texture cache runs out. This happens with Flame alone as well.
 - If Windows is set to run the game as administrator, the launcher asks for the rights with the usual Windows prompt when it starts the game.
 - GOG Galaxy's Verify / Repair restores the game's own `patch.dll`, which turns AAO off until you extract the archive again.
-- Saved games: beside each save AAO writes a small file, `<save file>.aao`, with its Keepers' plans; the save itself is not changed. Copy, rename or delete the two together. Without that file the save still loads, and the Keepers work their plans out again from what they see. With AAO installed, loading a save no longer resets the computer opponents, as the original game does.
 - Team mates do not plan attacks together yet, and AAO is not used in multiplayer.
 - Teams: only 2 against 2 has been played through to a team's victory. Other splits, such as 1 against 3 or three teams, are supported but have not been tried in a full match yet.
 - AAO has been tested on a limited set of Skirmish maps, so results on other maps may differ.
