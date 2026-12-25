@@ -8,7 +8,7 @@ AAO builds on the game's original AI, focusing on better decisions and smarter g
 
 ## Download
 
-**[⬇ Download Advanced AI Overhaul 0.9.8](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip)** for Dungeon Keeper II 1.7 (GOG) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
+**[⬇ Download Advanced AI Overhaul 0.9.8](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip)** for Dungeon Keeper II 1.7 (GOG and Steam) on Windows · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases) · [How to install](#installation)
 
 ![The AAO launcher: settings of the AAO - Normal profile](images/launcher.png)
 
@@ -62,8 +62,9 @@ If you already use Flame or another mod, back up your game folder first.
 
 ## Compatibility
 
-- Made and tested for Dungeon Keeper II 1.7, the English GOG edition, on Windows. You need your own copy of the game.
-- Players have reported that AAO also works with the Steam edition, although we have not tested it ourselves yet.
+- Tested for Dungeon Keeper II 1.7 on Windows, both the English GOG edition and the Steam edition (25 December 2026). You need your own copy of the game.
+- On an isolated copy of the Steam installation, we tested the original published AAO 0.9.8 ZIP: installation, the AAO launcher, an AI vs AI Skirmish match, saving and loading, and removal with restoration of the original game files. The same download works for both editions; no separate Steam package is required.
+- Launching directly from the Steam client, the Steam overlay and Steam's file integrity verification with AAO installed have not been tested. Start the game using the AAO launcher as described above.
 - Needs the Microsoft DirectX 9.0c runtime (`d3dx9_43.dll`). If the game does not start after installing, install the DirectX End-User Runtime from Microsoft.
 - Compatibility with other editions has not been tested.
 - AAO currently supports Skirmish only. Multiplayer and the campaign are not supported yet.
