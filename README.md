@@ -12,7 +12,7 @@ For Dungeon Keeper II 1.7 (GOG or Steam) on Windows. The computer Keepers, their
 
 | | For whom |
 |---|---|
-| **[⬇ AAO 0.9.8 for the Flame Mod Loader](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader.zip)** (recommended) | For everyone who may want other mods or resource packs beside AAO. The Mod Manager installs it, switches it on and off, and puts the game's own files back when you remove it. Needs the [Flame Mod Loader & Mod Manager 0.4.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.4.0). |
+| **[⬇ AAO 0.9.8 for the Flame Mod Loader](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader-0.5.0.zip)** (recommended) | For everyone who may want other mods or resource packs beside AAO. The Mod Manager installs it, switches it on and off, and puts the game's own files back when you remove it. Needs the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0). |
 | **[⬇ AAO 0.9.8 standalone](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip)** | Everything in one archive with its own launcher, and nothing else to download. It brings its own Flame, so it cannot be combined with other code mods. |
 
 [How to install](#installation) · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases)
@@ -60,16 +60,16 @@ Use one of the two ways in a game folder, not both.
 
 ### With the Flame Mod Loader (recommended)
 
-1. Download the [Flame Mod Loader & Mod Manager 0.4.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.4.0), extract it into a folder of its own, not into the game, and start `FlameModManager.exe`.
+1. Download the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0), extract it into a folder of its own, not into the game, and start `FlameModManager.exe`.
 2. Choose your Dungeon Keeper II. Installations from Steam and GOG are found by themselves; **Browse...** takes any other folder. The Mod Loader is installed into the game you choose, and the files it replaces are kept.
-3. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader.zip) `AAO-0.9.8-FlameModLoader.zip`. Do not extract it: click **Install Mod...** and pick the ZIP file, then enable the mod.
-4. Click **Start Game**. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
+3. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader-0.5.0.zip) `AAO-0.9.8-FlameModLoader-0.5.0.zip`. Do not extract it: click **Install Mod...** and pick the ZIP file, then enable the mod.
+4. Click **Start Game**, or make a desktop shortcut with **Create Shortcut**. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
 
 **Settings:** choose **Configure...** in the **Actions** menu of AAO. The same program as in the standalone version opens, without starting the game and without the display settings; those are under **Configure Flame...** in the Mod Manager.
 
 **Coming from the standalone version:** the Mod Manager notices its Flame and asks before it takes its place. From then on start the game with the Mod Manager, not with the old launcher. To take your settings along, choose **More... > Import settings...** in AAO's settings and pick the game folder.
 
-**Updating:** install the new ZIP file in the same way; your settings are kept. This package works with version 0.4.0 of the Mod Loader only. After an update of the loader, AAO needs a package made for it.
+**Updating:** install the new ZIP file in the same way; your settings are kept. This package works with version 0.5.0 of the Mod Loader only. For 0.4.0 take [`AAO-0.9.8-FlameModLoader.zip`](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader.zip); AAO is the same in both.
 
 **Uninstalling:** choose **Remove Mod...** in the **Actions** menu, or **Remove Everything...** to put back every file the Mod Loader replaced, also those of a standalone version that was there before. Your settings stay in `flame\settings\aao`.
 
@@ -93,7 +93,7 @@ If you already use Flame or another mod, back up your game folder first.
 - Tested for Dungeon Keeper II 1.7 on Windows, both the English GOG edition and the Steam edition (25 December 2026). You need your own copy of the game.
 - On an isolated copy of the Steam installation, we tested the original published AAO 0.9.8 ZIP: installation, the AAO launcher, an AI vs AI Skirmish match, saving and loading, and removal with restoration of the original game files. The same download works for both editions; no separate Steam package is required.
 - AAO 0.9.8 for the Flame Mod Loader was tested with the Steam edition in the same way: installation with the Mod Manager, changing settings, a short AI vs AI Skirmish match, saving and loading, and "Remove Everything", which put the original game files back.
-- Launching directly from the Steam client, the Steam overlay and Steam's file integrity verification with AAO installed have not been tested. Long matches with the Steam edition have not been tested either. Start the game using the AAO launcher or the Mod Manager as described above.
+- With the Flame Mod Loader 0.5.0, **Play** in Steam opens the Mod Manager, and **Start Game** there starts the game with AAO. With the launch option `-skip-launcher` in Steam (Properties, General), **Play** starts the game with AAO directly, and Steam shows it as running; a Skirmish match was played that way. The Steam overlay does not appear in the game with the Mod Loader. Launching the standalone version directly from the Steam client, the Steam overlay with it, and Steam's file integrity verification with AAO installed have not been tested. Long matches with the Steam edition have not been tested either. Start the game using the AAO launcher or the Mod Manager as described above.
 - Needs the Microsoft DirectX 9.0c runtime (`d3dx9_43.dll`). If the game does not start after installing, install the DirectX End-User Runtime from Microsoft.
 - Other editions, such as the original discs, and other languages have not been tested.
 - AAO currently supports Skirmish only. Multiplayer and the campaign are not supported yet.
