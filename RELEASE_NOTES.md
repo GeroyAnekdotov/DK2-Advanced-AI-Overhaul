@@ -4,6 +4,10 @@
 
 Choose your colour and your team in Skirmish, watch what a computer Keeper is thinking, and load a saved game without the computer Keepers forgetting what they were doing. This release also brings everything that was prepared as the 0.9.7 hotfix: no more building dead ends, and far fewer creatures walking out. The list below is everything new since [0.9.7](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/tag/v0.9.7).
 
+## Compatibility update — 25 December 2026
+
+The published AAO 0.9.8 package has now been tested on an isolated copy of the Steam edition of Dungeon Keeper II 1.7 on Windows. Installation, the AAO launcher, an AI vs AI Skirmish match, saving and loading, and removal with restoration of the original game files worked. The existing GOG-compatible ZIP works for Steam too; no new download or version update is needed. Starting from the Steam client, the overlay and Steam's file integrity verification with the mod installed were not tested.
+
 ## Skirmish lobby
 
 - **Pick your colour.** The Colour button gives the selected player the next colour of the map, with its starting position. You can play as blue or green, and a computer Keeper can sit on red. It also works in AI vs AI.
