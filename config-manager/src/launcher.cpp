@@ -262,7 +262,7 @@ namespace aaocm {
 
     fs::path launcherConfiguration(const Install &install, const LaunchOptions &options, bool developer) {
         if (!appliesLocalProfile(options)) return {};
-        if (developer && options.behavior == "NATIVE") return install.dir / L"AAO_Behavior.native-equivalent.toml";
+        if (developer && options.behavior == "NATIVE") return install.supplied() / L"AAO_Behavior.native-equivalent.toml";
         return install.dir / toWide(profileFileOf(options));
     }
 
@@ -277,7 +277,7 @@ namespace aaocm {
         const std::string diagnostics = testing ? options.diagnostics : "OFF";
         const std::string seed = testing ? options.seed : "RANDOM";
         const std::string detail = testing && diagnostics != "OFF" ? detailSpec(options) : std::string();
-        const bool background = testing && options.background;
+        const bool background = testing && options.background && !install.module(); // a feature of AAO's own build of Flame
         const std::string observer = testing ? options.observer : "OFF";
         const bool below = testing && options.priority == "BELOWNORMAL";
         const std::string arrangement = options.localProfile == "ORIGINAL" ? "STOCK_LOCAL" : "AAO_LOCAL";
@@ -383,6 +383,24 @@ namespace aaocm {
         s.push_back(lang::format("message.launch.plan.game_arguments", {joined(plan.arguments)}));
         s.push_back(lang::format("message.launch.plan.profile", {plan.testProfile}));
         return plan;
+    }
+
+    bool writeModuleStart(const Install &install, const LaunchOptions &options, bool developer) {
+        if (!install.module()) return true;
+        std::string text = "# Written by the AAO configurator: how the module \"aao\" starts.\r\n"
+                           "# Without this file: normal play.\r\n";
+        for (auto [name, value] : launchPlan(install, options, developer).environment) {
+            // The module knows its log folder itself, and the sound belongs to the game.
+            if (value.empty() || name == "DK2_AAO_LOG_DIR" || name == "DK2_AAO_SILENT") continue;
+            if (name == "DK2_AAO_BEHAVIOR") value = "AAO\\AAO_Behavior.native-equivalent.toml"; // below the game folder
+            text += name + "=" + value + "\r\n";
+        }
+        const fs::path file = install.dir / L"AAO_Start.txt";
+        std::string present, error;
+        if (readFile(file, present, error) && present == text) return true;
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+        return bool(out);
     }
 
     namespace {

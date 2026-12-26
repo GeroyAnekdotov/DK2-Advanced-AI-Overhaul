@@ -1,0 +1,13 @@
+{
+    "format": 1,
+    "id": "aao",
+    "name": "Advanced AI Overhaul",
+    "version": "@AAO_VERSION@",
+    "loader": "@LOADER_VERSION@",
+    "author": "GeroyAnekdotov",
+    "website": "https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul",
+    "description": "A new computer keeper for Skirmish. In the lobby, give a computer keeper the profile AAO - Normal, AAO - Easy or My Keeper; the original keepers stay available. The campaign and multiplayer games keep the original computer player. \"Configure\" opens its settings.",
+    "configurator": {
+        "entrypoint": "configurator/Advanced_AI_Overhaul.exe"
+    }
+}

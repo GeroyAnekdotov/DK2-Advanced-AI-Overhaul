@@ -104,6 +104,10 @@ namespace aaocm {
     LaunchPlan launchPlan(const Install &install, const LaunchOptions &options, bool developer);
     // The configuration file the launcher's keeper reads, or "" when the lobby alone gives the profiles.
     fs::path launcherConfiguration(const Install &install, const LaunchOptions &options, bool developer);
+    // As a module of the Flame Mod Loader: the test options and cheats for the game, which the Flame Mod Manager starts,
+    // not this program. AAO_Start.txt in the settings folder, NAME=value lines the module reads.
+    // Written only when it changes; nothing for other installations. False when it cannot be written.
+    bool writeModuleStart(const Install &install, const LaunchOptions &options, bool developer);
     // The files the start needs that are missing, one per line ("" when none): the game, Flame, the configuration of the
     // launcher's keeper.
     std::string missingForLaunch(const Install &install, const LaunchOptions &options, bool developer);

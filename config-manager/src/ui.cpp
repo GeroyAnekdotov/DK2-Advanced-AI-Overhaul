@@ -1855,6 +1855,16 @@ namespace aaocm {
         }
 
         // A page's heading (no picture; the navigation shows the page's picture).
+        // As the configurator of a mod the program starts nothing: its Launch game page is the page of the Testing mode.
+        bool moduleMode() const { return install && install->module(); }
+        PageInfo shown(PageInfo info) const {
+            if (moduleMode() && info.page == Page::Launch) {
+                info.title = copyText("launcher.testing_mode.display_name");
+                info.icon = "GUI\\Rooms\\pit.png";
+            }
+            return info;
+        }
+
         void drawPageHeader(const PageInfo &info) {
             ui::heading(info.title, theme::titleSize, theme::gold);
             if (info.intro && *info.intro) ui::wrapped(info.intro, theme::textDim);
@@ -1896,6 +1906,16 @@ namespace aaocm {
         void setDeveloper(bool wanted) {
             developer = wanted;
             writeSettings({{"developer", wanted ? "1" : "0"}});
+            writeModuleStart(*install, launch, developer);
+        }
+
+        void rememberLaunch() {
+            auto values = launchSettings(launch);
+            if (moduleMode()) // the display, the sound and the process belong to the Flame Mod Manager and Flame
+                for (const char *name : {"display", "window_size", "menu_resolution", "resolution", "sound", "priority", "background"})
+                    std::erase_if(values, [&](const auto &value) { return value.first == std::string("launch.") + name; });
+            writeSettings(values);
+            writeModuleStart(*install, launch, developer);
         }
 
         void drawAdvancedPage() {
@@ -2013,9 +2033,9 @@ namespace aaocm {
             mark(std::string("launch:") + id);
         }
 
-        void drawLaunchPage() {
-            const auto before = launchSettings(launch);
-            drawPageHeader(pageInfo(Page::Launch));
+        // Starting the game and its display: only in the standalone release. As a mod's configurator the program leaves
+        // both to the Flame Mod Manager and Flame.
+        void drawStartAndDisplay() {
             const std::string missing = missingForLaunch(*install, launch, developer);
 
             // Start.
@@ -2087,6 +2107,13 @@ namespace aaocm {
                 ImGui::EndTable();
             }
             ui::endCard();
+        }
+
+        void drawLaunchPage() {
+            const auto before = launchSettings(launch);
+            drawPageHeader(shown(pageInfo(Page::Launch)));
+            if (moduleMode()) ui::wrapped(lang::text("ui.testing.module_note"), theme::textDim);
+            else drawStartAndDisplay();
 
             // Testing mode.
             ui::beginCard("testing");
@@ -2180,11 +2207,13 @@ namespace aaocm {
                     if (fs::exists(logs, code)) openFolder(logs);
                     else say(lang::text("ui.status.no_logs"), theme::textDim);
                 }
-                launchLabel("background");
-                ImGui::Checkbox("##background", &launch.background);
-                mark("launch:background");
-                launchLabel("priority");
-                launchChoice("priority", launch.priority, {"NORMAL", "BELOWNORMAL"}, px(200));
+                if (!install->module()) {
+                    launchLabel("background");
+                    ImGui::Checkbox("##background", &launch.background);
+                    mark("launch:background");
+                    launchLabel("priority");
+                    launchChoice("priority", launch.priority, {"NORMAL", "BELOWNORMAL"}, px(200));
+                }
                 ImGui::EndTable();
             }
             if (launch.testing && developer) {
@@ -2195,17 +2224,19 @@ namespace aaocm {
                     launchChoice("behaviour", launch.behavior, {"DEFAULT", "NATIVE"}, px(260));
                     launchLabel("reconstruction");
                     launchChoice("reconstruction", launch.reconstruction, {"DEFAULT", "NATIVE"}, px(260));
-                    launchLabel("validate_only");
-                    if (ImGui::Button(copyText("launcher.validate_only.display_name"))) runLauncher(true);
-                    mark("launch:validate");
-                    std::string command = "Play-DK2-AAO.cmd";
-                    for (const auto &argument : launchArguments(launch, developer)) command += " " + argument;
-                    ui::wrappedSmall(lang::format("ui.launch.command_line", {command}), theme::textFaint);
+                    if (!moduleMode()) {
+                        launchLabel("validate_only");
+                        if (ImGui::Button(copyText("launcher.validate_only.display_name"))) runLauncher(true);
+                        mark("launch:validate");
+                        std::string command = "Play-DK2-AAO.cmd";
+                        for (const auto &argument : launchArguments(launch, developer)) command += " " + argument;
+                        ui::wrappedSmall(lang::format("ui.launch.command_line", {command}), theme::textFaint);
+                    }
                     ImGui::EndTable();
                 }
             }
             ui::endCard();
-            if (launchSettings(launch) != before) writeSettings(launchSettings(launch));
+            if (launchSettings(launch) != before) rememberLaunch();
         }
 
         // Cheats & Sandbox (0.9.2): the original DK2 cheats for the player's own single-player games. The switch, the
@@ -2307,7 +2338,7 @@ namespace aaocm {
             ui::heading(lang::text("ui.cheats.notes_heading"), theme::headingSize, theme::gold);
             ui::wrappedSmall(lang::text("ui.cheats.notes"), theme::textDim);
             ui::endCard();
-            if (launchSettings(launch) != before) writeSettings(launchSettings(launch));
+            if (launchSettings(launch) != before) rememberLaunch();
         }
 
         // Whether the search field holds a query (spaces alone are none).
@@ -2425,7 +2456,7 @@ namespace aaocm {
             ImGui::SameLine(0, px(10));
             ImGui::BeginGroup();
             ui::heading(lang::text("ui.app.name"), theme::titleSize, theme::gold);
-            std::string line = lang::text("ui.app.subtitle");
+            std::string line = lang::text(moduleMode() ? "ui.app.subtitle_module" : "ui.app.subtitle");
             if (install && !install->version.empty()) line += "   " + install->version;
             // The game folder is shortened in the middle so that it ends before the profile panel; the whole path is in
             // its tooltip.
@@ -2531,7 +2562,7 @@ namespace aaocm {
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem(lang::text("ui.menu.open_game_folder"))) openFolder(install->dir);
-                if (ImGui::MenuItem(lang::text("ui.menu.choose_game_folder"))) chooseInstall();
+                if (!install->module() && ImGui::MenuItem(lang::text("ui.menu.choose_game_folder"))) chooseInstall();
                 ImGui::Separator();
                 if (ImGui::MenuItem(lang::text("ui.about.title"))) openAbout = true;
                 ImGui::EndPopup();
@@ -2599,8 +2630,13 @@ namespace aaocm {
             mark("developer");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", copyText("shared.developer_warning"));
             ImGui::Spacing();
-            for (const auto &info : pages()) {
-                if (info.page == Page::Cheats) {
+            std::vector<PageInfo> list = pages();
+            if (moduleMode()) { // the Testing mode beside Cheats & Sandbox, below the keeper's configuration
+                std::rotate(list.begin(), list.begin() + 1, list.end() - 1);
+                list[list.size() - 2] = shown(list[list.size() - 2]);
+            }
+            for (const auto &info : list) {
+                if (info.page == (moduleMode() ? Page::Launch : Page::Cheats)) {
                     // A faint rule sets the player utilities apart from the keeper's configuration above it.
                     ImGui::Dummy(ImVec2(0, px(4)));
                     const ImVec2 at = ImGui::GetCursorScreenPos();
@@ -2893,7 +2929,7 @@ namespace aaocm {
             if (beginModal(dialogName("ui.developer.title", "Developer options").c_str(), openDeveloperWarning, px(560))) {
                 ui::wrapped(copyText("shared.developer_warning"), theme::orange);
                 ImGui::Spacing();
-                ui::wrappedSmall(lang::text("ui.developer.where"), theme::textDim);
+                ui::wrappedSmall(lang::text(moduleMode() ? "ui.developer.where_module" : "ui.developer.where"), theme::textDim);
                 ImGui::Spacing();
                 if (ImGui::Button(copyText("shared.show_developer_options"))) {
                     setDeveloper(true);
@@ -2923,14 +2959,14 @@ namespace aaocm {
                 ImGui::SameLine(0, px(12));
                 ImGui::BeginGroup();
                 ui::heading(lang::text("ui.app.name"), theme::headingSize, theme::gold);
-                ui::text(lang::text("ui.app.subtitle"), theme::text);
+                ui::text(lang::text(moduleMode() ? "ui.app.subtitle_module" : "ui.app.subtitle"), theme::text);
                 ui::wrappedSmall(lang::format("ui.about.version", {AAOCM_SCHEMA_VERSION}), theme::textDim);
                 ImGui::EndGroup();
                 ImGui::Spacing();
-                ui::wrapped(lang::text("ui.about.description"), theme::text);
+                ui::wrapped(lang::text(moduleMode() ? "ui.about.description_module" : "ui.about.description"), theme::text);
                 ImGui::Spacing();
                 ui::wrappedSmall(lang::text("ui.about.author"), theme::text);
-                ui::wrappedSmall(lang::text("ui.about.credits"), theme::textDim);
+                ui::wrappedSmall(lang::text(install && install->module() ? "ui.about.credits_module" : "ui.about.credits"), theme::textDim);
                 ui::wrappedSmall(textures().status(), theme::textFaint);
                 ui::wrappedSmall(lang::status(), theme::textFaint);
                 ImGui::Spacing();
@@ -3652,6 +3688,7 @@ namespace aaocm {
             const auto remembered = readSettings();
             launch = launchOptionsFrom(remembered);
             developer = remembered.count("developer") && remembered.at("developer") == "1";
+            writeModuleStart(*install, launch, developer);
             load();
         }
 
@@ -3831,6 +3868,8 @@ namespace aaocm {
         s_->launch = launchOptionsFrom(remembered);
         s_->recordMarks = !s_->command.uiTest.empty();
         s_->findAndLoad();
+        if (s_->install) writeModuleStart(*s_->install, s_->launch, s_->developer);
+        if (s_->moduleMode()) s_->page = Page::General;
         if (!s_->command.page.empty())
             for (const auto &info : pages())
                 if (lower(s_->command.page) == pageKey(info.page) ||
@@ -3875,6 +3914,8 @@ namespace aaocm {
 
     bool App::unsavedChanges() const { return s_->dirty; }
 
+    const char *App::title() const { return lang::text(s_->moduleMode() ? "ui.window.title_module" : "ui.window.title"); }
+
     void App::beforeFrame() { s_->beforeFrame(); }
 
     bool App::testFinished() const { return s_->testFinished; }
@@ -3888,6 +3929,12 @@ namespace aaocm {
         int result = 2;
         if (s_->install) {
             const auto &install = *s_->install;
+            if (install.module()) {
+                std::ofstream out(s_->command.launchPlan, std::ios::binary);
+                out << "Installation: " << toUtf8(install.dir.wstring()) << "\nGame: " << toUtf8(install.game.wstring())
+                    << "\nThe Flame Mod Manager starts the game, not this program.\n";
+                return out ? 0 : 1;
+            }
             const LaunchPlan plan = launchPlan(install, s_->launch, s_->developer);
             text += "Installation: " + toUtf8(install.dir.wstring()) + "\nGame: " + toUtf8(install.game.wstring()) +
                     "\nLayout: " + (install.release() ? "release" : "development") + "\n";

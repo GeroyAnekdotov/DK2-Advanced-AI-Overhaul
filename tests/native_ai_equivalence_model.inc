@@ -1994,6 +1994,16 @@ uint32_t dk2::CWorld::getGameTick() { // 00517490
     bool modelWorker(const uint8_t *creature) {
         return (get<const uint8_t *>(creature, 0x370)[0x686] & model::definitionWorker) != 0;
     }
+    // Held by a captor, as the policies mean it: the word +0x3CB names somebody else than the creature's owner. In its
+    // own keeper's Combat Pit a fighter carries its own keeper's tag there and is nobody's captive.
+    bool modelHeld(const uint8_t *creature) {
+        const uint16_t word = get<uint16_t>(creature, 0x3CB);
+        return word != 0 && word != get<uint16_t>(creature, 0x28);
+    }
+    // A creature with its own keeper's tag in the word: a fighter of the own Pit, or one the hand has taken out of it.
+    bool modelOwnPitWord(const uint8_t *creature) {
+        return get<uint16_t>(creature, 0x3CB) != 0 && !modelHeld(creature);
+    }
     uint8_t levelAround(Rng &rng, uint32_t skill) {
         if (rng.chance(10)) return modelLevel(rng);
         const int level = int(skill) - 3 + int(rng.below(5));

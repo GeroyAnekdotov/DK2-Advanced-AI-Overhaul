@@ -208,6 +208,27 @@ namespace aao::lobby {
         return rows;
     }
 
+    // The player list on the screen. The original's table (the picture BG-Skirmish-00, 332 x 135, drawn at 16, 75 of the
+    // 640 x 480 the front end is laid out in) has a heading and four rows, 19 pixels apart; the list draws a row every
+    // 19 pixels from 134 on, however many there are. Positions and sizes of buttons are in units of a quarter pixel.
+    constexpr int listLeft = 16, listTop = 134, listRowPixels = 19, listWidth = 332, unitsPerPixel = 4;
+    constexpr int drawnRows = 4;             // the rows of the picture
+    constexpr int lastDrawnRow = 116;        // where the last of them begins in the picture: a gap of one pixel, then 18
+    constexpr int listHeightOfPicture = 300, colourButtonTop = 892; // the window's own values (win_skirmish.cpp)
+    constexpr int colourButtonHeight = 108, buttonsBelowTop = 1044; // the same
+    struct PlayerListLayout {
+        int extraRows;       // rows below the picture: each is a further copy of its last row
+        int listHeight;      // the area of the list that takes clicks
+        int colourTop;       // the colour button, which stands right below the list
+    };
+    // With at most four keepers on the map everything is where it was. The fifth row (210 to 228) would lie half under
+    // the colour button (223 to 250), so the button moves down as far as the buttons below it allow: to 234.
+    constexpr PlayerListLayout playerListLayout(unsigned mapKeepers) {
+        const int rows = int(seatLimit(mapKeepers));
+        if (rows <= drawnRows) return {0, listHeightOfPicture, colourButtonTop};
+        return {rows - drawnRows, (rows * listRowPixels + 1) * unitsPerPixel, buttonsBelowTop - colourButtonHeight};
+    }
+
     // The keeper the engine's slot binder leaves alone: 0050CB97..0050CB9B skips every player number up to 3, because
     // the original Skirmish always seats the human there. What the keeper of seat 0 needs after the level set-up:
     enum class FirstSeat {

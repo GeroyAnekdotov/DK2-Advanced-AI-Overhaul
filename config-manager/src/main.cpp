@@ -636,7 +636,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         area.bottom = std::min<LONG>(area.bottom, LONG((work.bottom - work.top) * 0.92));
     }
     AdjustWindowRect(&area, WS_OVERLAPPEDWINDOW, FALSE);
-    const std::wstring title = wide(aaocm::lang::text("ui.window.title"));
+    const std::wstring title = wide(manager.title());
     HWND window = CreateWindowW(windowClass.lpszClassName, title.c_str(), WS_OVERLAPPEDWINDOW,
                                 CW_USEDEFAULT, CW_USEDEFAULT, area.right - area.left, area.bottom - area.top, nullptr,
                                 nullptr, instance, nullptr);

@@ -176,6 +176,10 @@ namespace {
         std::wstring path(module, size);
         const auto slash = path.find_last_of(L"\\/");
         path.resize(slash == std::wstring::npos ? 0 : slash + 1);
+#ifdef AAO_FLAME_MODULE
+        // A module of the Flame Mod Loader: the player's file is in the settings folder of the mod.
+        return path + L"flame\\settings\\aao\\" + file;
+#endif
         const std::wstring folder = path + L"AAO";
         const DWORD attributes = GetFileAttributesW(folder.c_str());
         if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) return folder + L"\\" + file;
@@ -226,7 +230,12 @@ namespace {
         if (GetFileAttributesW(own.path.c_str()) == INVALID_FILE_ATTRIBUTES && own.path.size() > 5 &&
             _wcsicmp(own.path.c_str() + own.path.size() - 5, L".toml") == 0 &&
             own.path.find(L".default.toml") == std::wstring::npos && own.path != environmentBehaviorPath()) {
-            const std::wstring fallback = own.path.substr(0, own.path.size() - 5) + L".default.toml";
+            std::wstring fallback = own.path.substr(0, own.path.size() - 5) + L".default.toml";
+#ifdef AAO_FLAME_MODULE
+            // The supplied defaults belong to the mod's package, which puts them into <game>\\AAO.
+            if (const auto settings = fallback.rfind(L"flame\\settings\\aao\\"); settings != std::wstring::npos)
+                fallback.replace(settings, std::wcslen(L"flame\\settings\\aao\\"), L"AAO\\");
+#endif
             if (GetFileAttributesW(fallback.c_str()) != INVALID_FILE_ATTRIBUTES) {
                 own.path = fallback;
                 own.fromDefault = true;

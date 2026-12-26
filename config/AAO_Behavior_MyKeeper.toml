@@ -432,7 +432,7 @@ training_review_chance_percent = "native"
 defensive_review_chance_percent = "native"
 
 # Create Imps during sparring. Keep creating Imps while creatures train in the Combat Pit. Real battles still pause Imp
-#   creation.
+#   creation. The Keeper also casts no attack spells and no Call to Arms because of a training fight.
 # Values: true or false. "native" = original: Off.
 sparring_is_no_fight = "native"
 
@@ -2149,7 +2149,7 @@ max_distance_tiles = "native"
 [prisoners]
 
 # Set conversion priorities. Choose which prisoners the Keeper prefers to convert instead of using the original
-#   selection.
+#   selection. The Keeper drops each chosen prisoner on a free torture device, and waits while every device is in use.
 # Values: true or false. "native" = original: Off.
 conversion_priorities = "native"
 

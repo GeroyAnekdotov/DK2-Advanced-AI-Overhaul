@@ -40,7 +40,16 @@ namespace aaocm {
         std::string version;   // the AAO version of the installed build (BUILD_INFO.txt), or empty
         bool hasGame = false;  // DKII-DX.exe or DKII.EXE is in game
         bool release() const { return dir != game; }
+        // As the configurator of the module "aao" of the Flame Mod Loader: dir is the player's settings folder
+        // <game>\flame\settings\aao, and the supplied defaults are in the installed mod, which is only read.
+        fs::path defaults;     // empty: the defaults are beside the active files
+        bool module() const { return !defaults.empty(); }
+        const fs::path &supplied() const { return module() ? defaults : dir; }
     };
+    // The installation as the Flame Mod Manager describes it to a configurator (FLAME_MOD_FOLDER, FLAME_MOD_SETTINGS,
+    // FLAME_GAME_FOLDER, FLAME_MOD_VERSION), or as this program's own place in the manager's folder of mods shows it.
+    // Empty when the program was not installed by the Mod Manager.
+    const std::optional<Install> &moduleInstall();
     // The name of the AAO subfolder of the release layout.
     inline constexpr const wchar_t *aaoFolder = L"AAO";
     // A folder that holds a keeper configuration or its supplied default.
@@ -88,7 +97,7 @@ namespace aaocm {
         } simulatedLoss;
     };
     CommandLine parseCommandLine(int argc, wchar_t **argv);
-    // AAO_ConfigManager.ini: --settings; else in the AAO subfolder beside the manager when it holds a configuration (the
+    // AAO_ConfigManager.ini: --settings; else the settings folder of the module (moduleInstall); else in the AAO subfolder beside the manager when it holds a configuration (the
     // release layout); else beside the manager.
     fs::path settingsPath();
     fs::path &settingsFile();

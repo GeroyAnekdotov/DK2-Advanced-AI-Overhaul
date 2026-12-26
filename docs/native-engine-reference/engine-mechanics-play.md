@@ -488,8 +488,16 @@ Status: Verified statically. Cross-references:
   compares the owner at room +0x1D without testing the room pointer (`0047B5FD`); see [crash sites](#510-crash-sites).
 - **No knock-out in custody.** The damage routine `004B2CE0` does not knock a creature out at zero health inside a
   Prison or Torture Chamber (room types 11 and 12). Status: Verified statically.
-- **The captor.** The creature word +0x3CB (Flame `prisonOwner`) is non-zero while the creature is held. Status:
-  Verified statically.
+- **The captor.** The creature word +0x3CB (Flame `prisonOwner`) is non-zero while the creature is held. It is not a
+  sign of captivity by itself: entering a Combat Pit writes the owner of the Pit into it (`00457B1B`), for a keeper's
+  own fighters too, and the hand's lift does not clear it (it is cleared when the creature is next idle, `00477482`).
+  A creature is a captive when the word names a player other than its owner. Status: Verified statically.
+- **Torture devices.** `004F2180` looks for a free device among the room's placed objects (`CRoom +0x0E`, next
+  `CObject +0x12A`): type 8 (Torture Wheel) or `0x3D` (Electric Chair), with no other creature on its tile in state
+  `0x83` or `0x88`. A free device on the creature's own tile is answered at once, else the nearest free one; 0 without
+  any. On landing in a Torture Chamber `004E8DA0` gives the torture drop state on the tile of the free device; with a
+  free device elsewhere the creature gets no room state, and a prisoner walks free; with no free device in the room
+  the room's drop state is kept. Status: Verified statically.
 - **Torture positions.** The room position routine `004E8210` walks the room's tile chain, counts the tiles for which
   `00454110` (first argument set) or `00454230` (second argument set, wall positions with a direction) is true, picks
   one at random and returns its centre (`(x << 12) + 0x800`). `00454110`: the tile belongs to a room and its element
@@ -498,7 +506,7 @@ Status: Verified statically. Cross-references:
   included) is true. Status: Verified statically. **Open:** the meaning of the element byte +0x0C.
 - **Runtime outcomes** (Observed at runtime, AAO's match logs):
   - a prisoner dropped on an interior Torture Chamber tile started torture 21 times of 22; one dropped on an edge tile
-    never did (0 of 35) and walked free inside the dungeon;
+    never did (0 of 35) and walked free inside the dungeon (edge tiles hold no torture device);
   - every prisoner whose end was recorded, other than Dark Mistresses, died under torture (Goblins, Fireflies, Black
     Knights, Salamanders, a Warlock, a Bile Demon, levels 1 to 8), its health falling between samples; all five
     recorded conversions were Dark Mistresses, whose health stays constant under torture; a Bile Demon healed twice
@@ -906,6 +914,42 @@ exactly these values and writes none of them.
 - **One count per drawn scene.** `0076520C` is incremented at the end of the scene drawing `00575780` (`005759D2`–
   `005759E2`), its only writer; a display drawn over the frame can use it to draw once per scene. Status: Verified
   statically.
+
+### 5.13 The pacing of game ticks in a local game
+
+- **Where ticks come from.** `MyGameSession::tick` (`00526590`) runs one world tick for every action context its
+  communication interface delivers (its `collectActions` entry), in a loop, before it draws.
+- **The local interface.** `CLocalCommunication::collectActions` (`00522760`) does three things:
+  1. the pacing test `00521BA0`: a tick is due when the wall clock (`getTimeMs`, `005B5E90`) has passed the time of the
+     last tick plus `1000 / gameTicksPerSecond`; at most two ticks are delivered per call of the session tick. A
+     packet-replay branch (`[0075B178] == 2` with `[0075B288] != 0`) delivers ticks without this test;
+  2. `collectGameActions` (`00522790`): fills the tick's action context (the game tick plus one, the checksum fields,
+     the local player's queued actions);
+  3. `00521CC0`: stores the time of the tick.
+- **Two speeds.** The session's `gameTicksPerSecond` is the lobby's Game Speed (`gameCfg.gameSpeed`), limited to 2..16
+  at `0050C873`. The simulation's own ticks-per-second constant (`[006F2590]`, 4) is separate: it converts game time and
+  does not pace the loop.
+- **A tick does not depend on the wall clock.** `collectGameActions` called directly delivers a further tick with the
+  same inputs as a paced one. So a local match can be advanced faster than its pace without changing what happens in
+  it.
+
+Status: the three functions and the limit: Verified statically. The last statement: Verified at runtime by AAO for one
+fixed-seed match of 5,943 ticks, whose diagnostic records were identical at the native pace with frames drawn (14.8
+ticks a second) and with further ticks delivered through `collectGameActions` and no frames drawn (about 2,600 ticks a
+second). **Open:** other maps and longer matches; network play, which has its own interface, was not examined.
+
+### 5.14 Entering a Skirmish without the mouse
+
+- No command-line argument starts a Skirmish (`-level` loads a campaign level).
+- The main menu enters the Skirmish lobby through `00538AC0`: the lobby window, button action 21, the local player's
+  row and the first computer keeper. The lobby's Start is button action 90 of the front end's button handler, which
+  copies the rows into the game configuration and goes to the game component.
+- The 3D front end is a level of its own (play mode 5, `FrontEnd3DLevel`). Its menus change at the end of a camera
+  flight (`g_pathAnimationEndSwitch`); in a window that is neither active nor drawn the flight was not seen to end, and
+  the lobby could be entered all the same.
+
+Status: Verified statically (Flame's C++ of the front end, and the EXE) and at runtime by AAO's automated match runner
+(matches started through these two entries on maps of two and three keepers).
 
 ---
 

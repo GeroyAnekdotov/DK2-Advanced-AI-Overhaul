@@ -1,0 +1,25 @@
+Advanced AI Overhaul @AAO_VERSION@ for the Flame Mod Loader
+THIRD-PARTY NOTICES
+
+Advanced AI Overhaul was created and is maintained by GeroyAnekdotov. Copyright (c) 2026 GeroyAnekdotov. Its source code is
+publicly available but not released under an open-source licence; all rights are reserved by its author. The components below keep
+their own licences.
+
+Advanced AI Overhaul is a free, non-commercial, fan-made modification for Dungeon Keeper II. It is not affiliated with, endorsed
+by or sponsored by Electronic Arts. Dungeon Keeper II was developed by Bullfrog Productions and published by Electronic Arts. No
+file of the game is included in this package: you need your own installation of the game.
+
+== Flame (https://github.com/DiaLight/Flame), by DiaLight
+modules\aao.dll runs on Flame, which comes with the Flame Mod Loader and not with this package. The module is built with Flame's
+description of the game's functions and data, and holds a few functions of Flame that AAO extends. Flame's author has permitted
+the publication of Advanced AI Overhaul's changes to Flame. This is the author's permission, not an open-source licence.
+
+== The Flame fork of justMORTISS (https://github.com/justMORTISS/Flame)
+The choice of the Keeper colour in the Skirmish lobby follows two findings of this fork. Its author shared them for Advanced AI
+Overhaul ("Feel free to use whatever helps."). No code of the fork is included.
+
+== Dear ImGui 1.92.3 (https://github.com/ocornut/imgui), in configurator\Advanced_AI_Overhaul.exe
+@IMGUI_LICENSE@
+
+== LodePNG 20221108 (https://github.com/lvandeve/lodepng), in configurator\Advanced_AI_Overhaul.exe
+@LODEPNG_LICENSE@

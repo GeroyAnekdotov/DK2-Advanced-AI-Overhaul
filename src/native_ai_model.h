@@ -247,6 +247,15 @@ namespace aao::model {
     // leave alone, 004FF790). A fighter of the Combat Pit is in them while it spars, without the battle flag: the
     // battle list 00504F00 takes no creature with the state flag 0x8000 (00504F6B).
     constexpr uint32_t fightStateGroup = 0x16;
+    // The captor word +0x3CB names the player whose room took the creature in. The entry of a Combat Pit writes the Pit's
+    // owner there for every fighter (00457B1B..00457B1F), so a fighter that spars in its own keeper's Pit carries its own
+    // keeper's tag, and keeps it after a pick-up (which clears only the flag 0x8000) until it is next idle (00477482). The
+    // pick-up permission 0048E6A0 does not read the word for a creature of the player who asks; for any other creature it
+    // allows the lift when the word names that player (0048E7E0). Held by a captor is therefore a creature whose word names
+    // somebody else than its owner.
+    inline bool heldByCaptor(const dk2::CCreature &creature) {
+        return creature.prisonOwner != 0 && creature.prisonOwner != owner(creature);
+    }
     inline uint16_t droppedCounter(const dk2::CCreature &creature) { return creature.lastDroppedCounter; } // +0x46D
     inline uint16_t roomTag(const dk2::CCreature &creature) { return creature.roomId; }                // +0x3B9
     // The word +0x3F7 (Flame's highPriorityBody), one bit per player number: 004F9C5E and 004F9C87 set and
@@ -372,6 +381,18 @@ namespace aao::model {
     inline uint8_t roomType(const dk2::CRoom &room) { return room.typeId; }                              // +0x18
     // +0x9A: the room list readers of the engine skip a room with bit 0 set (004C6480, 004DC779 does not).
     inline bool roomDestroyed(const dk2::CRoom &room) { return (uint8_t(room.destroyed) & 1) != 0; }
+
+    // The devices of a Torture Chamber, as the engine's search for a free one reads them (004F2180): the objects the room
+    // placed itself (CRoom +0x0E, then CObject +0x12A), a Torture Wheel (type 8) or an Electric Chair (0x3D). A creature
+    // on the device's tile in the state 0x83 or 0x88 takes it.
+    constexpr uint8_t tortureWheelType = 8, electricChairType = 0x3D;
+    constexpr uint32_t stateTortured = 0x83, stateOnDevice = 0x88;
+    inline const dk2::CObject *firstPlacedObject(const dk2::CRoom &room) {
+        return static_cast<const dk2::CObject *>(dk2::sceneObjects[room.autoPlacedObjectList]);
+    }
+    inline const dk2::CObject *nextPlacedObject(const dk2::CObject &object) {
+        return static_cast<const dk2::CObject *>(dk2::sceneObjects[object.autoPlacedObjectNode.y]);
+    }
 
     // The drop point at a tile, as every AI drop computes it: the tile centre (004FBD80) plus 0x100 in x and y.
     inline void tileCentre(dk2::Vec3i &out, uint32_t x, uint32_t y) {   // 004FBD80

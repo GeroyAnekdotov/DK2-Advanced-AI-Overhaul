@@ -12,8 +12,8 @@ For Dungeon Keeper II 1.7 (GOG or Steam) on Windows. The computer Keepers, their
 
 | | For whom |
 |---|---|
-| **[⬇ AAO 0.9.8 for the Flame Mod Loader](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader-0.5.0.zip)** (recommended) | For everyone who may want other mods or resource packs beside AAO. The Mod Manager installs it, switches it on and off, and puts the game's own files back when you remove it. Needs the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0). |
-| **[⬇ AAO 0.9.8 standalone](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip)** | Everything in one archive with its own launcher, and nothing else to download. It brings its own Flame, so it cannot be combined with other code mods. |
+| **[⬇ AAO 0.9.8.1 for the Flame Mod Loader](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/AAO-0.9.8.1-FlameModLoader-0.5.0.zip)** (recommended) | For everyone who may want other mods or resource packs beside AAO. The Mod Manager installs it, switches it on and off, and puts the game's own files back when you remove it. Needs the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0). |
+| **[⬇ AAO 0.9.8.1 standalone](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/DK2_Advanced_AI_Overhaul_0.9.8.1.zip)** | Everything in one archive with its own launcher, and nothing else to download. It brings its own Flame, so it cannot be combined with other code mods. |
 
 [How to install](#installation) · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases)
 
@@ -38,7 +38,7 @@ Pick a profile for each computer opponent in the Skirmish lobby. Different oppon
 - **My Keeper**: build your own opponent. It starts out as the original Master Keeper, and you change what you like in the launcher. Resetting it brings back the original behaviour.
 - **AAO - Hard (in development)**: a more challenging profile inspired by the strategies of experienced DK2 players, featuring optimized dungeon layouts, advanced creature management, efficient training and stronger armies. Not yet available.
 
-In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. Colour selection works in AI vs AI too. After a match the lobby remembers your set-up, including the selected game speed.
+In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Maps with up to five Keepers are supported. Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. Colour selection works in AI vs AI too. After a match the lobby remembers your set-up, including the selected game speed.
 
 ## Saved games
 
@@ -62,14 +62,14 @@ Use one of the two ways in a game folder, not both.
 
 1. Download the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0), extract it into a folder of its own, not into the game, and start `FlameModManager.exe`.
 2. Choose your Dungeon Keeper II. Installations from Steam and GOG are found by themselves; **Browse...** takes any other folder. The Mod Loader is installed into the game you choose, and the files it replaces are kept.
-3. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader-0.5.0.zip) `AAO-0.9.8-FlameModLoader-0.5.0.zip`. Do not extract it: click **Install Mod...** and pick the ZIP file, then enable the mod.
+3. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/AAO-0.9.8.1-FlameModLoader-0.5.0.zip) `AAO-0.9.8.1-FlameModLoader-0.5.0.zip`. Do not extract it: click **Install Mod...** and pick the ZIP file, then enable the mod.
 4. Click **Start Game**, or make a desktop shortcut with **Create Shortcut**. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
 
 **Settings:** choose **Configure...** in the **Actions** menu of AAO. The same program as in the standalone version opens, without starting the game and without the display settings; those are under **Configure Flame...** in the Mod Manager.
 
 **Coming from the standalone version:** the Mod Manager notices its Flame and asks before it takes its place. From then on start the game with the Mod Manager, not with the old launcher. To take your settings along, choose **More... > Import settings...** in AAO's settings and pick the game folder.
 
-**Updating:** install the new ZIP file in the same way; your settings are kept. This package works with version 0.5.0 of the Mod Loader only. For 0.4.0 take [`AAO-0.9.8-FlameModLoader.zip`](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/AAO-0.9.8-FlameModLoader.zip); AAO is the same in both.
+**Updating:** install the new ZIP file in the same way; your settings are kept. This package works with version 0.5.0 of the Mod Loader only: update the Mod Loader first if yours is older.
 
 **Uninstalling:** choose **Remove Mod...** in the **Actions** menu, or **Remove Everything...** to put back every file the Mod Loader replaced, also those of a standalone version that was there before. Your settings stay in `flame\settings\aao`.
 
@@ -77,7 +77,7 @@ Use one of the two ways in a game folder, not both.
 
 ### Standalone
 
-1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8/DK2_Advanced_AI_Overhaul_0.9.8.zip) `DK2_Advanced_AI_Overhaul_0.9.8.zip`.
+1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/DK2_Advanced_AI_Overhaul_0.9.8.1.zip) `DK2_Advanced_AI_Overhaul_0.9.8.1.zip`.
 2. Extract the whole archive into your Dungeon Keeper II folder, where `DKII-DX.exe` is, keeping its folders. Allow it to replace `patch.dll`.
 3. Start `Advanced_AI_Overhaul.exe` and select **Launch game**.
 4. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.

@@ -5606,6 +5606,39 @@ namespace {
         uint16_t angle = 0; // 00500AEA
         computer.cplayer->dropThingFromHand(&slab, &angle);
     }
+
+    // [prisoners] conversion_priorities. A free torture device of the chamber, else null. The engine tortures a dropped
+    // creature only on the tile of a free device (004E8DA0 with 004F2180); on any other tile of the chamber it is set
+    // down and walks free. Free as the engine means it: nobody on the device's tile is tortured there. Nor is a device
+    // free to whose tile the hand has just dropped a creature that has not landed yet, or whose tile a creature occupies
+    // that the original move counts as busy (00485210: the state group 0xF).
+    constexpr unsigned deviceWalkLimit = 512, deviceTileThings = 64;
+    constexpr uint32_t tortureStateGroup = 0xF;
+    const dk2::CObject *freeTortureDevice(MyComputerPlayer &computer, const dk2::CRoom &chamber) {
+        unsigned walked = 0;
+        for (const dk2::CObject *device = model::firstPlacedObject(chamber); device && walked < deviceWalkLimit;
+             device = model::nextPlacedObject(*device), ++walked) {
+            const uint8_t type = model::objectType(*device);
+            if (type != model::tortureWheelType && type != model::electricChairType) continue;
+            const int x = model::position(*device).x >> 12, y = model::position(*device).y >> 12;
+            if (!inMap(computer, x, y)) continue;
+            const dk2::MyMapElement *const element = mapElementAt(computer.world, uint32_t(x), uint32_t(y));
+            const unsigned roomId = element->_roomIdFFF & 0xFFF;
+            if (!roomId || roomObject(roomId) != &chamber) continue;
+            bool taken = false;
+            unsigned things = 0;
+            for (const dk2::CThing *thing = model::firstOnTile(*element); thing && things < deviceTileThings && !taken;
+                 thing = model::nextOnTile(*thing), ++things) {
+                if (model::thingType(*thing) != model::thingIsCreature) continue;
+                const auto &creature = static_cast<const CCreature &>(*thing);
+                const uint32_t state = model::stateId(creature);
+                taken = state == model::stateTortured || state == model::stateOnDevice || state == model::stateDropped ||
+                    model::stateGroup(model::state(creature)) == tortureStateGroup;
+            }
+            if (!taken) return device;
+        }
+        return nullptr;
+    }
 }
 
 // [prisoners]: the conversion category of a creature for the keeper's policy.
@@ -5624,7 +5657,7 @@ namespace {
     // [prisoners] conversion_priorities. 005006D0 chose `drawn`, a hostile prisoner of `prison`, for
     // the Torture Chamber: the hostile occupant of the same prison (004BF390 with its owner word) with the highest
     // prisonerRank that the keeper may lift (prisonerMayBeLifted) goes instead; on a tie the first in the prison's list.
-    // A DoNotConvert type is never chosen. Null: none (nothing is moved; the budget is spent as the original spends it).
+    // A DoNotConvert type is never chosen. Null: none (nothing is moved).
     CCreature *prisonerForTorture(MyComputerPlayer &computer, dk2::CRoom &prison, CCreature &drawn,
                                   const aao::recon::Use &use) {
         CCreature *best = nullptr;
@@ -5664,6 +5697,40 @@ namespace {
             aao::recon::prisonerCategoryName(category), bestRank, unsigned(model::tag(drawn)), unsigned(drawn.typeId),
             unsigned(model::level(drawn)), aao::recon::prisonerCategoryName(drawnCategory), candidates, excluded);
         return best;
+    }
+
+    // [prisoners] conversion_priorities, the Torture Chamber path of 005006D0 with the policy: a free torture device
+    // first, of the chamber the original draw names, else of another chamber of the keeper; then the prisoner
+    // (prisonerForTorture), which the hand drops on the device's tile. Without a free device, or without a prisoner to
+    // convert, nobody is lifted. True: a prisoner was dropped; only then does the move cost its action.
+    bool prisonerToDevice(MyComputerPlayer &computer, dk2::CRoom &prison, CCreature &drawn, const aao::recon::Use &use) {
+        dk2::CRoom *chamber = nullptr;
+        if (!computer.cplayer->findRoomOfType(tortureChamberType, &chamber)) return false; // as in the original
+        const dk2::CObject *device = freeTortureDevice(computer, *chamber);
+        unsigned chambers = 1, walked = 0;
+        for (dk2::CRoom *room = model::firstRoom(*computer.cplayer); room && !device && walked < prisonerWalkLimit;
+             room = model::nextRoom(*room), ++walked) {
+            if (room == chamber || model::roomType(*room) != tortureChamberType || model::roomDestroyed(*room)) continue;
+            ++chambers;
+            device = freeTortureDevice(computer, *room);
+        }
+        if (!device) {
+            report(computer, use, "PRISONER_POLICY", "NO_FREE_TORTURE_DEVICE", true, 0,
+                "policy=prisoners.conversion_priorities native_function=005006D0 drawn=%u chambers=%u",
+                unsigned(model::tag(drawn)), chambers);
+            return false;
+        }
+        CCreature *const prisoner = prisonerForTorture(computer, prison, drawn, use);
+        if (!prisoner) return false;
+        const int x = model::position(*device).x >> 12, y = model::position(*device).y >> 12;
+        dk2::Vec3i point{0, 0, 0};
+        model::tileCentre(point, uint32_t(x), uint32_t(y)); // as the original: the slab's centre itself
+        if (!carry(computer, *prisoner, point)) return false;
+        report(computer, use, "PRISONER_POLICY", "PRISONER_ON_DEVICE", false, 0,
+            "policy=prisoners.conversion_priorities native_function=005006D0 prisoner=%u type=%u level=%u device=%u "
+            "device_type=%u x=%d y=%d", unsigned(model::tag(*prisoner)), unsigned(prisoner->typeId),
+            unsigned(model::level(*prisoner)), unsigned(model::tag(*device)), unsigned(model::objectType(*device)), x, y);
+        return true;
     }
 }
 
@@ -5758,7 +5825,8 @@ void aao::recon::specials(MyComputerPlayer &computer) {
 // Pit, 3 the Temple, 1 nothing.
 //
 // [prisoners] conversion_priorities (never under the native policy): on the Torture Chamber path the
-// prisoner moved is the best-ranked one of the same prison (prisonerForTorture); with none, nothing is moved.
+// prisoner moved is the best-ranked one of the same prison (prisonerForTorture), and it is dropped on the tile of a free
+// torture device (prisonerToDevice); with neither, nothing is moved and the action is kept.
 char aao::recon::prisonerMoves(MyComputerPlayer &computer, char actionsLeft, const Use &use) {
     char movesLeft = actionsLeft; // [esp + 0x34]
     dk2::CRoom *prison = nullptr; // [esp + 0x18]
@@ -5785,8 +5853,9 @@ char aao::recon::prisonerMoves(MyComputerPlayer &computer, char actionsLeft, con
     }
     switch (model::prisonerHandling(computer)) { // 00500787
         case prisonerToTortureChamber:
-            if (use.prisonerPriorities) prisoner = prisonerForTorture(computer, *prison, *prisoner, use);
-            if (prisoner) movePrisonerToTortureChamber(computer, *prisoner);
+            if (use.prisonerPriorities)
+                return prisonerToDevice(computer, *prison, *prisoner, use) ? movesLeft : actionsLeft;
+            movePrisonerToTortureChamber(computer, *prisoner);
             break;
         case prisonerToCombatPit: movePrisonerToRoom(computer, *prisoner, combatPitType); break;
         case prisonerToTemple: movePrisonerToRoom(computer, *prisoner, templeType); break;
@@ -6091,12 +6160,10 @@ char aao::recon::woundedRetreat(MyComputerPlayer &computer, char actionsLeft, co
         if (!chosenToRetreat(computer, *creature, use)) continue;
         dk2::CRoom *heart = nullptr; // [esp + 0x24]: written only when found, never read
         if (!computer.cplayer->findRoomOfType(heartType, &heart)) continue; // 004FF4A5
-        // A fighter of the Combat Pit is never passed over for its captor word (+0x3CB): a sparring fighter carries its
-        // opponent's player there, so that test would pass over every fighter of the Pit. An own fighter in another
-        // keeper's Pit is refused by the pick-up permission (the tile is not the keeper's) and passed below.
+        // A fighter of the keeper's own Combat Pit is no captive (model::heldByCaptor), while it spars and after it was
+        // taken out.
         if (use.woundedPassUntakeable &&
-            ((model::stateFlags(*creature) & model::flagNeverPicked) ||
-             (creature->prisonOwner != 0 && !(model::stateFlags(*creature) & model::flag8000)))) {
+            ((model::stateFlags(*creature) & model::flagNeverPicked) || model::heldByCaptor(*creature))) {
             ++passed;
             continue;
         }
@@ -7956,6 +8023,14 @@ namespace {
         return draw >= battleAcceptBase - ((computer.flags2 >> battleAcceptShift) & battleAcceptMask);
     }
 
+    // Does the fighter only spar, as the battle step sees it: the thing it attacks (the tag +0x502 the step takes the
+    // enemy from) is the keeper's own; without such a thing by the shared classification (sparringFight).
+    bool battleSparring(const MyComputerPlayer &computer, const dk2::CCreature &fighter) {
+        const uint16_t attacked = fighter.fight.attacking;
+        if (dk2::sceneObjectsPresent[attacked] != 0) return model::thing(attacked)->f26_pPlayer_owner == computer.cplayer;
+        return sparringFight(computer, fighter);
+    }
+
     // 0050328B..00503687. One keeper spell, tried for the fighter whose draw asked for it. A draw of 4 below +0x4B2
     // bits 26 to 28 chooses a healing spell, any other an attacking one; the keeper's spells are asked in the order of
     // their numbers, from 1 to the world's spell count (slot 0x114, read once).
@@ -7976,12 +8051,19 @@ namespace {
     // the healing spell; it is passed over before it could become the target or draw. Every other creature near a fight
     // is healed as natively, and so are prisoners (their Heal is the prisoner policy's own).
     // battleHealsPit ([training] combat_pit_heal): set by the dispatcher stepBattle for its call (declared above it).
-    int battleSpell(MyComputerPlayer &computer, dk2::CCreature &fighter, int actionsLeft) {
+    // `sparring` (null: the original step) is given for a fighter whose opponent is the keeper's own (battleSparring): it
+    // calls for no attacking spell, since the target walk would choose among the keeper's own creatures. The answer true
+    // there: the draw asked for one, nothing was tried, and the step goes on to the next fighter.
+    int battleSpell(MyComputerPlayer &computer, dk2::CCreature &fighter, int actionsLeft, bool *sparring = nullptr) {
         const char *const file = reinterpret_cast<const char *>(imageBytes(sourceFileName));
         uint16_t target = 0; // [ebp - 0xc]: the dword is cleared, its low word written
         uint8_t spell = 0;   // [ebp - 8]: one byte; the dword's other bytes are not written (the callees read the byte)
         const uint32_t kind = dk2::randomInt(battleChoiceBound, &computer.world->gameSeed, file, battleKindDrawLine); // 005032AC
         const bool heal = kind < ((computer.buildFlags >> battleHealShift) & battleHealMask); // 005032C7 (jae)
+        if (sparring && !heal) {
+            *sparring = true;
+            return actionsLeft;
+        }
         const int32_t count = computer.world->v_getAvailableSpellCount();                     // 005032CD, 00503480
         if (heal) {
             for (uint32_t number = 1; int32_t(number) <= count; ++number) { // ebx; 005032DC (jl), 00503358 (jle)
@@ -8060,6 +8142,12 @@ namespace {
 //   - else, and after a Call to Arms that was not cast, a draw of 4 at or above +0x4B6 bits 0 to 2 tries one keeper
 //     spell for this fighter (battleSpell) and ends the step, cast or not; a lower draw goes on to the next creature.
 // The keeper's player (+0xE) and the world (+0xA) are read again at every use.
+//
+// Policy [tick] sparring_is_no_fight (never under the native policy): the owner of a sparring fighter's opponent is the
+// keeper itself, so the original step casts the Call to Arms at the Combat Pit and Chicken or Inferno at the keeper's own
+// creatures. A fighter that only spars (battleSparring) calls for neither; the flag 8 and its draws are the original's,
+// a Heal it asks for is tried as natively ([training] combat_pit_heal decides about the Pit's fighters), and after a draw
+// for an attacking spell the next fighter is looked at, so that a real fight elsewhere keeps its spells.
 int aao::recon::battleStep(MyComputerPlayer &computer, int actionsLeft, const Use &use) {
     computer.flags &= ~battleFightFlag; // 0050306B..00503073
     for (dk2::CCreature *fighter = model::firstCreature(*computer.cplayer); fighter;
@@ -8068,6 +8156,15 @@ int aao::recon::battleStep(MyComputerPlayer &computer, int actionsLeft, const Us
         const uint32_t flags = computer.flags | battleFightFlag; // 005030A6..005030AD
         computer.flags = flags;
         const uint16_t attacked = fighter->fight.attacking; // 005030AF: a 16-bit index of both tables
+        if (use.sparringIsNoFight && battleSparring(computer, *fighter)) { // the policy: a Heal, or the next fighter
+            const char *const source = reinterpret_cast<const char *>(imageBytes(sourceFileName));
+            const uint32_t asked = dk2::randomInt(battleChoiceBound, &computer.world->gameSeed, source, battleSpellDrawLine);
+            if (asked < (computer.flags2 & battleNoSpellMask)) continue;
+            bool passed = false;
+            const int rest = battleSpell(computer, *fighter, actionsLeft, &passed);
+            if (passed) continue;
+            return rest;
+        }
         if (dk2::sceneObjectsPresent[attacked] != 0 && !(flags & attackCallToArmsInUse) &&
             computer.cannotAttackCounter == 0) { // 005030BE, 005030CD, 005030DC
             CPlayer *const enemy = model::thing(attacked)->f26_pPlayer_owner; // 005030C6, 005030E4
@@ -10266,8 +10363,8 @@ namespace {
                 ++army.expelPending;
                 continue;
             }
-            // An unconscious creature and one a captor holds are no part of the army.
-            if ((aao::model::stateFlags(*creature) & aao::model::flagNeverPicked) || creature->prisonOwner != 0) {
+            // An unconscious creature and one a captor holds are no part of the army; a sparring one is.
+            if ((aao::model::stateFlags(*creature) & aao::model::flagNeverPicked) || aao::model::heldByCaptor(*creature)) {
                 ++army.unavailable;
                 continue;
             }
@@ -10311,7 +10408,7 @@ namespace {
         for (dk2::CCreature *creature = aao::model::firstCreature(*computer.cplayer);
              creature && walked < 2048 && count < keptLevelLimit;
              creature = aao::model::nextOwned(*creature), ++walked) {
-            if (aao::model::isWorker(*aao::model::definition(*creature)) || creature->prisonOwner != 0) continue;
+            if (aao::model::isWorker(*aao::model::definition(*creature)) || aao::model::heldByCaptor(*creature)) continue;
             levels[count] = aao::model::level(*creature);
             levelSum += levels[count++];
         }
@@ -11691,7 +11788,7 @@ namespace {
             return false;
         const auto &creature = static_cast<const CCreature &>(thing);
         if (model::isWorker(*model::definition(creature))) return false;
-        return !(model::stateFlags(creature) & model::flagNeverPicked) && creature.prisonOwner == 0;
+        return !(model::stateFlags(creature) & model::flagNeverPicked) && !model::heldByCaptor(creature);
     }
 
     // A creature attacks only what it sees: within DistanceCanSee (CCreature definition +0x77B, 4 whole tiles for all
@@ -12023,7 +12120,7 @@ namespace {
                 if (model::owner(*thing) == tag || !computer.cplayer->fun_4BF390(model::owner(*thing))) continue;
                 const auto *const creature = static_cast<const CCreature *>(thing);
                 // An unconscious creature and one a captor holds defend nothing.
-                if ((model::stateFlags(*creature) & model::flagNeverPicked) || creature->prisonOwner != 0) continue;
+                if ((model::stateFlags(*creature) & model::flagNeverPicked) || model::heldByCaptor(*creature)) continue;
                 const int32_t own = model::threatAtLevel(*model::definition(*creature), model::level(*creature));
                 ++defenders;
                 if (own > 0) threat += uint32_t(own);
@@ -12084,7 +12181,7 @@ namespace {
                 sent = sent || breach.fighters[i] == model::tag(*creature);
             if (sent && !breach.redrop) continue;
             // Only a creature that can fight (not unconscious, not held by a captor).
-            if ((model::stateFlags(*creature) & model::flagNeverPicked) || creature->prisonOwner != 0) continue;
+            if ((model::stateFlags(*creature) & model::flagNeverPicked) || model::heldByCaptor(*creature)) continue;
             if (int64_t(model::health(*creature)) * 100 <
                 int64_t(model::fullHealth(*creature)) * int64_t(use.breachMinimumHealthPercent))
                 continue;
@@ -12362,13 +12459,13 @@ namespace {
 
     // A fighter is lost to its operation when it is gone (no creature under its tag, or not the keeper's any more),
     // unconscious (state flag 0x200000: it is alive and the keeper's, but out of the fight) or held by a captor
-    // (CCreature +0x3CB). A wounded creature that still stands is no loss.
+    // (model::heldByCaptor). A wounded creature that still stands is no loss, nor is one that spars in the keeper's Pit.
     bool fighterLost(const MyComputerPlayer &computer, uint16_t tag) {
         const CCreature *const creature = model::creature(tag);
         if (!creature || model::thingType(*creature) != model::thingIsCreature) return true;
         if (model::owner(*creature) != computer.cplayer->f0_tagId) return true;
         if (model::stateFlags(*creature) & model::flagNeverPicked) return true;
-        return creature->prisonOwner != 0;
+        return model::heldByCaptor(*creature);
     }
 
     // Counts the fighters lost since the last look; each is counted once, whatever becomes of it later.
@@ -13281,7 +13378,7 @@ namespace {
     // level and health.
     bool armyFit(const MyComputerPlayer &computer, const aao::recon::Use &use, const CCreature &creature) {
         if (model::isWorker(*model::definition(creature))) return false;
-        if ((model::stateFlags(creature) & model::flagNeverPicked) || creature.prisonOwner != 0) return false;
+        if ((model::stateFlags(creature) & model::flagNeverPicked) || model::heldByCaptor(creature)) return false;
         const unsigned level = use.armyMinimumLevel ? use.armyMinimumLevel : model::skillLevel(computer);
         if (unsigned(model::level(creature)) < level) return false;
         return int64_t(model::health(creature)) * 100 >=
@@ -13523,7 +13620,7 @@ namespace {
                     const uint32_t type = model::thingType(*thing);
                     if (type == model::thingIsCreature) {
                         const auto *const creature = static_cast<const CCreature *>(thing);
-                        if (!(model::stateFlags(*creature) & model::flagNeverPicked) && creature->prisonOwner == 0)
+                        if (!(model::stateFlags(*creature) & model::flagNeverPicked) && !model::heldByCaptor(*creature))
                             kind = Engage::Creature;
                     } else if (type == model::thingIsTrap) {
                         if (model::trapStands(*static_cast<const dk2::CTrap *>(thing))) kind = Engage::Device;
@@ -13926,7 +14023,7 @@ namespace {
             unsigned walked = 0;
             for (CCreature *creature = model::firstCreature(*player); creature && walked < armyCreatureWalk;
                  creature = model::nextOwned(*creature), ++walked) {
-                if ((model::stateFlags(*creature) & model::flagNeverPicked) || creature->prisonOwner != 0) continue;
+                if ((model::stateFlags(*creature) & model::flagNeverPicked) || model::heldByCaptor(*creature)) continue;
                 sum += standingValue(*creature);
             }
         }
@@ -14255,7 +14352,7 @@ namespace {
     // the keeper's own far ground too (a bridge, conquered land: farther from the Heart than [defence] home_radius_tiles),
     // so that it need not walk back and can see to its needs between two battles: a hungry one into the Hatchery, one
     // owed pay onto the Treasury, the others to the Lair nearest the Heart. One that eats, sleeps or takes its pay where
-    // it stands is left there.
+    // it stands is left there, and so is one that spars in the keeper's Combat Pit.
     char armyGoesHome(MyComputerPlayer &computer, char actionsLeft, const aao::recon::Use &use, ArmyOperation &army) {
         const uint32_t now = computer.world->getGameTick();
         bool waits = false;
@@ -14267,13 +14364,14 @@ namespace {
             for (CCreature *creature = model::firstCreature(*computer.cplayer); creature && walked < armyCreatureWalk;
                  creature = model::nextOwned(*creature), ++walked) {
                 if (model::isWorker(*model::definition(*creature))) continue;
-                if ((model::stateFlags(*creature) & model::flagNeverPicked) || creature->prisonOwner != 0) continue;
+                if ((model::stateFlags(*creature) & model::flagNeverPicked) || model::heldByCaptor(*creature)) continue;
                 const dk2::Vec3i &position = model::position(*creature);
                 const int x = position.x >> 12, y = position.y >> 12;
                 if (!inMap(computer, x, y)) continue;
                 const bool abroad = ownerAt(computer.world, uint32_t(x), uint32_t(y)) != computer.cplayer->f0_tagId;
                 if (!abroad) { // on the keeper's own ground: only a participant far from home, with the welfare step
                     if (!use.welfare || !use.armyReturn || homeRadius <= 0) continue;
+                    if (model::stateFlags(*creature) & model::combatPitFighter) continue;
                     const int dx = x - int(heart->x), dy = y - int(heart->y);
                     if (dx * dx + dy * dy <= homeRadius * homeRadius) continue;
                     bool member = false;
@@ -14500,7 +14598,7 @@ namespace {
         if (!creature || model::thingType(*creature) != model::thingIsCreature) return true;
         if (model::owner(*creature) == computer.cplayer->f0_tagId) return true;
         if (model::stateFlags(*creature) & model::flagNeverPicked) return true;
-        return creature->prisonOwner != 0;
+        return model::heldByCaptor(*creature);
     }
 
     // A door or trap still stands under its tag.
@@ -14621,7 +14719,7 @@ namespace {
                     const uint32_t type = model::thingType(*thing);
                     if (type == model::thingIsCreature) {
                         const auto *const creature = static_cast<const CCreature *>(thing);
-                        if (!(model::stateFlags(*creature) & model::flagNeverPicked) && creature->prisonOwner == 0)
+                        if (!(model::stateFlags(*creature) & model::flagNeverPicked) && !model::heldByCaptor(*creature))
                             against += standingValue(*creature);
                     } else if (type == model::thingIsTrap) {
                         const auto *const trap = static_cast<const dk2::CTrap *>(thing);
@@ -15064,7 +15162,7 @@ namespace {
             if (!sent.imp || !sent.open) continue;
             const char *outcome = nullptr;
             const CCreature *const body = model::creature(sent.body);
-            if (!body || model::thingType(*body) != model::thingIsCreature || body->prisonOwner != 0 ||
+            if (!body || model::thingType(*body) != model::thingIsCreature || model::heldByCaptor(*body) ||
                 model::owner(*body) != computer.cplayer->f0_tagId || model::health(*body) <= 0) {
                 outcome = "LOST";
                 ++rescue.lost;

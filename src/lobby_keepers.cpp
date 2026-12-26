@@ -259,6 +259,28 @@ namespace {
         }
     }
 
+    // The table's picture for the Skirmish (00740308, where 00545C80 takes it from). It has no name of its own in the
+    // symbol map; it ends where the pointer 00740330 begins.
+    dk2::MySurface &tablePicture() {
+        static_assert(sizeof(dk2::MySurface) == 0x28);
+        return reinterpret_cast<dk2::MySurface *>(&dk2::g_CFrontEndComponent_ptr)[-1];
+    }
+
+    // Room for the rows of the map's keepers (playerListLayout). The original draws a fifth row, but below its table and
+    // under the colour button, and a click there does not select it. Called before the list is drawn.
+    void fitPlayerList(dk2::CButton &list, dk2::CFrontEndComponent &component) {
+        const lobby::PlayerListLayout layout = lobby::playerListLayout(mapKeepers(component));
+        list.height = layout.listHeight;
+        list.pos.h = layout.listHeight;
+        if (auto *button = component.findBtnBySomeId(lobby::colourButton, skirmishWindow)) button->pos.y = layout.colourTop;
+        dk2::AABB lastRow{0, lobby::lastDrawnRow, lobby::listWidth, lobby::lastDrawnRow + lobby::listRowPixels};
+        for (int row = 0; row < layout.extraRows; ++row) {
+            int status = 0;
+            dk2::MySurface_static_copy(&status, &component.surf65_btnRenderOut, lobby::listLeft,
+                lobby::listTop + (lobby::drawnRows + row) * lobby::listRowPixels, &tablePicture(), &lastRow, 0);
+        }
+    }
+
     // The remembered personality for a computer row the original has just added as Master Keeper: the original
     // handler of the personality button for that row (005475A0 goes round the nine personalities), so the row's name
     // in the list is the original's own.
@@ -327,6 +349,7 @@ int __cdecl aao::lobby::renderTeamHeader(dk2::CButton *header, dk2::CFrontEndCom
 
 int __cdecl aao::lobby::renderPlayers(dk2::CButton *list, dk2::CFrontEndComponent *component) {
     int result;
+    if (list && list->f5D_isVisible == 1) fitPlayerList(*list, *component);
     {
         const NameColours colours(seats(*component));
         result = dk2::Button_playersRenderTick(list, component);

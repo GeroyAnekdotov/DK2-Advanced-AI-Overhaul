@@ -5122,7 +5122,7 @@ namespace {
         for (const uint8_t *creature : own) {
             uint32_t rooms = 0;
             if (modelWorker(creature) || expelNamedNow(use, creature, arena, owned, rooms)) continue;
-            if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || get<uint16_t>(creature, 0x3CB) != 0) continue;
+            if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature)) continue;
             const int tx = get<int32_t>(creature, 0x1A) >> 12, ty = get<int32_t>(creature, 0x1E) >> 12;
             if (inMap(tx, ty)) {
                 const uint16_t id = uint16_t(get<uint16_t>(element(tx, ty), 2) & 0xFFF);
@@ -6116,7 +6116,7 @@ namespace {
     // Set by door_defence_edge (below): the scene then places one hostile creature on the last tile the defence walk
     // reaches and one on the tile behind it.
     bool doorDefenceEdge = false;
-    uint64_t breachEdgeStarts = 0;
+    uint64_t breachEdgeStarts = 0, breachPitSent = 0, breachPitDefends = 0, breachPitStarts = 0;
     uint64_t breachFullShort = 0, breachMilitaryPassed = 0, breachResumed = 0;
     void doorBreachProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
@@ -6141,6 +6141,12 @@ namespace {
             else if (rng.chance(30)) moveToTile(creature, doorX + 1 + int(rng.below(3)), rng.chance(50) ? row - 1 : row + 1);
             else moveToTile(creature, 1, 1);
         }
+        // Some of them carry their own keeper's tag in the captor word, as the fighters of its Combat Pit do: they defend
+        // the door like the others. Drawn from a sequence of its own, so that the other draws stay as they are.
+        Rng pits{rng.state ^ 0x3CB03CB03CB03CBull};
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId && pits.chance(35))
+                put<uint16_t>(creature, 0x3CB, enemyId);
         for (uint8_t *creature : ownCreatures()) {
             put<int32_t>(creature, 0x37A, rng.chance(70) ? 0 : 1);
             if (modelFights(creature)) drawFight(rng, creature);
@@ -6222,9 +6228,10 @@ namespace {
         ++property.cases;
         // The defence, computed here: the second keeper's creatures on the tiles a walk of defence_steps from the door
         // reaches over ground that is not solid, not lava and not the keeper's.
+        unsigned pitDefenders = 0;
         const auto defence = [&](unsigned &defenders) {
             uint32_t threat = 0;
-            defenders = 0;
+            defenders = pitDefenders = 0;
             std::vector<int> walk(mapWidth * mapHeight, -1), queue;
             walk[row * mapWidth + doorX] = 0;
             queue.push_back(row * mapWidth + doorX);
@@ -6235,10 +6242,12 @@ namespace {
                      thing = sceneObject(get<uint16_t>(thing, 0xC))) {
                     if (get<uint32_t>(thing, 0x12) != model::thingIsCreature || get<uint16_t>(thing, 0x28) != enemyId) continue;
                     // An unconscious creature and one a captor holds defend nothing.
-                    if ((get<uint32_t>(thing, 0x3E6) & 0x200000u) || get<uint16_t>(thing, 0x3CB) != 0) continue;
+                    if ((get<uint32_t>(thing, 0x3E6) & 0x200000u) || modelHeld(thing)) continue;
                     ++defenders;
+                    breachPitDefends += modelOwnPitWord(thing);
                     const auto &creature = *reinterpret_cast<const dk2::CCreature *>(thing);
                     const int32_t own = model::threatAtLevel(*model::definition(creature), model::level(creature));
+                    pitDefenders += modelOwnPitWord(thing) && own > 0;
                     if (own > 0) threat += uint32_t(own);
                 }
                 if (walk[tile] >= int(use.breachDefenceSteps)) continue;
@@ -6337,6 +6346,7 @@ namespace {
                             policyViolation(property, property.cases, "the limit did not go on where the route gave the slot up");
                         breachResumed += sameObstacle;
                         breachStartedDefended += defenders != 0;
+                        breachPitStarts += pitDefenders != 0;
                         breachEdgeStarts += doorDefenceEdge;
                         break;
                     case Breach::WaitsForClaim:
@@ -6357,12 +6367,13 @@ namespace {
                         const uint8_t *const was = creaturesBefore + (now - arena.creatures[0]);
                         const auto &creature = *reinterpret_cast<const dk2::CCreature *>(was);
                         breachSparringSent += modelFights(was);
+                        breachPitSent += modelOwnPitWord(was);
                         // A creature that answers a standing Call to Arms is no fighter of a breach.
                         breachDropsUnderCall += callStood;
                         if (callStood && (get<uint32_t>(was, 0x3E6) & 0x100000u))
                             policyViolation(property, property.cases, "a fighter answering a standing Call to Arms was sent");
                         if (get<uint16_t>(was, 0x28) != ownId || modelWorker(was) || modelHostileFight(was) ||
-                            (get<uint32_t>(was, 0x3E6) & 0x200000u) || get<uint16_t>(was, 0x3CB) != 0 ||
+                            (get<uint32_t>(was, 0x3E6) & 0x200000u) || modelHeld(was) ||
                             int64_t(model::health(creature)) * 100 <
                                 int64_t(model::fullHealth(creature)) * int64_t(use.breachMinimumHealthPercent))
                             policyViolation(property, property.cases, "a worker, a creature in a battle or a wounded one was sent");
@@ -6886,7 +6897,7 @@ namespace {
                 for (const uint8_t *thing = sceneObject(get<uint16_t>(element(tx, ty), 0)); thing;
                      thing = sceneObject(get<uint16_t>(thing, 0xC))) {
                     if (get<uint32_t>(thing, 0x12) != model::thingIsCreature || get<uint16_t>(thing, 0x28) != enemyId ||
-                        modelWorker(thing) || (get<uint32_t>(thing, 0x3E6) & 0x200000u) || get<uint16_t>(thing, 0x3CB) != 0)
+                        modelWorker(thing) || (get<uint32_t>(thing, 0x3E6) & 0x200000u) || modelHeld(thing))
                         continue;
                     const uint8_t flags = get<const uint8_t *>(thing, 0x370)[0x686];
                     const unsigned liquids = (flags & 0x10 ? 1u : 0u) | (flags & 0x20 ? 2u : 0u) | liquidAt(tx, ty);
@@ -6966,7 +6977,7 @@ namespace {
             put<int32_t>(creature, 0x37A, 0);
             put<uint16_t>(creature, 0x46D, uint16_t(model::droppedCounterLimit + 1 + rng.below(500)));
             put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~0x200000u);
-            put<uint16_t>(creature, 0x3CB, 0);
+            put<uint16_t>(creature, 0x3CB, rng.chance(25) ? ownId : 0);
             if (outmatched) creature[0x403] = 1;
             moveToTile(creature, 2 + int(rng.below(2)), row);
         }
@@ -7057,7 +7068,7 @@ namespace {
         };
         const auto lostNow = [&](const uint8_t *thing) {
             return !thing || get<uint16_t>(thing, 0x28) != ownId || (get<uint32_t>(thing, 0x3E6) & 0x200000u) != 0 ||
-                get<uint16_t>(thing, 0x3CB) != 0;
+                modelHeld(thing);
         };
         const auto defence = [&] {
             uint32_t threat = 0;
@@ -7070,7 +7081,7 @@ namespace {
                 for (const uint8_t *thing = sceneObject(get<uint16_t>(element(tx, ty), 0)); thing;
                      thing = sceneObject(get<uint16_t>(thing, 0xC))) {
                     if (get<uint32_t>(thing, 0x12) != model::thingIsCreature || get<uint16_t>(thing, 0x28) != enemyId) continue;
-                    if ((get<uint32_t>(thing, 0x3E6) & 0x200000u) || get<uint16_t>(thing, 0x3CB) != 0) continue;
+                    if ((get<uint32_t>(thing, 0x3E6) & 0x200000u) || modelHeld(thing)) continue;
                     threat += threatOf(thing);
                 }
                 if (walk[tile] >= int(use.breachDefenceSteps)) continue;
@@ -7480,7 +7491,7 @@ namespace {
         const auto armyReady = [&] {
             unsigned creatures = 0, levelSum = 0;
             for (const uint8_t *creature : ownCreatures()) {
-                if (modelWorker(creature) || (get<uint32_t>(creature, 0x3E6) & 0x200000u) || get<uint16_t>(creature, 0x3CB) != 0)
+                if (modelWorker(creature) || (get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature))
                     continue;
                 ++creatures;
                 levelSum += creature[0x403];
@@ -7488,7 +7499,7 @@ namespace {
             (void)levelSum;
             std::vector<unsigned> levels; // the strongest guardedMinCreatures
             for (const uint8_t *creature : ownCreatures())
-                if (!modelWorker(creature) && !(get<uint32_t>(creature, 0x3E6) & 0x200000u) && get<uint16_t>(creature, 0x3CB) == 0)
+                if (!modelWorker(creature) && !(get<uint32_t>(creature, 0x3E6) & 0x200000u) && !modelHeld(creature))
                     levels.push_back(creature[0x403]);
             return creatures != 0 && strongestRule(levels, use.guardedMinCreatures, use.guardedMinAverageLevel);
         };
@@ -7693,6 +7704,7 @@ namespace {
     uint64_t guardRuleByCreatures = 0, guardRuleByDevice = 0, guardRuleRoomMissing = 0, guardRuleArmyShort = 0,
              guardRuleReady = 0, guardRuleUnguarded = 0, guardRuleWalled = 0, guardRuleJailed = 0, guardRuleLiquid = 0,
              guardRuleFiring = 0, guardRuleMoat = 0, guardRulePassed = 0, guardRuleBridged = 0;
+    uint64_t guardRulePit = 0;
     void guardedRuleProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -7774,7 +7786,7 @@ namespace {
             put<uint16_t>(creature, 0x28, enemyId);
             put<uint32_t>(creature, 0x3E6, rng.chance(12) ? get<uint32_t>(creature, 0x3E6) | 0x200000u
                                                            : get<uint32_t>(creature, 0x3E6) & ~0x200000u);
-            put<uint16_t>(creature, 0x3CB, rng.chance(10) ? ownId : 0);
+            put<uint16_t>(creature, 0x3CB, rng.chance(10) ? ownId : rng.chance(15) ? enemyId : uint16_t(0));
             if (rng.chance(15)) put<uint16_t>(creature, 0x28, neutralId); // a bystander: no player the keeper is hostile to
             if (heroes && rng.chance(heroes == 1 ? 25 : 70)) {
                 const int spread = moat ? moatOuter + 1 : 6; // around a moat: in it and just beyond it
@@ -7803,7 +7815,7 @@ namespace {
         for (uint8_t *creature : ownCreatures()) {
             put<uint32_t>(creature, 0x3E6, rng.chance(10) ? get<uint32_t>(creature, 0x3E6) | 0x200000u
                                                            : get<uint32_t>(creature, 0x3E6) & ~0x200000u);
-            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : 0);
+            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : rng.chance(25) ? ownId : uint16_t(0));
             moveToTile(creature, homeX, homeY);
         }
         // Another player's Prison in a corner of the map, away from the home, the Portal and the way between them: a
@@ -7902,11 +7914,12 @@ namespace {
         for (const uint8_t *creature : own) {
             uint32_t named = 0;
             if (modelWorker(creature) || expelNamedNow(use, creature, arena, owned, named)) continue;
-            if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || get<uint16_t>(creature, 0x3CB) != 0) continue;
+            if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature)) continue;
             if (std::find(jailed.begin(), jailed.end(), creature) != jailed.end()) {
                 ++jailedFighters;
                 continue;
             }
+            guardRulePit += modelOwnPitWord(creature);
             ++creatures;
             levelSum += creature[0x403];
             armyLevels.push_back(creature[0x403]);
@@ -8941,7 +8954,7 @@ namespace {
             if (tx < x0 - margin || tx > x1 + margin || ty < y0 - margin || ty > y1 + margin || !reachOf(creature)) continue;
             const uint16_t owner = get<uint16_t>(creature, 0x28);
             const bool able = !modelWorker(creature) && !(get<uint32_t>(creature, 0x3E6) & model::flagNeverPicked) &&
-                get<uint16_t>(creature, 0x3CB) == 0;
+                !modelHeld(creature);
             if (owner == ownId) ++ownRanged;
             if (owner == neutralId) ++neutralRanged;
             if (owner != enemyId || !able) continue;
@@ -9587,7 +9600,7 @@ namespace {
             ((get<uint32_t>(creature, 0x3E6) & 0x100000u) != 0 || mirrorStateGroup(model::state(thing)) == 0x19))
             return Participant::CallToArms;
         if (scene.armyLevel && !modelWorker(creature) && creature[0x403] >= scene.armyLevel &&
-            !(get<uint32_t>(creature, 0x3E6) & 0x200000u) && !get<uint16_t>(creature, 0x3CB) && get<int32_t>(creature, 0x40) >= 0)
+            !(get<uint32_t>(creature, 0x3E6) & 0x200000u) && !modelHeld(creature) && get<int32_t>(creature, 0x40) >= 0)
             return Participant::Army;
         return Participant::None;
     }
@@ -11226,6 +11239,7 @@ namespace {
              armyBesideBreach = 0, armyBesideExpelled = 0, armyCallUnheld = 0, armyNoFrontSeen = 0,
              armyContentFirst = 0, armyDiscontentSent = 0, armyDiscontentHeld = 0, armyHealthierFirst = 0,
              armyOwnGroundReturned = 0, armyReturnedToFood = 0, armyMemberAtHome = 0, armyMemberAtNeed = 0;
+    uint64_t armyMemberSpars = 0;
     void armyOperationProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::AttackManagement, rng, arguments);
@@ -11413,9 +11427,11 @@ namespace {
         for (uint8_t *creature : ownCreatures()) {
             makeLiftable(rng, creature);
             put<int32_t>(creature, 0x37A, 0);
-            put<uint16_t>(creature, 0x3CB, rng.chance(5) ? enemyId : 0);
+            put<uint16_t>(creature, 0x3CB, rng.chance(5) ? enemyId : rng.chance(25) ? ownId : uint16_t(0));
             put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~(0x100000u | 0x8000u));
             if (rng.chance(5)) put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x200000u);
+            if (modelOwnPitWord(creature) && rng.chance(50))
+                put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x8000u);
             creature[0x403] = oneLevel ? oneLevel : uint8_t(1 + rng.below(7));
             const int full = model::fullHealth(*reinterpret_cast<dk2::CCreature *>(creature));
             put<int32_t>(creature, 0x40, std::max(1, int(int64_t(full) * int(20 + rng.below(81)) / 100)));
@@ -11473,7 +11489,7 @@ namespace {
             return use.expelAlwaysCount && creature[0x36F] == use.expelAlways[0];
         };
         const auto fit = [&](const uint8_t *creature) {
-            if (modelWorker(creature) || (get<uint32_t>(creature, 0x3E6) & 0x200000u) || get<uint16_t>(creature, 0x3CB)) return false;
+            if (modelWorker(creature) || (get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature)) return false;
             const uint32_t level = use.armyMinimumLevel ? use.armyMinimumLevel : profileSkill(arena);
             if (creature[0x403] < level) return false;
             const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
@@ -11740,6 +11756,10 @@ namespace {
                 const int dx = tile.first - 4, dy = tile.second - (top + 1), radius = int(use.homeRadiusTiles);
                 if (sceneOwner(tile.first, tile.second) != ownId || dx * dx + dy * dy <= radius * radius) return false;
                 if (std::find(members.begin(), members.end(), get<uint16_t>(was, 4)) == members.end()) return false;
+                if (get<uint32_t>(was, 0x3E6) & 0x8000u) { // it spars in the keeper's Pit
+                    ++armyMemberSpars;
+                    return false;
+                }
                 if (at<uint8_t>(vaStateEntries + get<uint32_t>(was, 0x25E) * 25)[0x16] == 7) {
                     ++armyMemberAtNeed;
                     return false;
@@ -11771,7 +11791,7 @@ namespace {
                 for (const auto &creature : arena.creatures) {
                     const uint8_t *const was = before(creature);
                     if (!get<uint16_t>(was, 4) || get<uint16_t>(was, 0x28) != ownId || modelWorker(was)) continue;
-                    if ((get<uint32_t>(was, 0x3E6) & 0x200000u) || get<uint16_t>(was, 0x3CB) || breaches(was)) continue;
+                    if ((get<uint32_t>(was, 0x3E6) & 0x200000u) || modelHeld(was) || breaches(was)) continue;
                     const auto tile = tileOf(was);
                     outside += inMap(tile.first, tile.second) &&
                         (sceneOwner(tile.first, tile.second) != ownId || farMember(was));
@@ -12461,13 +12481,10 @@ namespace {
             for (uint8_t *creature : ownCreatures()) {
                 if (!rng.chance(35)) continue;
                 if (rng.chance(70)) put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x200000u);
-                else put<uint16_t>(creature, 0x3CB, enemyId);
+                else put<uint16_t>(creature, 0x3CB, rng.chance(60) ? enemyId : ownId);
             }
-        // A fighter of the Combat Pit (flag 0x8000) is not passed over for its captor word.
-        const auto hopelessOne = [](const uint8_t *one) {
-            return (get<uint32_t>(one, 0x3E6) & 0x200000u) ||
-                   (get<uint16_t>(one, 0x3CB) != 0 && !(get<uint32_t>(one, 0x3E6) & 0x8000u));
-        };
+        // A fighter of the keeper's own Combat Pit is not passed over for its captor word, in the Pit or taken out of it.
+        const auto hopelessOne = [](const uint8_t *one) { return (get<uint32_t>(one, 0x3E6) & 0x200000u) || modelHeld(one); };
         std::memcpy(&initial, &arena, sizeof(arena));
         aao::recon::Use native;
         native.woundedRetreat = true;
@@ -12503,7 +12520,7 @@ namespace {
             const bool natively = std::memcmp(was, afterOriginal.creatures[i], sizeof(initial.creatures[i])) != 0;
             const bool taken = std::memcmp(was, arena.creatures[i], sizeof(initial.creatures[i])) != 0;
             any = any || hopeless;
-            untakeablePit += !hopeless && taken && get<uint16_t>(was, 0x3CB) != 0;
+            untakeablePit += !hopeless && taken && modelOwnPitWord(was);
             if (hopeless && taken) policyViolation(property, property.cases, "a creature the hand cannot take was taken");
             if (!hopeless && natively && !taken)
                 policyViolation(property, property.cases, "a creature the native retreat takes was left behind");
@@ -12651,6 +12668,139 @@ namespace {
         pitHealOther += healEnhanced;
         pitHealNone += !pit;
         property.nativeOutcome += !nativePit;
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [tick] sparring_is_no_fight in the battle step 00503060. The first fighters of the keeper's list only spar: their
+    // target (+0x502) is a creature of the keeper, or they have none and are fighters of the Pit (flag 0x8000) or attack a
+    // creature of the keeper (+0x3F9). The fighters behind them, if any, fight others.
+    //   - A sparring fighter calls for no Call to Arms and no attacking spell; its two draws are made, and after a draw for
+    //     an attacking spell the next fighter is looked at. A Heal it asks for is the native one.
+    //   - So the step equals the native step on the same scene in which the sparring fighters do not fight, begun with the
+    //     random state their draws leave (or, with the fighter that asks for a Heal, the state before its draws), and the
+    //     keeper's fight flag stands for them as natively.
+    //   - Without a sparring fighter the step is the native one.
+    uint64_t battleSparNone = 0, battleSparPassed = 0, battleSparHeal = 0, battleSparReal = 0, battleSparNoTarget = 0,
+             battleSparNativeAttack = 0, battleSparNativeCall = 0;
+    void battleSparringProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::BattleStep, rng, arguments);
+        quietStubs();
+        arena.script.battleMutate = arena.script.creatureMutate = 0;
+        uint8_t *const computer = arena.computer;
+        const auto own = ownCreatures();
+        const auto &fights = battleFightStates();
+        static uint32_t calm = 0; // a state of no fight whose group is its own
+        for (uint32_t state = 1; !calm && state < modelStates; ++state)
+            if (const uint8_t group = at<uint8_t>(vaStateEntries + state * 25)[0x17]; group != 0x16 && group != 2) calm = state;
+        const uint32_t player = uint32_t(reinterpret_cast<uintptr_t>(arena.player));
+        const auto spars = [&](const uint8_t *creature) {
+            const uint16_t attacked = get<uint16_t>(creature, 0x502);
+            if (arena.presence[attacked & 0xFFF] && attacked < 0x1000)
+                return get<uint32_t>(sceneObject(attacked), 0x2A) == player;
+            return modelSparring(creature);
+        };
+        arena.presence[0] = 0;
+        const size_t leading = std::min<size_t>(own.size(), rng.below(4));
+        for (size_t i = 0; i < own.size(); ++i) {
+            uint8_t *const creature = own[i];
+            if (i < leading) {
+                put<uint32_t>(creature, 0x25E, fights[rng.below(uint32_t(fights.size()))]);
+                uint8_t *const partner = own[rng.below(uint32_t(own.size()))];
+                const uint32_t kind = rng.below(10);
+                put<uint16_t>(creature, 0x502, kind < 6 ? get<uint16_t>(partner, 4) : uint16_t(0));
+                put<uint16_t>(creature, 0x3F9, kind < 8 ? get<uint16_t>(partner, 4) : uint16_t(0));
+                put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x8000u);
+                if (kind < 6) {
+                    put<uint32_t>(partner, 0x2A, player);
+                    arena.presence[get<uint16_t>(partner, 4)] = 1;
+                }
+            } else if (spars(creature)) {
+                put<uint32_t>(creature, 0x25E, calm);
+            }
+        }
+        for (size_t i = leading; i < own.size(); ++i) // a partner made present above may have changed a later one
+            if (spars(own[i])) put<uint32_t>(own[i], 0x25E, calm);
+        modelPush(); // the presence table and the level tables go into the image for the runs below
+        struct ImageGuard {
+            ~ImageGuard() { modelRestoreImage(); }
+        } imageGuard;
+        std::memcpy(&initial, &arena, sizeof(arena));
+
+        // The draws of the sparring fighters.
+        const uint32_t noSpell = get<uint32_t>(computer, 0x4B6) & 7, healBelow = (get<uint32_t>(computer, 0x4B2) >> 26) & 7;
+        uint32_t seed = worldSeed(), start = seed;
+        size_t healer = own.size();
+        unsigned passed = 0;
+        for (size_t i = 0; i < leading && healer == own.size(); ++i) {
+            start = seed;
+            if (draw(4, &seed) < noSpell) continue;
+            if (draw(4, &seed) < healBelow) healer = i;
+            else ++passed;
+        }
+        if (healer == own.size()) start = seed;
+
+        aao::recon::Use native;
+        native.battleStep = native.localStrength = true;
+        // What the original does with the scene, for the record: an attacking spell tested on a creature of the keeper, a
+        // Call to Arms cast for a sparring fighter.
+        testMemory.reset();
+        runFrom(initial, Mode::BattleStep, arguments, native, "native policy");
+        const auto attacksOwn = [&] {
+            for (size_t i = 0; i + 4 < trace.size(); ++i) {
+                if (trace[i] != idSpellTestThing || trace[i + 1] != anyPlayerIndex(reinterpret_cast<dk2::CPlayer *>(arena.player)) ||
+                    trace[i + 4] != 0 || trace[i + 2] == 0 || trace[i + 2] > 0xFF)
+                    continue;
+                const uint8_t *const data = mirrorSpellData(arena.world, uint8_t(trace[i + 2]));
+                if (!data || (get<uint32_t>(data, 0x54) & 0xC) != 4) continue;
+                const uint8_t *const target = sceneObject(uint16_t(trace[i + 3]));
+                if (target && get<uint16_t>(target, 0x28) == ownId) return true;
+            }
+            return false;
+        };
+        const bool nativeAttack = leading && attacksOwn();
+        const bool nativeCall = leading && !(get<uint32_t>(initial.computer, 0) & 0x80u) && (get<uint32_t>(computer, 0) & 0x80u) &&
+            get<int32_t>(initial.computer, 0x4F3) == 0;
+
+        // The reference.
+        static Arena scene, reference;
+        std::memcpy(&scene, &initial, sizeof(scene));
+        const auto sceneCopy = [&](const uint8_t *creature) {
+            return reinterpret_cast<uint8_t *>(&scene) + (creature - reinterpret_cast<const uint8_t *>(&arena));
+        };
+        for (size_t i = 0; i < leading; ++i) {
+            if (i == healer) put<uint16_t>(sceneCopy(own[i]), 0x502, 0);
+            else put<uint32_t>(sceneCopy(own[i]), 0x25E, calm);
+        }
+        put<uint32_t>(scene.world, 0x15A0, start);
+        testMemory.reset();
+        const uint32_t expected = runFrom(scene, Mode::BattleStep, arguments, native, "native policy, the sparring fighters calm");
+        for (size_t i = 0; i < leading; ++i) {
+            const uint8_t *const was = reinterpret_cast<const uint8_t *>(&initial) + (own[i] - reinterpret_cast<const uint8_t *>(&arena));
+            put<uint32_t>(own[i], 0x25E, get<uint32_t>(was, 0x25E));
+            put<uint16_t>(own[i], 0x502, get<uint16_t>(was, 0x502));
+        }
+        if (leading) put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) | 8u);
+        std::memcpy(&reference, &arena, sizeof(arena));
+
+        aao::recon::Use enhanced = native;
+        enhanced.sparringIsNoFight = true;
+        testMemory.reset();
+        const uint32_t result = runFrom(initial, Mode::BattleStep, arguments, enhanced, "enhanced policy");
+        ++property.cases;
+        if (attacksOwn()) policyViolation(property, property.cases, "an attacking spell was tried on a creature of the keeper");
+        if (result != expected) policyViolation(property, property.cases, "the budget differs from the step without the sparring");
+        if (!sameArena(reference, arena, {}, false))
+            policyViolation(property, property.cases, "the step differs from the one without the sparring");
+        if (nativeAttack || nativeCall) ++property.fired;
+        battleSparNativeAttack += nativeAttack;
+        battleSparNativeCall += nativeCall;
+        battleSparNone += leading == 0;
+        property.nativeOutcome += leading == 0;
+        battleSparHeal += healer != own.size();
+        battleSparPassed += passed != 0;
+        for (size_t i = 0; i < leading; ++i) battleSparNoTarget += get<uint16_t>(own[i], 0x502) == 0;
+        battleSparReal += passed != 0 && healer == own.size() && uint8_t(result) != uint8_t(arguments.a);
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
 
@@ -13016,7 +13166,7 @@ namespace {
     // arena (no level granted), and one record with the counts computed here.
     uint32_t readinessAnswerForTest = 0;
     int __fastcall readinessAnswerStub(void *, void *) { return int(readinessAnswerForTest); }
-    uint64_t readyWithRecruits = 0, readyWithExpelled = 0, notReadyByCount = 0, readyDiffers = 0;
+    uint64_t pitReady = 0, readyWithRecruits = 0, readyWithExpelled = 0, notReadyByCount = 0, readyDiffers = 0;
     uint64_t mayLaunchYes = 0, mayLaunchStarted = 0, launchAsksCheck = 0;
     void attackReadinessProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
@@ -13043,7 +13193,7 @@ namespace {
             if (rng.chance(80)) creature[0x403] = levelAround(rng, level);
             put<uint32_t>(creature, 0x3E6, rng.chance(10) ? get<uint32_t>(creature, 0x3E6) | 0x200000u
                                                            : get<uint32_t>(creature, 0x3E6) & ~0x200000u);
-            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : 0);
+            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : rng.chance(25) ? ownId : uint16_t(0));
             if (prisonX >= 0 && rng.chance(25)) moveToTile(creature, prisonX, prisonY);
         }
         aao::recon::Use enhanced = plannerUse(true, true);
@@ -13063,7 +13213,7 @@ namespace {
             allAtLevel += creature[0x403] >= level;
             uint32_t rooms = 0;
             if (expelNamedNow(enhanced, creature, arena, owned, rooms)) { ++expelled; continue; }
-            if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || get<uint16_t>(creature, 0x3CB)) { ++unavailable; continue; }
+            if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature)) { ++unavailable; continue; }
             const dk2::Vec3i &position = model::position(*reinterpret_cast<const dk2::CCreature *>(creature));
             const int x = position.x >> 12, y = position.y >> 12;
             if (inMap(x, y)) {
@@ -13073,6 +13223,7 @@ namespace {
             }
             if (creature[0x403] < level) { ++below; continue; }
             ++ready;
+            pitReady += modelOwnPitWord(creature);
         }
         if (rng.chance(70)) computer[0x4D7] = uint8_t(ready ? ready - 1 + rng.below(3) : rng.below(2));
         // The planner's gates before the readiness test: mostly open.
@@ -13532,7 +13683,7 @@ namespace {
             }
         std::vector<unsigned> armyLevels;
         for (const uint8_t *creature : ownCreatures()) {
-            if (modelWorker(creature) || (get<uint32_t>(creature, 0x3E6) & 0x200000u) || get<uint16_t>(creature, 0x3CB))
+            if (modelWorker(creature) || (get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature))
                 continue;
             const int tx = get<int32_t>(creature, 0x1A) >> 12, ty = get<int32_t>(creature, 0x1E) >> 12;
             if (inMap(tx, ty)) {
@@ -13689,6 +13840,7 @@ namespace {
 
     // keep_ready (keptArmyReady) against its rule on random levels: as many fighters as asked (one at least), and the
     // best of them, as many as asked, hold the average level.
+    uint64_t keptPit = 0;
     void keptArmyProperty(PolicyProperty &property, Rng &rng) {
         uint8_t levels[24];
         const unsigned count = rng.below(25), minimum = rng.below(9), average = rng.below(9);
@@ -14019,7 +14171,7 @@ namespace {
         for (uint8_t *creature : own) {
             put<uint32_t>(creature, 0x3E6, rng.chance(20) ? get<uint32_t>(creature, 0x3E6) | 0x200000u
                                                            : get<uint32_t>(creature, 0x3E6) & ~0x200000u);
-            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : 0);
+            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : rng.chance(25) ? ownId : uint16_t(0));
             moveToTile(creature, homeX, row);
         }
         if (!guard || own.empty()) return;
@@ -14049,8 +14201,9 @@ namespace {
         unsigned creatures = 0, levelSum = 0;
         std::vector<unsigned> kept;
         for (const uint8_t *creature : own) {
-            if (modelWorker(creature) || get<uint16_t>(creature, 0x3CB) != 0) continue;
+            if (modelWorker(creature) || modelHeld(creature)) continue;
             kept.push_back(creature[0x403]);
+            keptPit += modelOwnPitWord(creature);
             uint32_t named = 0;
             if (expelNamedNow(use, creature, arena, owned, named) || (get<uint32_t>(creature, 0x3E6) & 0x200000u)) continue;
             ++creatures;
@@ -14062,7 +14215,7 @@ namespace {
         std::vector<unsigned> armyLevels; // the start's test, the strongest guardedMinCreatures
         for (const uint8_t *creature : own) {
             uint32_t named = 0;
-            if (modelWorker(creature) || get<uint16_t>(creature, 0x3CB) != 0 ||
+            if (modelWorker(creature) || modelHeld(creature) ||
                 expelNamedNow(use, creature, arena, owned, named) || (get<uint32_t>(creature, 0x3E6) & 0x200000u))
                 continue;
             armyLevels.push_back(creature[0x403]);
@@ -15841,7 +15994,7 @@ namespace {
                 if (!enemy && get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId) enemy = creature;
             if (!enemy) return;
             put<uint32_t>(enemy, 0x3E6, get<uint32_t>(enemy, 0x3E6) & ~0x200000u);
-            put<uint16_t>(enemy, 0x3CB, 0);
+            put<uint16_t>(enemy, 0x3CB, rng.chance(30) ? enemyId : 0);
             enemyX = border + 1 + int(rng.below(3));
             enemyY = top + int(rng.below(11));
             if (hidden == 1) put<uint16_t>(enemy, 0x28, neutralId); // the neutral player is an ally (sceneAlliances)
@@ -16495,7 +16648,14 @@ namespace {
     // draws of the original choose the prison and the occupant; when the original takes a hostile occupant to the
     // Torture Chamber, the enhanced branch takes the hostile occupant of the same prison the keeper may lift with the
     // highest rank (the category of the type for its owner, then the level; the first on a tie), never a do_not_convert
-    // type, and nothing when there is none. The budget, every other path and the native policy are the original's.
+    // type, and nothing when there is none.
+    //   - It is dropped on the centre of the tile of a free torture device: an object the chamber placed itself (+0x0E of
+    //     the room, then +0x12A), of type 8 or 0x3D, on a tile of the chamber, on which nobody is tortured (state 0x83,
+    //     0x88 or group 0xF) or still falling (0x4C). The chamber the original draws first, then the keeper's others.
+    //   - Without such a device nobody is lifted.
+    //   - The action is spent only when a prisoner was dropped. Every other path and the native policy are the original's.
+    uint64_t deviceNone = 0, deviceOther = 0, deviceTaken = 0, deviceFalling = 0, deviceSkipped = 0, deviceNoChamber = 0,
+             deviceOffRoom = 0, deviceHandRefused = 0, deviceInRuin = 0, deviceElsewhere = 0, priorityTied = 0;
     uint64_t priorityOther = 0, priorityKept = 0, priorityNone = 0, priorityExcluded = 0, priorityHero = 0;
     void prisonerPriorityProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
@@ -16530,6 +16690,97 @@ namespace {
             enhanced.keeperCategory[type] = uint8_t(rng.below(7));
         }
         arguments.actionsLeft = char(1 + rng.below(3));
+        arena.script.refuseDensity = 0;
+        if (rng.chance(80) && arena.player[0x1BF] >= arena.player[0x1C0]) arena.player[0x1C0] = uint8_t(arena.player[0x1BF] + 1);
+
+        // The Torture Chambers and their devices.
+        std::vector<uint8_t *> chambers;
+        if (rng.chance(8)) { // a keeper without one
+            for (uint8_t *room : roomsOf(arena.player))
+                if (room[0x18] == 0xC) room[0x18] = 0x1F;
+        } else {
+            std::vector<uint8_t *> others;
+            for (uint8_t *room : roomsOf(arena.player)) {
+                if (room[0x18] == 0xC) chambers.push_back(room);
+                else if (room[0x18] != 0xB) others.push_back(room);
+            }
+            for (uint8_t *room : others)
+                if (chambers.size() < 2 && rng.chance(chambers.empty() ? 90 : 40)) {
+                    room[0x18] = 0xC;
+                    room[0x9A] = uint8_t(rng.chance(90) ? room[0x9A] & ~1u : room[0x9A] | 1u);
+                    chambers.push_back(room);
+                }
+        }
+        std::vector<uint8_t *> visitors; // creatures no prison holds, for the device tiles
+        {
+            std::vector<const uint8_t *> jailed;
+            for (uint8_t *room : roomsOf(arena.player))
+                for (uint8_t *occupant = room[0x18] == 0xB ? sceneObject(get<uint16_t>(room, 0xA)) : nullptr; occupant;
+                     occupant = sceneObject(get<uint16_t>(occupant, 0x238)))
+                    jailed.push_back(occupant);
+            for (auto &creature : arena.creatures)
+                if (get<uint16_t>(creature, 4) && sceneObject(get<uint16_t>(creature, 4)) == creature &&
+                    std::find(jailed.begin(), jailed.end(), creature) == jailed.end())
+                    visitors.push_back(creature);
+        }
+        uint32_t tortureGroupState = 0;
+        for (uint32_t state = 1; !tortureGroupState && state < modelStates; ++state)
+            if (state != 0x83 && state != 0x88 && at<uint8_t>(vaStateEntries + state * 25)[0x17] == 0xF) tortureGroupState = state;
+        for (uint8_t *room : chambers) put<uint16_t>(room, 0xE, 0);
+        if (!chambers.empty() && !rng.chance(8))
+            for (int i = 0; i < modelObjects; ++i) {
+                uint8_t *const room = chambers[rng.below(uint32_t(chambers.size()))];
+                const int x = 1 + int(rng.below(mapWidth - 2)), y = 1 + int(rng.below(mapHeight - 2));
+                const uint32_t kind = rng.below(10);
+                uint8_t *const device = makeSpecial(i, x, y, kind < 5 ? 8 : kind < 8 ? 0x3D : uint8_t(rng.below(256)), false, ownId);
+                put<uint16_t>(element(x, y), 2, rng.chance(85) ? get<uint16_t>(room, 4) : uint16_t(0));
+                put<uint16_t>(device, 0x12A, get<uint16_t>(room, 0xE));
+                put<uint16_t>(room, 0xE, get<uint16_t>(device, 4));
+                if (visitors.empty() || !rng.chance(55)) continue;
+                uint8_t *const visitor = visitors.back();
+                visitors.pop_back();
+                moveToTile(visitor, x, y);
+                const uint32_t states[] = {0x83, 0x88, model::stateDropped, tortureGroupState, 0x10};
+                put<uint32_t>(visitor, 0x25E, states[rng.below(5)]);
+            }
+
+        // Devices that are none of a standing Torture Chamber: a chamber that is destroyed keeps its own, or a room of
+        // another type gets them. Drawn from a sequence of its own, so that the other draws stay as they are.
+        Rng decoys{rng.state ^ 0xDEC0DEC0DEC0DECull};
+        uint8_t *ruin = nullptr, *decoy = nullptr;
+        if (!chambers.empty() && decoys.chance(55)) {
+            uint8_t *const from = chambers[decoys.below(uint32_t(chambers.size()))];
+            std::vector<uint8_t *> ordinary;
+            for (uint8_t *room : roomsOf(arena.player))
+                if (room[0x18] != 0xB && room[0x18] != 0xC) ordinary.push_back(room);
+            for (uint8_t *room : ordinary) put<uint16_t>(room, 0xE, 0);
+            if (chambers.size() > 1 && (ordinary.empty() || decoys.chance(50))) {
+                ruin = from;
+                ruin[0x9A] = uint8_t(ruin[0x9A] | 1u);
+            } else if (!ordinary.empty()) {
+                decoy = ordinary[decoys.below(uint32_t(ordinary.size()))];
+                decoy[0x9A] = uint8_t(decoy[0x9A] & ~1u);
+                put<uint16_t>(decoy, 0xE, get<uint16_t>(from, 0xE));
+                put<uint16_t>(from, 0xE, 0);
+                for (const uint8_t *object = sceneObject(get<uint16_t>(decoy, 0xE)); object;
+                     object = sceneObject(get<uint16_t>(object, 0x12A)))
+                    put<uint16_t>(element(get<int32_t>(object, 0x1A) >> 12, get<int32_t>(object, 0x1E) >> 12), 2, get<uint16_t>(decoy, 4));
+            }
+        }
+
+        // Prisoners of one rank in one Prison: the first of them is the best.
+        if (decoys.chance(60))
+            for (uint8_t *room : roomsOf(arena.player)) {
+                if (room[0x18] != 0xB) continue;
+                uint8_t *const first = sceneObject(get<uint16_t>(room, 0xA));
+                unsigned walked = 0;
+                for (uint8_t *occupant = first; occupant && walked < 64;
+                     occupant = sceneObject(get<uint16_t>(occupant, 0x238)), ++walked) {
+                    if (occupant == first || !decoys.chance(70)) continue;
+                    reinterpret_cast<dk2::CCreature *>(occupant)->typeId = reinterpret_cast<const dk2::CCreature *>(first)->typeId;
+                    occupant[0x403] = first[0x403];
+                }
+            }
 
         // The oracle, on the prepared arena: the prison the room search draws, the occupant 005006D0 draws, and the best
         // candidate of that prison.
@@ -16551,10 +16802,10 @@ namespace {
         for (uint8_t *room : roomsOf(arena.player))
             if (room[0x18] == 0xB && !(room[0x9A] & 1)) prisons.push_back(room);
         uint8_t *drawn = nullptr, *best = nullptr;
-        bool hostileDrawn = false;
+        bool hostileDrawn = false, rankTied = false; // another prisoner of the best one's rank after it
         unsigned excluded = 0;
+        uint32_t seed = worldSeed();
         if (!prisons.empty()) {
-            uint32_t seed = worldSeed();
             uint8_t *const prison = prisons[draw(uint32_t(prisons.size()), &seed)];
             for (uint8_t *occupant = sceneObject(get<uint16_t>(prison, 0xA)); occupant;
                  occupant = sceneObject(get<uint16_t>(occupant, 0x238))) {
@@ -16579,18 +16830,67 @@ namespace {
                 }
                 if (!liftable(occupant)) continue;
                 const unsigned rank = aao::recon::prisonerRank(category, occupant[0x403]);
+                rankTied = rankTied || (best && rank == bestRank);
                 if (best && rank <= bestRank) continue;
+                rankTied = false;
                 best = occupant;
                 bestRank = rank;
             }
         }
         const bool torture = ((get<uint32_t>(computer, 0x4B6) >> 28) & 3) == 0;
         const bool acts = enhanced.prisonerPriorities && hostileDrawn && torture;
+        // The device: the next draw chooses the chamber.
+        std::vector<uint8_t *> standing;
+        for (uint8_t *room : roomsOf(arena.player))
+            if (room[0x18] == 0xC && !(room[0x9A] & 1)) standing.push_back(room);
+        const uint8_t *device = nullptr;
+        bool otherChamber = false;
+        if (acts && !standing.empty()) {
+            uint8_t *const first = standing[draw(uint32_t(standing.size()), &seed)];
+            const auto freeDevice = [&](const uint8_t *room) -> const uint8_t * {
+                for (const uint8_t *object = sceneObject(get<uint16_t>(room, 0xE)); object;
+                     object = sceneObject(get<uint16_t>(object, 0x12A))) {
+                    if (object[0x12C] != 8 && object[0x12C] != 0x3D) continue;
+                    const int x = get<int32_t>(object, 0x1A) >> 12, y = get<int32_t>(object, 0x1E) >> 12;
+                    if ((get<uint16_t>(element(x, y), 2) & 0xFFF) != get<uint16_t>(room, 4)) {
+                        ++deviceOffRoom;
+                        continue;
+                    }
+                    bool taken = false;
+                    for (const uint8_t *thing = sceneObject(get<uint16_t>(element(x, y), 0)); thing;
+                         thing = sceneObject(get<uint16_t>(thing, 0xC))) {
+                        if (get<uint32_t>(thing, 0x12) != model::thingIsCreature) continue;
+                        const uint32_t state = get<uint32_t>(thing, 0x25E);
+                        const bool falling = state == model::stateDropped;
+                        const bool busy = state == 0x83 || state == 0x88 ||
+                            mirrorStateGroup(model::state(*reinterpret_cast<const dk2::CCreature *>(thing))) == 0xF;
+                        deviceTaken += busy;
+                        deviceFalling += falling;
+                        taken = taken || busy || falling;
+                    }
+                    if (!taken) return object;
+                    ++deviceSkipped;
+                }
+                return nullptr;
+            };
+            device = freeDevice(first);
+            for (uint8_t *room : standing) {
+                if (device) break;
+                if (room == first) continue;
+                device = freeDevice(room);
+                otherChamber = device != nullptr;
+            }
+            // With no device of a standing chamber, one of a ruin or of another room would be the wrong answer.
+            if (!device && best) {
+                deviceInRuin += ruin && freeDevice(ruin);
+                deviceElsewhere += decoy && freeDevice(decoy);
+            }
+        }
+        const int deviceX = device ? get<int32_t>(device, 0x1A) >> 12 : 0, deviceY = device ? get<int32_t>(device, 0x1E) >> 12 : 0;
 
         std::memcpy(&initial, &arena, sizeof(arena));
         const PolicyRun run = runBoth(Mode::PrisonerMoves, arguments, native, enhanced);
         ++property.cases;
-        if (run.result != run.nativeResult) policyViolation(property, property.cases, "the budget differs from the original's");
         // What the hand moved: a creature of the scene whose state is now the dropped or the in-hand state.
         const auto moved = [&](const Arena &after) {
             std::vector<uint16_t> tags;
@@ -16603,15 +16903,20 @@ namespace {
         };
         const auto enhancedMoved = moved(arena), nativeMoved = moved(afterOriginal);
         unsigned events = 0;
-        std::string chosen, reason;
+        std::string chosen, reason; // of the first record
         for (const auto &event : testMemory.branchEvents) {
             if (event.record != "PRISONER_POLICY") continue;
-            ++events;
+            if (++events > 1) {
+                if (events != 2 || event.reason != "PRISONER_ON_DEVICE")
+                    policyViolation(property, property.cases, "a second record other than the drop on the device");
+                continue;
+            }
             reason = event.reason;
             const auto at = event.fields.find(" prisoner=");
             chosen = at == std::string::npos ? std::string() : event.fields.substr(at + 10, event.fields.find(' ', at + 10) - at - 10);
         }
         if (!acts) {
+            if (run.result != run.nativeResult) policyViolation(property, property.cases, "the budget differs from the original's");
             if (events) policyViolation(property, property.cases, "a record without the branch");
             if (std::memcmp(&arena, &afterOriginal, sizeof(arena)) != 0)
                 policyViolation(property, property.cases, "the state differs where the branch does not act");
@@ -16619,8 +16924,33 @@ namespace {
             return;
         }
         ++property.fired;
-        if (events != 1) {
-            policyViolation(property, property.cases, "not one record of the choice");
+        // The hand refuses a full hand, a creature without health and one another player's Imp holds (004BC500).
+        const auto takeable = [&](const uint8_t *creature) {
+            const uint8_t *const was = reinterpret_cast<const uint8_t *>(&initial) + (creature - reinterpret_cast<const uint8_t *>(&arena));
+            return initial.player[0x1BF] < initial.player[0x1C0] && get<int32_t>(was, 0x40) > 0 && get<uint16_t>(was, 0x4A3) == 0;
+        };
+        const bool moves = best && device && takeable(best);
+        deviceHandRefused += best && device && !takeable(best);
+        if (uint8_t(run.result) != uint8_t(arguments.actionsLeft - (moves ? 1 : 0)))
+            policyViolation(property, property.cases, "an action was spent without a prisoner dropped, or kept after a drop");
+        if (moves != !enhancedMoved.empty())
+            policyViolation(property, property.cases, "a prisoner was lifted without a free device, or none with one");
+        for (const uint16_t tag : enhancedMoved) {
+            const uint8_t *const creature = sceneObject(tag);
+            if (get<uint32_t>(creature, 0x25E) != model::stateDropped || get<int32_t>(creature, 0xF6) != (deviceX << 12 | 0x800) ||
+                get<int32_t>(creature, 0xFA) != (deviceY << 12 | 0x800))
+                policyViolation(property, property.cases, "the prisoner was not dropped on the tile of the free device");
+        }
+        deviceNoChamber += standing.empty();
+        deviceNone += !standing.empty() && !device;
+        deviceOther += moves && otherChamber;
+        if (standing.empty()) {
+            if (events) policyViolation(property, property.cases, "a record without a Torture Chamber");
+        } else if (!device) {
+            if (events != 1 || reason != "NO_FREE_TORTURE_DEVICE")
+                policyViolation(property, property.cases, "the missing device was not recorded once");
+        } else if (events != (moves ? 2u : 1u)) {
+            policyViolation(property, property.cases, "not one record of the choice and one of the drop");
         } else if (!best) {
             ++priorityNone;
             if (reason != "NO_PRISONER_FOR_TORTURE") policyViolation(property, property.cases, "a prisoner chosen where none may go");
@@ -16635,6 +16965,7 @@ namespace {
             ++(best == drawn ? priorityKept : priorityOther);
             property.nativeOutcome += best != drawn;
             priorityHero += get<uint16_t>(best, 0x28) == hero;
+            priorityTied += moves && rankTied;
         }
         for (const uint16_t tag : enhancedMoved) {
             const uint8_t *const creature = sceneObject(tag);
@@ -18217,33 +18548,47 @@ namespace {
         storageSiteCut = 0;
     void storageExpansionSiteProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
-        prepare(Mode::Planning, rng, arguments);
-        quietStubs();
-        // The slot holds the expansion of the Treasury (mostly), and the keeper's task slot is free.
-        const bool expansionSlot = rng.chance(85);
-        if (expansionSlot) {
-            arena.computer[0x99] = 0x81;
-            put<uint32_t>(arena.computer, 0, get<uint32_t>(arena.computer, 0) | 0x10);
+        aao::recon::Use plain, enhanced;
+        bool checked = false, ambiguous = false, planned = false;
+        uint32_t flags = 0;
+        uint8_t slot = 0;
+        // A random scene seldom lets the original plan an expansion, least of all one whose plot the validation accepts.
+        // So a scene without one is drawn again a few times, from a sequence of its own: the later properties see the
+        // same draws whatever happens here.
+        Rng again{rng.state ^ 0xA5A5F00D5EED1234ull};
+        for (unsigned scene = 0; scene < 12 && !planned; ++scene) {
+            Rng &draws = scene ? again : rng;
+            prepare(Mode::Planning, draws, arguments);
+            quietStubs();
+            // The slot holds the expansion of the Treasury (mostly), and the keeper's task slot is free.
+            const bool expansionSlot = draws.chance(85);
+            if (expansionSlot) {
+                arena.computer[0x99] = 0x81;
+                put<uint32_t>(arena.computer, 0, get<uint32_t>(arena.computer, 0) | 0x10);
+            }
+            put<uint32_t>(arena.world, 4, uint32_t(reinterpret_cast<uintptr_t>(arena.clock))); // the tick
+            std::memcpy(&initial, &arena, sizeof(arena));
+            plain = reconstructedUse();
+            enhanced = reconstructedUse();
+            if (!scene) checked = draws.chance(50); // kept for the further scenes, so that both kinds stay as frequent
+            plain.validatePlots = enhanced.validatePlots = checked;
+            plain.memory = enhanced.memory = &testMemory;
+            enhanced.storageRecovery = true;
+            flags = get<uint32_t>(initial.computer, 0);
+            slot = initial.computer[0x99];
+            testMemory.reset();
+            trace.clear();
+            runPolicy(Mode::Planning, arguments, plain);
+            std::memcpy(&afterOriginal, &arena, sizeof(arena));
+            const auto &result = *reinterpret_cast<const dk2::MyComputerPlayer *>(afterOriginal.computer);
+            // An expansion was planned: the token kept its bit 0x80 and the plot dig (task phase 2) started.
+            // A keeper that was at a plot dig before the call cannot be told apart: such a case decides nothing.
+            ambiguous = (flags & 0x3C00000) == 0x800000;
+            planned = (flags & 0x10) && slot == 0x81 && !ambiguous && result.currentRoomToBuild == 0x81 &&
+                (result.flags & 0x3C00000) == 0x800000;
+            if (!expansionSlot) break; // a plan that is no expansion: looked at as it is
         }
-        put<uint32_t>(arena.world, 4, uint32_t(reinterpret_cast<uintptr_t>(arena.clock))); // the tick
-        std::memcpy(&initial, &arena, sizeof(arena));
-        aao::recon::Use plain = reconstructedUse(), enhanced = reconstructedUse();
-        const bool checked = rng.chance(50);
-        plain.validatePlots = enhanced.validatePlots = checked;
-        plain.memory = enhanced.memory = &testMemory;
-        enhanced.storageRecovery = true;
-        const uint32_t flags = get<uint32_t>(initial.computer, 0);
-        const uint8_t slot = initial.computer[0x99];
-        testMemory.reset();
-        trace.clear();
-        runPolicy(Mode::Planning, arguments, plain);
-        std::memcpy(&afterOriginal, &arena, sizeof(arena));
         const auto &native = *reinterpret_cast<const dk2::MyComputerPlayer *>(afterOriginal.computer);
-        // An expansion was planned: the token kept its bit 0x80 and the plot dig (task phase 2) started.
-        // A keeper that was at a plot dig before the call cannot be told apart: such a case decides nothing.
-        const bool ambiguous = (flags & 0x3C00000) == 0x800000;
-        const bool planned = (flags & 0x10) && slot == 0x81 && !ambiguous && native.currentRoomToBuild == 0x81 &&
-            (native.flags & 0x3C00000) == 0x800000;
         std::memcpy(&arena, &initial, sizeof(arena));
         trace.clear();
         testMemory.reset();
@@ -23623,7 +23968,7 @@ namespace {
             // Wounded retreat of creatures the hand cannot take
             {"wounded_untakeable"},
             // Combat Pit safety and trapped Imps
-            {"pit_retreat"}, {"pit_evacuation"}, {"trapped_imp"}, {"pit_heal"},
+            {"pit_retreat"}, {"pit_evacuation"}, {"trapped_imp"}, {"pit_heal"}, {"battle_sparring"},
             // Route starts at dungeon rooms only
             {"route_origin"},
             // One primary opponent, the defence of home during its offensive, critical recovery
@@ -23678,7 +24023,7 @@ namespace {
             welfareTrainingProperty, welfareJobsProperty, welfareStepProperty, impRelocationProperty, miningReliefProperty,
             roomUpkeepProperty, fullSizeSiteProperty, test24RulesProperty,
             woundedUntakeableProperty,
-            pitRetreatProperty, pitEvacuationProperty, trappedImpProperty, pitHealProperty,
+            pitRetreatProperty, pitEvacuationProperty, trappedImpProperty, pitHealProperty, battleSparringProperty,
             routeOriginProperty,
             primaryOpponentProperty, offensiveDefenceProperty, criticalRecoveryProperty, infrastructureProperty,
             sacrificeRingProperty, sacrificeOfferingProperty, sacrificeStepProperty,
@@ -24192,6 +24537,7 @@ namespace {
             }
             if (runners[p] == attackReadinessProperty) {
                 exercised(readyWithRecruits != 0, "a ready army with creatures below the attack level");
+                exercised(pitReady != 0, "a fighter with its own keeper's tag as captor word counted as combat-ready");
                 exercised(readyWithExpelled != 0, "a ready army with creatures an expel rule names");
                 exercised(notReadyByCount != 0, "an army too small by the count");
                 exercised(readyDiffers != 0, "a verdict other than the native test's");
@@ -24221,6 +24567,7 @@ namespace {
             if (runners[p] == readinessKeptProperty) {
                 exercised(keptByShare != 0, "a route kept by its share of the fighters");
                 exercised(keptRoutes != 0, "a route kept although the plain rule ends it");
+                exercised(keptPit != 0, "a fighter of the own Combat Pit among the kept ones");
                 exercised(keptLost != 0, "a route ended because too few fighters are left");
                 exercised(keptNotStarted != 0, "a route no ready keeper started");
                 exercised(keptRetries != 0, "a target held for retry_ticks");
@@ -24370,6 +24717,17 @@ namespace {
                 exercised(priorityNone != 0, "no prisoner the torture may take");
                 exercised(priorityExcluded != 0, "a do_not_convert prisoner drawn");
                 exercised(priorityHero != 0, "a prisoner of the heroes chosen");
+                exercised(priorityTied != 0, "the first of several prisoners of the best rank");
+                exercised(deviceNone != 0, "no free torture device: nobody lifted");
+                exercised(deviceOther != 0, "a device of another chamber than the one drawn");
+                exercised(deviceTaken != 0, "a device with a tortured creature");
+                exercised(deviceFalling != 0, "a device to which a creature is still falling");
+                exercised(deviceSkipped != 0, "a taken device passed over");
+                exercised(deviceOffRoom != 0, "a device off the chamber's tiles");
+                exercised(deviceHandRefused != 0, "a prisoner the hand did not take: the action kept");
+                exercised(deviceNoChamber != 0, "a keeper without a Torture Chamber");
+                exercised(deviceInRuin != 0, "a free device in a destroyed chamber alone");
+                exercised(deviceElsewhere != 0, "a free device in a room of another type alone");
             }
             if (runners[p] == prisonerHealProperty) {
                 exercised(healCast != 0, "a Heal cast at a prisoner");
@@ -24449,6 +24807,15 @@ namespace {
                 exercised(pitHealNone != 0, "nobody barred from Heal: the native step");
                 exercised(impHealSkipped != 0, "a Heal the native step casts on an Imp, not cast");
             }
+            if (runners[p] == battleSparringProperty) {
+                exercised(battleSparNativeAttack != 0, "an attacking spell the native step tries on the keeper's own creature");
+                exercised(battleSparNativeCall != 0, "a Call to Arms the native step casts with a sparring fighter first");
+                exercised(battleSparPassed != 0, "a sparring fighter passed over after a draw for an attacking spell");
+                exercised(battleSparReal != 0, "a spell cast for a real fight behind a sparring fighter");
+                exercised(battleSparHeal != 0, "a Heal asked for by a sparring fighter");
+                exercised(battleSparNoTarget != 0, "a sparring fighter without a readable target");
+                exercised(battleSparNone != 0, "nobody spars: the native step");
+            }
             if (runners[p] == trappedImpProperty) {
                 exercised(trappedReleased != 0, "a trapped Imp released");
                 exercised(trappedHeld != 0, "an Imp left alone after two releases");
@@ -24518,6 +24885,7 @@ namespace {
                 exercised(armyDiscontentSent != 0, "a fighter with a need sent because the front is below the minimum");
                 exercised(armyDiscontentHeld != 0, "fighters with a need held back at a front that has the minimum");
                 exercised(armyOwnGroundReturned != 0, "a participant brought home from the keeper's own far ground");
+                exercised(armyMemberSpars != 0, "a participant that spars on the keeper's own far ground left there");
                 exercised(armyMemberAtNeed != 0, "a participant seeing to a need on the keeper's own far ground");
                 exercised(armyReturnedToFood != 0, "a hungry survivor dropped in the Hatchery");
                 exercised(armyMemberAtHome != 0, "a participant already in a room of its needs");
@@ -24594,6 +24962,7 @@ namespace {
                 exercised(guardRuleRoomMissing != 0, "a guarded objective that waits for a room only");
                 exercised(guardRuleArmyShort != 0, "a guarded objective that waits for the army only");
                 exercised(guardRuleReady != 0, "a guarded objective the keeper is ready for");
+                exercised(guardRulePit != 0, "a fighter of the own Combat Pit in the army of a guarded objective");
                 exercised(guardRuleUnguarded != 0, "an unguarded objective");
                 exercised(guardRuleJailed != 0, "a guarded objective with a fighter of the keeper in a foreign Prison");
             }
@@ -24725,6 +25094,9 @@ namespace {
             }
             if (runners[p] == doorBreachProperty) {
                 exercised(breachSparringSent != 0, "a sparring fighter dropped at a door");
+                exercised(breachPitSent != 0, "a fighter with its own keeper's tag as captor word dropped at a door");
+                exercised(breachPitDefends != 0, "an enemy of its own keeper's Combat Pit counted as a defender");
+                exercised(breachPitStarts != 0, "a breach started against such a defender");
                 exercised(breachCastsUnderCall != 0, "a breach Call to Arms held back by a standing call");
                 exercised(breachDropsUnderCall != 0, "a fighter dropped while a call stands");
                 exercised(breachStaleTagsKept != 0, "a removed call whose tag stayed");

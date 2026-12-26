@@ -25,6 +25,8 @@ namespace aaocm {
         bool quit() const;
         // The configuration has changes that are not saved (the device failure message warns that closing loses them).
         bool unsavedChanges() const;
+        // The title of the window: without "Launcher" when the program is the configurator of a mod.
+        const char *title() const;
         // --self-check: loads the configuration and checks it, without a window. 0 valid, 1 invalid, 2 not found.
         int selfCheck();
         // --launch-plan: writes the start Launch game would make with the remembered options (its summary, the

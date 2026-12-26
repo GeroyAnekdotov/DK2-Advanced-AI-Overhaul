@@ -404,8 +404,8 @@ prisoner with direction 0 ([creatures](creatures.md)).
 
 **Torture drops.** A prisoner dropped on an interior Torture Chamber tile started torture 21 times of 22; one dropped on
 an edge tile never did (0 of 35) and walked free inside the dungeon. Status: Observed at runtime (AAO's match logs, two
-maps). **Inference:** a drop accepted by `00454110` starts torture as reliably as the native choice; how an own
-creature enters the torture state on a drop is Open.
+maps). The cause is the torture device: only a drop on the tile of a free device starts torture
+([torture](engine-mechanics-play.md)). Status of the cause: Verified statically.
 
 ### 3.9 Room area limits in the computer player's planning
 
@@ -750,7 +750,7 @@ Flame's automatic name `gameTick` for the field `+0x40` is misleading; the field
 
 **In custody,** the damage routine `004B2CE0` does not knock a creature out at zero health inside a Prison or Torture
 Chamber (room types 11 and 12). The creature word `+0x3CB` (Flame: `prisonOwner`) is not zero while the creature is
-held. Status: Verified statically.
+held; a Combat Pit also writes its owner into it for the keeper's own fighters. Status: Verified statically.
 
 **Known defect of the original: the missing NULL check.** A crash (`C0000005` at `0047B5FD`, the room read, with a NULL
 room) occurred in the creature state tick inside `CWorld::tick`, not in the computer player's tick. The creature, an
@@ -925,6 +925,11 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
   per player 0 to 7, red, green and blue first). The multiplayer list draws two further columns and one alliance mark
   per other player; the Skirmish list draws the name only, which leaves the column between the name and the two
   narrow columns empty. Status: Verified statically.
+- **Room for four keepers.** The table under the list is a picture, `BG-Skirmish-00` (332 x 135 pixels), drawn by `00545C80` at (16, 75) of the
+  640 x 480 screen with four rows of 17 pixels at the tops 60, 79, 98 and 117. The list draws one item every 19 pixels
+  (its `+0x8C`) whatever its own height is, so a fifth keeper's name appears below the picture; a click counts only
+  within the list's height (`CGadget +0x10` and `+0x20`), which ends with the fourth row.
+  Status: Verified statically.
 - **Rows.** Kicking a computer keeper (`00545610`) clears its row in place; adding one (`00545FC0`) fills the lowest
   empty row. Status: Verified statically.
 - **Clicks.** A list box (`0052B160`) reports only a left click, with the item under the cursor, on release; a click

@@ -1496,7 +1496,8 @@ namespace aao::recon {
         unsigned retreatAfterLosses = 1, retreatLimitTicks = 480, retreatHoldTicks = 2880;
         // [tick] sparring_is_no_fight: while the keeper's
         // fight flag stands for the sparring of its own creatures alone, the tick runs the Imp creation and not the
-        // fight branch 00503060 (sparringAlone). false: the original test of the flag.
+        // fight branch 00503060 (sparringAlone); and in that branch a fighter that only spars calls for no Call to Arms
+        // and no attacking spell (battleStep). false: the original test of the flag and the original step.
         bool sparringIsNoFight = false;
         // [expansion.devices]: hostile ranged traps. devicesAvoid: a tile inside a reach costs
         // routeCosts.threatened more. devicesSuspendMining: the seam dig marks no gold tile inside a reach.
@@ -1766,8 +1767,9 @@ namespace aao::recon {
         // reconstructed prisoner moves 005006D0 and the prisoner handling 0 (the Torture Chamber).
         //   - prisonerPriorities (conversion_priorities): when 005006D0 has chosen a hostile prisoner for the Torture
         //     Chamber, the hostile prisoner of the same prison with the highest prisonerRank that the keeper may lift goes
-        //     instead; a prisoner of a do_not_convert type is never taken there. The draws, the budget and every other
-        //     path stay the original's.
+        //     instead; a prisoner of a do_not_convert type is never taken there. It is dropped on the tile of a free
+        //     torture device; without one, or without such a prisoner, nobody is lifted and the action is kept. The draws
+        //     that choose the prison, the prisoner and the chamber, and every other path, stay the original's.
         //   - prisonerHealing (heal_tortured): before the moves, the keeper's Heal (spell 10) is cast at the prisoner in
         //     its Torture Chamber of the highest category, then the lowest health share, whose health share is below
         //     healBelowPercent and that is to be converted (every category but do_not_convert); only while the engine

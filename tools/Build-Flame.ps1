@@ -179,6 +179,17 @@ try {
             ((Get-Content -LiteralPath $originalsRecord -TotalCount 1) -match '^originals=(\d+)$')) {
             $originalPictures = [int] $Matches[1]
         }
+        # The launcher's sources: what its program and its resource folder are made from, without its own tests and the
+        # texts of its package. Recorded so that a later change of the launcher can be told, by content, from a change
+        # of the supplied configuration alone.
+        $launcherSources = @(
+            Get-Item -LiteralPath (Join-Path $root 'config-manager/CMakeLists.txt')
+            foreach ($folder in 'src', 'lang', 'art', 'texts') {
+                Get-ChildItem -LiteralPath (Join-Path $root "config-manager/$folder") -Recurse -File
+            }
+        ) | Where-Object { $_.FullName -notmatch '\\__pycache__\\' } | Sort-Object FullName | ForEach-Object {
+            [ordered]@{ path = $_.FullName.Substring($root.Length + 1).Replace('\', '/'); sha256 = & $sha $_.FullName }
+        }
         $driver = Join-Path $build 'src/aao_log_test.exe'
         [ordered]@{
             project = 'DK2 Advanced AI Overhaul'
@@ -210,6 +221,10 @@ try {
                 file = 'Advanced_AI_Overhaul.exe'
                 sha256 = & $sha (Join-Path $install 'Advanced_AI_Overhaul.exe')
                 original_pictures = $originalPictures
+                sources = [ordered]@{
+                    fingerprint = & $fingerprint $launcherSources
+                    files = $launcherSources
+                }
                 resources = [ordered]@{
                     folder = 'Launcher'
                     files = $resourceFiles

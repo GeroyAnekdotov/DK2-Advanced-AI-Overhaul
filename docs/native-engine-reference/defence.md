@@ -72,9 +72,11 @@ count is taken back and the kind dword is not written). The slot's bytes then ch
   routines that move creatures by hand pass over every creature of state group `0x16`, sparring included: the Call to
   Arms recruit walk (`004BDEB8`), the attack response (`004FE4CF`), the training moves (`004FF790`, `004FF946`) and the
   wounded retreat (`004FF371`, `004FF431`). **Verified statically.**
-- **Inference, not seen in play:** that the battle step's strength comparison can reach its threshold for a sparring
-  pair and cast the Call to Arms at the keeper's own Combat Pit. What the fight target word `CCreature +0x502` holds
-  for a sparring creature is **Open**.
+- **Attacking spells at own creatures.** The battle step takes the owner of the fighter's target (`CCreature +0x502`)
+  for the enemy and does not ask whether that is the keeper itself. **Observed at runtime** in an AAO match log: three
+  casts of Chicken by the step at the keeper's own creatures in and beside its Combat Pit.
+- **Inference, not seen in play:** that the step's strength comparison can reach its threshold for a sparring pair and
+  cast the Call to Arms at the keeper's own Combat Pit.
 
 ### Alliance and hostility tests
 
@@ -403,12 +405,13 @@ not looked at in that call.
 **AAO policy branches.** `[defence.hero_combat]` stops the Call to Arms at a fight with heroes alone where the keeper
 has nothing at stake. `[training] combat_pit_heal = false` passes over Combat Pit fighters (state flag `0x8000`) as
 healing targets. The tick's gate `[tick] sparring_is_no_fight` (not part of the function) runs the Imp creation in
-place of the step while the flag stands for sparring alone. Under the native policy the reconstruction is equivalent
+place of the step while the flag stands for sparring alone; inside the step the same setting lets a sparring fighter,
+or one whose target is the keeper's own, bring no Call to Arms and no attacking spell. Under the native policy the reconstruction is equivalent
 to the machine code.
 
 **Open questions.**
 
-- What `+0x502` holds for a sparring creature.
+- What else than the partner `+0x502` can hold for a sparring creature.
 - The contents of the table behind slot `0x250`.
 - Not run in AAO's equivalence test: a world spell count above 24, or one that falls during the call; a fight target
   at or above `0x1000` other than a thing's tag plus `0x2000` (the original then reads bytes behind the byte table); a

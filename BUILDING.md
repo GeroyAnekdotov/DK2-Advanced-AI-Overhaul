@@ -1,6 +1,6 @@
 # Building Advanced AI Overhaul from source
 
-This snapshot holds the source of Advanced AI Overhaul 0.9.8: the AI code that is compiled into Flame's
+This snapshot holds the source of Advanced AI Overhaul 0.9.8.1: the AI code that is compiled into Flame's
 `Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the three
 keeper profiles and the scripts that build them. Flame itself is not included: it is fetched from its author's repository and patched.
 
@@ -37,6 +37,12 @@ The build is Windows-only and produces 32-bit (x86) modules, as Dungeon Keeper I
   the launcher (`DK2_AAO_CHEATS` and related variables, which it sets only when the player switches cheats on), from
   Ctrl+Alt hotkeys and from the start of a new match. Nothing of the computer players' code reads them.
 
+- **Two packages, one source.** The same files of `src` are compiled into Flame's `Flame.dll` (the standalone package)
+  and into `aao.dll`, a module of the [Flame Mod Loader](https://github.com/GeroyAnekdotov/Flame-Mod-Loader) (`mod-loader`). The module makes AAO's calls from
+  the loader's events instead of from patched files of Flame; `tests\test_mod_loader_module.py` fails when a call of the
+  patch has no place in it. The launcher is the same program in both: installed by the Mod Manager it is the
+  configurator of the mod and starts nothing.
+
 ## What you need
 
 - Windows 10 or 11, PowerShell 7 (`pwsh`) and Git.
@@ -62,8 +68,10 @@ The build scripts expect this layout. Paths are relative to the snapshot folder.
                        lang (en.json, the English texts, and TRANSLATING.txt), texts (the generator of the English texts
                        built into the program, src\ui_texts.inc, from lang\en.json)
   tests\               the C++ test drivers; Flame's CMake file names them (they are built only on request)
+  mod-loader\          AAO as a module of the Flame Mod Loader: the module's own code, what it takes of Flame, the texts of
+                       its package, and loader.json, the version of the loader it is built for
   flame-patch\         flame-integration.patch and FLAME_REVISION.txt
-  tools\               Build-Flame.ps1, Build-ConfigManager.ps1, ProjectGuard.ps1
+  tools\               Build-Flame.ps1, Build-ConfigManager.ps1, Build-ModLoaderPackage.ps1, ProjectGuard.ps1
   tools\local\         your toolchain (you create it, see below)
   Flame\               Flame's source (you fetch it, see below)
   VERSION
@@ -128,6 +136,19 @@ Copy into the Dungeon Keeper II folder (back it up first, or use a copy of it):
 
 Then start `Advanced_AI_Overhaul.exe`. It creates the editable profile files from the defaults when it first needs
 them. The released archive has the same layout; its `README.txt` describes it.
+
+## 5. Build the module for the Flame Mod Loader (optional)
+
+A module fits exactly one version of the loader. Download the developer kit `mod-loader\loader.json` names from the
+loader's release page into `tools\local\flame-mod-loader\download`; the script checks its SHA-256. Then:
+
+```powershell
+pwsh -NoProfile -File tools\Build-ModLoaderPackage.ps1 -BuildOnly -SkipSourceCheck
+```
+
+It builds `builds\work-mod-loader\build\aao.dll`. With the Mod Loader installed in a copy of the game, the DLL belongs in
+`flame\modules`, and the supplied profiles in the game's `AAO` folder as in step 4. Without the two switches the script
+makes the finished package of a release and checks it; it then needs the prepared standalone build of the same version.
 
 ## Pictures
 

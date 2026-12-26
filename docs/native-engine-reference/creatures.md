@@ -637,14 +637,17 @@ Temple, or nowhere.
 **Known defects of the original.** None recorded.
 
 - **Observed at runtime** in AAO's research of Torture Chamber drops: interior slabs 21 of 22, edge slabs 0 of 35.
-  Why the edge slabs are not used is **Open**: the predicate `00454110`, as AAO read it, accepts every slab of a
-  Torture Chamber (room type `0xC` is not among its special cases), so the cause is elsewhere.
+  The slab is drawn without a question about torture devices, and only a drop on the tile of a free device starts
+  torture ([torture devices](engine-mechanics-play.md)); on any other slab the prisoner walks free while a device is
+  free. **Verified statically.**
 - The action is spent even with handling 1, where nothing is done.
 
 **AAO policy branches** (off in the native configuration):
 
 - `[prisoners] conversion_priorities`: on the Torture Chamber path, the hostile occupant of the same Prison with the
-  best conversion rank is moved instead of the drawn one. The original's draws are kept.
+  best conversion rank is moved instead of the drawn one. The original's draws are kept. The prisoner is dropped on
+  the tile of a free torture device, in the chamber the original draws or else in another of the keeper's; without a
+  free device nobody is moved and no action is spent.
 - `[prisoners] heal_tortured` is a separate AAO step before this function. It has no native counterpart.
 
 **Open questions.**

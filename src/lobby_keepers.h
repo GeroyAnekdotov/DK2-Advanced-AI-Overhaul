@@ -9,7 +9,8 @@
 // pointers of that layout lead here, and each of these functions calls the original one:
 //   leftClick, rightClick   Button_changeAiType (005475A0, 00547720)
 //   renderPlayers           Button_playersRenderTick (005445F0): the labels of the buttons for the selected row, and
-//                           every name in the colour of the keeper the row plays
+//                           every name in the colour of the keeper the row plays; on a map of five keepers the
+//                           table gets a fifth row, and the colour button moves below it
 //   playerRow               Button_getPlayerDesc (005445D0): the name in the player list
 // AAO's own controls of the layout:
 //   colourLeftClick, colourRightClick   a button beside the personality button: the keeper (colour and start) of

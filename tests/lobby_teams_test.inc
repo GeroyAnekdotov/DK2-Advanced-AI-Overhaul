@@ -329,6 +329,24 @@ int run() {
         check(same, "a second release changes no row");
     }
 
+    {   // the player list on the screen
+        for (unsigned keepers = 0; keepers <= 4; ++keepers) {
+            const auto layout = lobby::playerListLayout(keepers);
+            check(layout.extraRows == 0 && layout.listHeight == 300 && layout.colourTop == 892,
+                "a map of at most four keepers keeps the window as it is");
+        }
+        constexpr int listTop = 536, nextButtons = 1044, colourHeight = 108; // win_skirmish.cpp
+        static_assert(lobby::listTop * lobby::unitsPerPixel == listTop);
+        for (unsigned keepers = 5; keepers <= 8; ++keepers) {
+            const auto layout = lobby::playerListLayout(keepers);
+            const int end = lobby::listTop + 5 * lobby::listRowPixels;
+            check(layout.extraRows == 1, "a map of five keepers has one row below the picture");
+            check((listTop + layout.listHeight) / lobby::unitsPerPixel >= end, "a click reaches the whole fifth row");
+            check(layout.colourTop >= listTop + layout.listHeight, "the colour button does not cover the list");
+            check(layout.colourTop + colourHeight <= nextButtons, "the colour button does not cover the buttons below");
+        }
+    }
+
     if (failures) std::printf("lobby teams: %d check(s) failed\n", failures);
 #ifndef AAO_TEST_GROUP
     else std::printf("lobby teams: passed\n");

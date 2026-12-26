@@ -1,0 +1,7 @@
+{
+    "about": "The version of the Flame Mod Loader the module package of AAO is built for. A module fits exactly one build of the loader: a new loader version means a new entry here and a new package.",
+    "version": "0.5.0",
+    "developer_kit": "FlameModLoader-0.5.0-developer-kit.zip",
+    "developer_kit_sha256": "cb56b61c5732929622edd69fea37bbf01d0d11eae02abacdb4dfeacf7c19654b",
+    "url": "https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/download/v0.5.0/FlameModLoader-0.5.0-developer-kit.zip"
+}

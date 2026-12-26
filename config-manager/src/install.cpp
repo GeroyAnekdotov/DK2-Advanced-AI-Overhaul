@@ -2,6 +2,7 @@
 // Copyright (c) 2026 GeroyAnekdotov.
 #include "install.h"
 
+#include "app_version.h"
 #include "config_document.h"
 #include "lang.h"
 #include "launcher.h"
@@ -112,6 +113,7 @@ namespace aaocm {
 
     fs::path settingsPath() {
         if (!settingsFile().empty()) return settingsFile();
+        if (moduleInstall()) return moduleInstall()->dir / iniName;
         const fs::path aao = executableDir() / aaoFolder;
         return holdsConfiguration(aao) ? aao / iniName : executableDir() / iniName;
     }
@@ -163,6 +165,46 @@ namespace aaocm {
     }
 
     namespace {
+        fs::path environmentPath(const wchar_t *name) {
+            std::wstring value(32768, L'\0');
+            const DWORD length = GetEnvironmentVariableW(name, value.data(), DWORD(value.size()));
+            value.resize(length < value.size() ? length : 0);
+            return fs::path(value);
+        }
+    }
+
+    const std::optional<Install> &moduleInstall() {
+        static const std::optional<Install> found = [] {
+            std::optional<Install> install;
+            fs::path mod = environmentPath(L"FLAME_MOD_FOLDER"), settings = environmentPath(L"FLAME_MOD_SETTINGS"),
+                     game = environmentPath(L"FLAME_GAME_FOLDER");
+            std::string version = toUtf8(environmentPath(L"FLAME_MOD_VERSION").wstring());
+            if (mod.empty() || settings.empty() || game.empty()) {
+                // Started by hand from <game>\flame\manager\mods\<mod>\configurator: the same folders.
+                const fs::path mods = executableDir().parent_path().parent_path();
+                if (lower(executableDir().filename().wstring()) != L"configurator" || lower(mods.filename().wstring()) != L"mods" ||
+                    lower(mods.parent_path().filename().wstring()) != L"manager")
+                    return install;
+                game = mods.parent_path().parent_path().parent_path();
+                mod = mods / L"aao";
+                settings = game / L"flame" / L"settings" / L"aao";
+                version = AAOCM_SCHEMA_VERSION;
+            }
+            if (!holdsConfiguration(mod / L"game" / aaoFolder)) return install;
+            std::error_code error;
+            fs::create_directories(settings, error);
+            install.emplace();
+            install->dir = settings;
+            install->game = install->resources = game;
+            install->defaults = mod / L"game" / aaoFolder;
+            install->version = version;
+            install->hasGame = holdsGame(game);
+            return install;
+        }();
+        return found;
+    }
+
+    namespace {
         fs::path rememberedInstall() {
             std::ifstream ini(settingsPath());
             for (std::string line; std::getline(ini, line);) {
@@ -179,6 +221,7 @@ namespace aaocm {
             if (!looksLikeInstall(dir)) return std::nullopt;
             return describeInstall(dir, command.resources.empty() ? fs::path() : fs::absolute(command.resources));
         }
+        if (moduleInstall()) return moduleInstall();
         const fs::path here = executableDir();
         for (const fs::path &dir : {here, here.parent_path()})
             if (looksLikeInstall(dir)) return describeInstall(dir, command.resources);
@@ -195,7 +238,7 @@ namespace aaocm {
 
     ProfileFiles profileFiles(const Install &install, unsigned profile) {
         const fs::path active = install.dir / aao::profiles::table[profile].file;
-        return {active, install.dir / (stemOf(profile) + L".default.toml")};
+        return {active, install.supplied() / (stemOf(profile) + L".default.toml")};
     }
 
     ProfileFiles legacyFiles(const fs::path &dir, unsigned profile) {
@@ -395,7 +438,9 @@ namespace aaocm {
         return Backup{target, "", 0};
     }
 
-    fs::path checkerPath(const Install &install) { return install.dir / L"aao_config_check.exe"; }
+    fs::path checkerPath(const Install &install) {
+        return (install.module() ? executableDir() : install.dir) / L"aao_config_check.exe";
+    }
 
     CheckResult runChecker(const Install &install, const std::string &bytes) {
         CheckResult result;
