@@ -148,6 +148,8 @@ namespace aao::behavior {
     constexpr int orderableRooms = requestableRooms;
     constexpr int expansionRequiredRooms = selectableRooms | (1 << trainingOrPit);
     constexpr unsigned roomOrderLength = 15;
+    // The rooms with a target of their own in [hard_strategy.rooms]: Library, Temple, Combat Pit.
+    constexpr int hardTargetRooms = (1 << 6) | (1 << 13) | (1 << 16);
 
     // The expansion objectives by name; the index is recon::Memory::Objective.
     inline constexpr const char *objectiveNames[] = {nullptr, "portal", "infinite_gold", "finite_gold", "mana_vault",
@@ -187,14 +189,20 @@ namespace aao::behavior {
 
     // The values of [expansion.door_breach] call_to_arms, by index.
     inline constexpr const char *callToArmsNames[] = {"never", "after_escalation"};
+    // The values of [hard_strategy.create_gold] policy, by index.
+    inline constexpr const char *createGoldNames[] = {"emergency", "proactive"};
+    // The values of [hard_strategy.offence] recovery_mode, by index.
+    inline constexpr const char *recoveryNames[] = {"fixed", "dynamic", "hybrid"};
 
     // A PolicyChoice names its values from one of these tables, by the `room` byte of its descriptor.
     struct ChoiceNames {
         const char *const *names;
         unsigned count;
     };
-    constexpr ChoiceNames choiceNames(unsigned) {
-        return ChoiceNames{callToArmsNames, unsigned(std::size(callToArmsNames))};
+    constexpr ChoiceNames choiceNames(unsigned table) {
+        return table == 1 ? ChoiceNames{createGoldNames, unsigned(std::size(createGoldNames))}
+            : table == 2 ? ChoiceNames{recoveryNames, unsigned(std::size(recoveryNames))}
+                         : ChoiceNames{callToArmsNames, unsigned(std::size(callToArmsNames))};
     }
 
     // The heroes a prisoner list ([prisoners.heroes], [prisoners.keepers]) may name besides
@@ -215,6 +223,11 @@ namespace aao::behavior {
         {"wizard", 16}, {"fairy", 20}};
 
     // More than 255 entries, so a word.
+    // The creatures [hard_strategy.rooms] recruits may name: those whose room the strategy enlarges for the Portal.
+    inline constexpr CreatureName recruitNames[] = {{"black_knight", 22}, {"warlock", 5}, {"mistress", 4},
+        {"bile_demon", 3}, {"dark_angel", 23}};
+    constexpr int recruitNameCount = int(std::size(recruitNames));
+
     enum Id : uint16_t {
         // [profile]
         GoldSearchThreshold, ActionsPerTick, MaxImps, TilesPerImp, RoomAreaDefault, TrapAndDoorUsage,
@@ -353,7 +366,7 @@ namespace aao::behavior {
         // and over the heroes' land; the turn after a wall; the local Treasury first; gold marks by demand.
         ArmyWithoutCall, ArmyHandRedeployTicks, AtkUseOpenRoute, AtkPlanResumedTunnels, AtkResumeFirstTunnel,
         RtGuardedTile, RtGuardReachTiles, DbIdleRedropTicks, DbMilitaryWaitWhenShort,
-        GpKeepFightersPercent, DevBridgeToDevice, PlcOpenHeartRing, PlcPassageHeroLand, ExpYieldAfterWall,
+        GpKeepFightersPercent, DevBridgeToDevice, PlcOpenHeartRing, PlcPassageHeroLand, ExpYieldAfterWall, ExpGoldRouteYields,
         LtBeforeObjectives, EcoGoldMarksByDemand,
         RtTileLength, // the length of a route
         // [prisoners], the conversion categories of
@@ -378,12 +391,30 @@ namespace aao::behavior {
         UpRequiredRooms, UpPreferCombatPit, UpRequiredWaitTicks,
         MrEnabled, MrHaulDistanceTiles, MrReserveGold, MrResumeGold, MrCheckIntervalTicks,
         IrEnabled, IrCheckIntervalTicks, IrWorkDistanceTiles, IrImpsAtWork,
+        IlEnabled, IlPerImpTicks, IlMinimumWalkTiles, IlMinimumReinforcing, IlMovesPerTick,
+        IlClaimObjectives, IlRealCapacity, IlMinimumWorkTicks, IlGoldFromWalls,
+        // The scheduler: waits that cost nothing, a marked room beside the task slot, the slot lent by a waiting route
+        ScEnabled, ScParkRooms, ScTilesPerTick, ScLoanAfterTicks, ScLoanMinimumImps,
+        // The ground of the next room, prepared while one is built; the two experiments beside it
+        ScPrepareRoom, ScPrepareMinimumImps, ScPreparePassageTiles, ScPrepareWithinTicks,
+        ConStartTiles, EcoRouteWidth,
+        // The army's force measured against the defence; rooms one tile wide along a reinforced wall
+        AfEnabled, AfStartPercent, AfSendPercent, AfMinimumPercent, AfDistantPercent, AfGatherPercent, AfWaitLimitTicks, AfReassessTicks,
+        AfProgressTicks, AfContinueWhenAhead, AfBannerForAllOnly, AfGuardedByStrength, AfGuardedStrengthOnly,
+        NrWorkshop, NrTortureChamber, NrHeartRing, NrFirstTiles, NrStepTiles, NrLengthTiles, NrMaximumTiles,
+        NrSparePlaces, NrWallWaitTicks,
+        // The return of a dropped fighter to its training by its health
+        TrReturnHealthPercent, TrRedropTicks,
         WfEnabled, WfHoldNeedy, WfCarryHungry, WfCarryUnpaid, WfKeepAngryWithRemedy, WfCheckIntervalTicks, WfNeedTicks,
         WfHoldLimitTicks,
         // The Guard Room in [rooms.size]
         AreaGuardRoom,
         // The contact of an attack by hand. Attack routes are judged by the guarded objectives.
         ArmyContactLimitTicks, ArmyContactRetryTicks,
+        // The banner follows the frontline; the hold counts from the last gain
+        ArmyAdvancePercent, ArmyHoldFromProgress, ArmyBannerMoveWait, ArmyBannerPlaceLimit, ArmyRecastDelay, ArmyOffensiveLimit,
+        // The removal conditions of the army's own call in an offensive, apart from the defence's
+        ArmyCallRemovalAfter, ArmyCallRemovalEnemy, ArmyCallRemovalRange, ArmyCallRemovalOwn,
         // Fighters only where they and the target see each other
         DevDropInSight, ArmyDropInSight,
         // The Combat Pit's own evacuation threshold and its Heal
@@ -412,6 +443,46 @@ namespace aao::behavior {
         SplHealImps,
         // A room whose starting funds the keeper cannot store: the Treasury first
         ConStorageRecovery,
+        // [creatures.elite], [creatures.elite.priority]: the recruitment of elite creatures by room patterns. The
+        // priorities stand in the order of the elite type ids (32 to 44).
+        ElEnabled,
+        ElPriFirefly, ElPriGoblin, ElPriWarlock, ElPriTroll, ElPriDarkElf, ElPriSkeleton, ElPriMistress,
+        ElPriSalamander, ElPriRogue, ElPriBileDemon, ElPriVampire, ElPriBlackKnight, ElPriDarkAngel,
+        ElMinimumOrdinary, ElMinimumCreatures, ElAfterTicks, ElRequiredRooms, ElGoldReserve, ElMaximumCost,
+        ElMaximumDigTiles, ElReusedTilesPercent, ElFreeBeds, ElPortalWaitTicks, ElWaitLimitTicks, ElPrepareLimitTicks,
+        ElAttempts, ElRetryTicks, ElDuringAttack, ElCheckIntervalTicks,
+        // [hard_strategy]: the competitive strategy of AAO Hard, a part of its own (hard_strategy.inc)
+        HsEnabled,
+        HsRooms, HsPrimaryRooms, HsParallelRooms, HsTilesPerTick, HsEliteLayouts, HsTreasuryOnGold, HsLairSpareBeds,
+        HsLairMaximumTiles, HsLibraryTiles, HsCombatPitTiles, HsTempleTiles, HsTargetOrder, HsLayoutsAfter, HsGrowByNeed,
+        HsRecruitPlaces, HsRecruits, HsPitTilesPerFighter, HsCreaturesPerHatcheryTile, HsSecondaryFighters, HsSecondaryLevel,
+        HsSecondaryWaitTicks, HsExcludedRooms, HsShortGoldTicks,
+        HsKeepMana, HsKeepManaImps, HsKeepManaFor, HsKeepManaSpells, HsKeepManaTicks, HsWizardsAfterResearch, HsWizardSpells,
+        HsExchangesBeforeTraining, HsReservedCreatures, HsReserveLimitTicks, HsExchangeIntervalTicks,
+        HsHand, HsHandMoves, HsHandWalk, HsHandImpWalk, HsHandAgainTicks, HsHandImpAgainTicks, HsHandReservePercent,
+        HsHandWounded, HsHandHome, HsHandCare, HsHandTraining, HsHandResearch, HsHandGold, HsResearchersKept,
+        HsTrainAfterSpells,
+        HsClaimFirst, HsSpreadOut, HsRouteImps, HsPortalRouteImps, HsRouteMiners,
+        HsReserve, HsReachablePercent, HsPaydayPercent, HsPayableRoutes, HsSellForBridges, HsSellRooms, HsDevicesLevel,
+        HsDangerPercent, HsGoldReachTiles,
+        HsGuardedByStrength, HsGuardedPortalPercent, HsGuardedGoldPercent, HsGuardedOtherPercent, HsGuardedKeepPercent,
+        HsGuardedStrengthOnly,
+        HsHealReserve, HsAttackReserve, HsCallReserve,
+        HsCgThreshold, HsCgMinimumMana, HsCgIntervalTicks, HsCgPolicy, HsCgBeforeExchanges, HsCgBeforeImps, HsCgBeforeBattle,
+        HsCgIncomeTicks, HsCgExpectedTicks, HsCgMaximumIncome, HsCgFirstBelow,
+        // Every profile: land as an objective, and Create Gold where it works.
+        HsRmStall, HsRmRetry, HsRmLayoutRetry, HsRmLoad, HsRmLairTiles, HsRmStoreFull, HsRmTreasuryStep,
+        HsRmHatcheryStep, HsRmPitStep, HsRmLibraryStep, HsRmTempleStep, HsRmRecruitStep, HsGoldPayWait,
+        HsUrgentPercent, HsHandPause, HsOffRecovery, HsOffHandGoesOn, HsOffAttackTurn, HsOffHomeFighters,
+        HsOffHomePercent, HsOffHomeHold, HsSchEvery, HsSchReserved, HsSchOperations,
+        HsRmFull, HsRmLayoutReuse, HsRmLayoutFirst, HsGoldBridgePatience, HsGoldMineReach, HsGoldMineBatch,
+        HsGoldMineTicks, HsHandErrandAgain, HsHandHaul,
+        ExpClaimLand, SplCreateGold, SplCreateGoldReserve,
+        DevClearThreats,
+        DefHeartDefencePercent, DefHeartThreatPercent, DefHeartHealthPercent, SacMinimumHealthPercent, PrTrap,
+        ArmyNoFrontlineTicks, DevApproachPatienceTicks, DevLastResortCalls, GuardedGuardSteps,
+        HsOffRecoveryMode, HsOffRecoveryMinimum, HsOffRecoveryReassess, HsOffRecoveryStrength, HsOffRecoveryGain,
+        HsCombatPitMaximum,
         Count
     };
 
@@ -998,6 +1069,8 @@ namespace aao::behavior {
         {PlcOpenHeartRing, "rooms.placement", "open_heart_ring", Kind::PolicySwitch, 0, 1, 0, 0},
         {PlcPassageHeroLand, "rooms.placement", "passage_hero_land", Kind::PolicySwitch, 0, 1, 0, 0},
         {ExpYieldAfterWall, "expansion", "yield_after_wall", Kind::PolicySwitch, 0, 1, 0, 0},
+        // Off under the stock value: only an objective route gives the task slot up for a development turn.
+        {ExpGoldRouteYields, "expansion", "gold_route_yields", Kind::PolicySwitch, 0, 1, 0, 0},
         {LtBeforeObjectives, "economy.local_treasury", "before_objectives", Kind::PolicySwitch, 0, 1, 0, 0},
         {EcoGoldMarksByDemand, "economy", "gold_marks_by_demand", Kind::PolicySwitch, 0, 1, 0, 0},
         {RtTileLength, "expansion.route", "tile_length", Kind::PolicyValue, 1, 100, 0, 0}, // the length of a route
@@ -1083,6 +1156,56 @@ namespace aao::behavior {
         {IrCheckIntervalTicks, "creatures.imp_relocation", "check_interval_ticks", Kind::PolicyValue, 30, 100000, 240, 0},
         {IrWorkDistanceTiles, "creatures.imp_relocation", "work_distance_tiles", Kind::PolicyValue, 3, 64, 12, 0},
         {IrImpsAtWork, "creatures.imp_relocation", "imps_at_work", Kind::PolicyValue, 1, 32, 3, 0},
+        // The Imps are carried to every waiting tile that has room for one, as often as the budget allows.
+        {IlEnabled, "creatures.imp_logistics", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {IlPerImpTicks, "creatures.imp_logistics", "per_imp_ticks", Kind::PolicyValue, 15, 100000, 60, 0},
+        {IlMinimumWalkTiles, "creatures.imp_logistics", "minimum_walk_tiles", Kind::PolicyValue, 3, 64, 6, 0},
+        {IlMinimumReinforcing, "creatures.imp_logistics", "minimum_reinforcing", Kind::PolicyValue, 0, 64, 1, 0},
+        {IlMovesPerTick, "creatures.imp_logistics", "moves_per_tick", Kind::PolicyValue, 1, 8, 2, 0},
+        {IlClaimObjectives, "creatures.imp_logistics", "claim_objectives", Kind::PolicySwitch, 0, 1, 0, 0},
+        {IlRealCapacity, "creatures.imp_logistics", "real_capacity", Kind::PolicySwitch, 0, 1, 0, 0},
+        {IlMinimumWorkTicks, "creatures.imp_logistics", "minimum_work_ticks", Kind::PolicyValue, 0, 2000, 0, 0},
+        {IlGoldFromWalls, "creatures.imp_logistics", "gold_from_walls", Kind::PolicySwitch, 0, 1, 0, 0},
+        // Work that waits gives its turn to other work.
+        {ScEnabled, "scheduler", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {ScParkRooms, "scheduler", "park_rooms", Kind::PolicySwitch, 0, 1, 0, 0},
+        {ScTilesPerTick, "scheduler", "tiles_per_tick", Kind::PolicyValue, 1, 16, 2, 0},
+        {ScLoanAfterTicks, "scheduler", "loan_after_ticks", Kind::PolicyValue, 0, 100000, 0, 0},
+        {ScLoanMinimumImps, "scheduler", "loan_minimum_imps", Kind::PolicyValue, 0, 64, 2, 0},
+        {ScPrepareRoom, "scheduler", "prepare_room", Kind::PolicySwitch, 0, 1, 0, 0},
+        {ScPrepareMinimumImps, "scheduler", "prepare_minimum_imps", Kind::PolicyValue, 0, 64, 3, 0},
+        {ScPreparePassageTiles, "scheduler", "prepare_passage_tiles", Kind::PolicyValue, 0, 64, 12, 0},
+        {ScPrepareWithinTicks, "scheduler", "prepare_within_ticks", Kind::PolicyValue, 0, 100000, 600, 0},
+        {ConStartTiles, "construction", "start_tiles", Kind::PolicyValue, 0, 100, 0, 0},
+        {EcoRouteWidth, "economy", "route_width", Kind::PolicyValue, 1, 3, 1, 0},
+        // [attack.force]: the army's offensives by the strength of the defence, in percent of it. A branch of the army step.
+        // The two last switches judge guarded objectives by their guards.
+        {AfEnabled, "attack.force", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {AfStartPercent, "attack.force", "start_percent", Kind::PolicyValue, 50, 1000, 150, 0},
+        {AfSendPercent, "attack.force", "send_percent", Kind::PolicyValue, 50, 1000, 200, 0},
+        {AfMinimumPercent, "attack.force", "minimum_percent", Kind::PolicyValue, 25, 1000, 100, 0},
+        {AfDistantPercent, "attack.force", "distant_percent", Kind::PolicyValue, 0, 100, 50, 0},
+        {AfGatherPercent, "attack.force", "gather_percent", Kind::PolicyValue, 1, 100, 80, 0},
+        {AfWaitLimitTicks, "attack.force", "wait_limit_ticks", Kind::PolicyValue, 0, 1000000, 2400, 0},
+        {AfReassessTicks, "attack.force", "reassess_ticks", Kind::PolicyValue, 5, 10000, 30, 0},
+        {AfProgressTicks, "attack.force", "progress_ticks", Kind::PolicyValue, 30, 10000, 240, 0},
+        {AfContinueWhenAhead, "attack.force", "continue_when_ahead", Kind::PolicySwitch, 0, 1, 1, 0},
+        {AfBannerForAllOnly, "attack.force", "banner_for_all_only", Kind::PolicySwitch, 0, 1, 1, 0},
+        {AfGuardedByStrength, "attack.force", "guarded_by_strength", Kind::PolicySwitch, 0, 1, 1, 0},
+        {AfGuardedStrengthOnly, "attack.force", "guarded_strength_only", Kind::PolicySwitch, 0, 1, 0, 0},
+        // [rooms.narrow]: the Workshop and the Torture Chamber as a line one tile wide along a reinforced wall. A branch of
+        // the site selection and a step of the room upkeep's turn.
+        {NrWorkshop, "rooms.narrow", "workshop", Kind::PolicySwitch, 0, 1, 0, 0},
+        {NrTortureChamber, "rooms.narrow", "torture_chamber", Kind::PolicySwitch, 0, 1, 0, 0},
+        {NrHeartRing, "rooms.narrow", "heart_ring", Kind::PolicySwitch, 0, 1, 1, 0},
+        {NrFirstTiles, "rooms.narrow", "first_tiles", Kind::PolicyValue, 3, 9, 3, 0},
+        {NrStepTiles, "rooms.narrow", "step_tiles", Kind::PolicyValue, 1, 6, 2, 0},
+        {NrLengthTiles, "rooms.narrow", "length_tiles", Kind::PolicyValue, 3, 15, 9, 0},
+        {NrMaximumTiles, "rooms.narrow", "maximum_tiles", Kind::PolicyValue, 3, 32, 32, 0},
+        {NrSparePlaces, "rooms.narrow", "spare_places", Kind::PolicyValue, 0, 8, 1, 0},
+        {NrWallWaitTicks, "rooms.narrow", "wall_wait_ticks", Kind::PolicyValue, 0, 100000, 1200, 0},
+        {TrReturnHealthPercent, "training", "return_health_percent", Kind::PolicyValue, 0, 100, 0, 0},
+        {TrRedropTicks, "training", "redrop_ticks", Kind::PolicyValue, 0, 300, 60, 0},
         // Hunger and pay: the hold of the creature moves, the hand to the Hatchery and the Treasury.
         {WfEnabled, "creatures.welfare", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
         {WfHoldNeedy, "creatures.welfare", "hold_needy", Kind::PolicySwitch, 0, 1, 0, 0},
@@ -1097,6 +1220,22 @@ namespace aao::behavior {
         // Each is off under its stock value (0).
         {ArmyContactLimitTicks, "attack.army", "contact_limit_ticks", Kind::PolicyValue, 120, 100000, 0, 0},
         {ArmyContactRetryTicks, "attack.army", "contact_retry_ticks", Kind::PolicyValue, 60, 100000, 0, 0},
+        // Off under the stock value (0): the banner moves only when nothing is left to fight at it, and the hold
+        // counts from the cast.
+        {ArmyAdvancePercent, "attack.army", "advance_superiority_percent", Kind::PolicyValue, 100, 1000, 0, 0},
+        {ArmyHoldFromProgress, "attack.army", "hold_from_progress", Kind::PolicySwitch, 0, 1, 0, 0},
+        // The stock values are the behaviour before these entries: a move after 30 ticks, no limit of a place, a cast at
+        // once after a move, no limit of the whole offensive.
+        {ArmyBannerMoveWait, "attack.army", "banner_move_wait_ticks", Kind::PolicyValue, 1, 10000, 30, 0},
+        {ArmyBannerPlaceLimit, "attack.army", "banner_place_limit_ticks", Kind::PolicyValue, 30, 100000, 0, 0},
+        {ArmyRecastDelay, "attack.army", "recast_delay_ticks", Kind::PolicyValue, 1, 10000, 0, 0},
+        {ArmyOffensiveLimit, "attack.army", "offensive_limit_ticks", Kind::PolicyValue, 60, 1000000, 0, 0},
+        // The stock value (-1, below every value) is "not set": the profile's value of [defence] remove_call_to_arms_*
+        // holds for the army's own call too, as before these entries. The ranges are those of the [defence] entries.
+        {ArmyCallRemovalAfter, "attack.army", "call_removal_after", Kind::PolicyValue, 0, 65535, -1, 0},
+        {ArmyCallRemovalEnemy, "attack.army", "call_removal_enemy", Kind::PolicyValue, 0, 255, -1, 0},
+        {ArmyCallRemovalRange, "attack.army", "call_removal_range", Kind::PolicyValue, 0, 255, -1, 0},
+        {ArmyCallRemovalOwn, "attack.army", "call_removal_own", Kind::PolicyValue, 0, 255, -1, 0},
         // Each is off under its stock value (0): the drop tiles are then not tested for sight.
         {DevDropInSight, "expansion.devices", "drop_in_sight", Kind::PolicySwitch, 0, 1, 0, 0},
         {ArmyDropInSight, "attack.army", "drop_in_sight", Kind::PolicySwitch, 0, 1, 0, 0},
@@ -1194,6 +1333,193 @@ namespace aao::behavior {
         // mines for it for ever. With the entry the selection takes the Treasury in its place (a new one, or the growth
         // of the one it has), or passes the room over when nothing permitted lifts the limit (stock 0: the original).
         {ConStorageRecovery, "construction", "storage_recovery", Kind::PolicySwitch, 0, 1, 0, 0},
+        // [creatures.elite]: the engine sends the elite creature of a room pattern (006A1998, 13 patterns) out of a Portal
+        // of the keeper once in a match, at the Portal's next due moment while the pattern stands (004DCF50). The native
+        // computer player never builds one. With the switch the room upkeep turns ordinary rooms of the keeper into a
+        // pattern tile by tile, waits for the creature and builds the rooms back (stock 0: never).
+        {ElEnabled, "creatures.elite", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        // The order the elites are recruited in, the lowest number first; 0, the stock value: never.
+        {ElPriFirefly, "creatures.elite.priority", "firefly", Kind::PolicyValue, 1, 13, 0, 32},
+        {ElPriGoblin, "creatures.elite.priority", "goblin", Kind::PolicyValue, 1, 13, 0, 33},
+        {ElPriWarlock, "creatures.elite.priority", "warlock", Kind::PolicyValue, 1, 13, 0, 34},
+        {ElPriTroll, "creatures.elite.priority", "troll", Kind::PolicyValue, 1, 13, 0, 35},
+        {ElPriDarkElf, "creatures.elite.priority", "dark_elf", Kind::PolicyValue, 1, 13, 0, 36},
+        {ElPriSkeleton, "creatures.elite.priority", "skeleton", Kind::PolicyValue, 1, 13, 0, 37},
+        {ElPriMistress, "creatures.elite.priority", "mistress", Kind::PolicyValue, 1, 13, 0, 38},
+        {ElPriSalamander, "creatures.elite.priority", "salamander", Kind::PolicyValue, 1, 13, 0, 39},
+        {ElPriRogue, "creatures.elite.priority", "rogue", Kind::PolicyValue, 1, 13, 0, 40},
+        {ElPriBileDemon, "creatures.elite.priority", "bile_demon", Kind::PolicyValue, 1, 13, 0, 41},
+        {ElPriVampire, "creatures.elite.priority", "vampire", Kind::PolicyValue, 1, 13, 0, 42},
+        {ElPriBlackKnight, "creatures.elite.priority", "black_knight", Kind::PolicyValue, 1, 13, 0, 43},
+        {ElPriDarkAngel, "creatures.elite.priority", "dark_angel", Kind::PolicyValue, 1, 13, 0, 44},
+        {ElMinimumOrdinary, "creatures.elite", "minimum_ordinary", Kind::PolicyValue, 0, 50, 1, 0},
+        {ElMinimumCreatures, "creatures.elite", "minimum_creatures", Kind::PolicyValue, 0, 100, 0, 0},
+        {ElAfterTicks, "creatures.elite", "after_ticks", Kind::PolicyValue, 0, 100000, 0, 0},
+        {ElRequiredRooms, "creatures.elite", "required_rooms", Kind::RoomList, 0, requestableRooms, 0, 0},
+        {ElGoldReserve, "creatures.elite", "gold_reserve", Kind::PolicyValue, 0, 1000000, 0, 0},
+        {ElMaximumCost, "creatures.elite", "maximum_cost", Kind::PolicyValue, 0, 1000000, 0, 0},
+        {ElMaximumDigTiles, "creatures.elite", "maximum_dig_tiles", Kind::PolicyValue, 0, 49, 49, 0},
+        {ElReusedTilesPercent, "creatures.elite", "reused_tiles_percent", Kind::PolicyValue, 0, 100, 0, 0},
+        {ElFreeBeds, "creatures.elite", "free_beds", Kind::PolicyValue, 0, 50, 1, 0},
+        {ElPortalWaitTicks, "creatures.elite", "portal_wait_ticks", Kind::PolicyValue, 0, 100000, 0, 0},
+        {ElWaitLimitTicks, "creatures.elite", "wait_limit_ticks", Kind::PolicyValue, 60, 100000, 2400, 0},
+        {ElPrepareLimitTicks, "creatures.elite", "prepare_limit_ticks", Kind::PolicyValue, 60, 100000, 1200, 0},
+        {ElAttempts, "creatures.elite", "attempts", Kind::PolicyValue, 1, 20, 2, 0},
+        {ElRetryTicks, "creatures.elite", "retry_ticks", Kind::PolicyValue, 0, 100000, 2400, 0},
+        {ElDuringAttack, "creatures.elite", "during_attack", Kind::PolicySwitch, 0, 1, 0, 0},
+        {ElCheckIntervalTicks, "creatures.elite", "check_interval_ticks", Kind::PolicyValue, 15, 10000, 240, 0},
+        // [hard_strategy]: the switch of the whole strategy, then its parts, each with a switch of its own. Without
+        // `enabled` nothing of it is asked. rooms: the keeper develops its rooms by stages, several at a time beside the
+        // task slot, in place of the room planning; the rooms of no stage are held back until secondary_* allow them.
+        {HsEnabled, "hard_strategy", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsRooms, "hard_strategy.rooms", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsPrimaryRooms, "hard_strategy.rooms", "primary_rooms", Kind::RoomSequence, 0, selectableRooms, 0, 0},
+        {HsParallelRooms, "hard_strategy.rooms", "parallel_rooms", Kind::PolicyValue, 1, 4, 2, 0},
+        {HsTilesPerTick, "hard_strategy.rooms", "tiles_per_tick", Kind::PolicyValue, 1, 8, 2, 0},
+        {HsEliteLayouts, "hard_strategy.rooms", "elite_layouts", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsTreasuryOnGold, "hard_strategy.rooms", "treasury_on_gold", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsLairSpareBeds, "hard_strategy.rooms", "lair_spare_beds", Kind::PolicyValue, 0, 40, 3, 0},
+        {HsLairMaximumTiles, "hard_strategy.rooms", "lair_maximum_tiles", Kind::PolicyValue, 9, 100, 64, 0},
+        {HsLibraryTiles, "hard_strategy.rooms", "library_target_tiles", Kind::PolicyValue, 9, 100, 25, 0},
+        {HsCombatPitTiles, "hard_strategy.rooms", "combat_pit_target_tiles", Kind::PolicyValue, 9, 100, 49, 0},
+        {HsTempleTiles, "hard_strategy.rooms", "temple_target_tiles", Kind::PolicyValue, 9, 100, 25, 0},
+        {HsTargetOrder, "hard_strategy.rooms", "target_order", Kind::RoomSequence, 0, hardTargetRooms, 0, 0},
+        {HsLayoutsAfter, "hard_strategy.rooms", "layouts_after", Kind::PolicyValue, 0, 3, 1, 0},
+        {HsGrowByNeed, "hard_strategy.rooms", "grow_by_need", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsRecruitPlaces, "hard_strategy.rooms", "recruit_places", Kind::PolicyValue, 0, 60, 8, 0},
+        {HsRecruits, "hard_strategy.rooms", "recruits", Kind::CreatureList, 0, recruitNameCount, 0, 3},
+        {HsPitTilesPerFighter, "hard_strategy.rooms", "pit_tiles_per_fighter", Kind::PolicyValue, 1, 20, 3, 0},
+        {HsCreaturesPerHatcheryTile, "hard_strategy.rooms", "creatures_per_hatchery_tile", Kind::PolicyValue, 1, 20, 2, 0},
+        {HsSecondaryFighters, "hard_strategy.rooms", "secondary_fighters", Kind::PolicyValue, 0, 50, 8, 0},
+        {HsSecondaryLevel, "hard_strategy.rooms", "secondary_level", Kind::PolicyValue, 1, 10, 3, 0},
+        {HsSecondaryWaitTicks, "hard_strategy.rooms", "secondary_wait_ticks", Kind::PolicyValue, 0, 100000, 4800, 0},
+        {HsExcludedRooms, "hard_strategy.rooms", "excluded_rooms", Kind::RoomList, 0, selectableRooms, 0, 0},
+        {HsShortGoldTicks, "hard_strategy.rooms", "short_gold_ticks", Kind::PolicyValue, 0, 100000, 600, 0},
+        {HsKeepMana, "hard_strategy.exchanges", "keep_mana", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsKeepManaImps, "hard_strategy.exchanges", "keep_mana_imps", Kind::PolicyValue, 0, 60, 8, 0},
+        {HsKeepManaFor, "hard_strategy.exchanges", "keep_mana_for", Kind::CreatureList, 0, creatureNameCount, 0, 1},
+        {HsKeepManaSpells, "hard_strategy.exchanges", "keep_mana_spells", Kind::SpellList, 0, spellMask, 0, 0},
+        {HsKeepManaTicks, "hard_strategy.exchanges", "keep_mana_ticks", Kind::PolicyValue, 30, 100000, 3600, 0},
+        {HsWizardsAfterResearch, "hard_strategy.exchanges", "wizards_after_research", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsWizardSpells, "hard_strategy.exchanges", "wizard_spells", Kind::SpellList, 0, spellMask, 0, 0},
+        {HsExchangesBeforeTraining, "hard_strategy.exchanges", "before_training", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsReservedCreatures, "hard_strategy.exchanges", "reserved_creatures", Kind::PolicyValue, 1, 64, 64, 0},
+        {HsReserveLimitTicks, "hard_strategy.exchanges", "reserve_limit_ticks", Kind::PolicyValue, 30, 100000, 480, 0},
+        {HsExchangeIntervalTicks, "hard_strategy.exchanges", "interval_ticks", Kind::PolicyValue, 0, 100000, 0, 0},
+        {HsHand, "hard_strategy.hand", "enabled", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsHandMoves, "hard_strategy.hand", "moves_per_tick", Kind::PolicyValue, 1, 8, 2, 0},
+        {HsHandWalk, "hard_strategy.hand", "minimum_walk_tiles", Kind::PolicyValue, 2, 60, 3, 0},
+        {HsHandImpWalk, "hard_strategy.hand", "imp_walk_tiles", Kind::PolicyValue, 2, 60, 4, 0},
+        {HsHandAgainTicks, "hard_strategy.hand", "again_after_ticks", Kind::PolicyValue, 10, 300, 40, 0},
+        {HsHandImpAgainTicks, "hard_strategy.hand", "imp_again_after_ticks", Kind::PolicyValue, 1, 300, 8, 0},
+        {HsHandReservePercent, "hard_strategy.hand", "reserve_percent", Kind::PolicyValue, 0, 100, 50, 0},
+        {HsHandWounded, "hard_strategy.hand.priority", "wounded", Kind::PolicyValue, 0, 9, 1, 0},
+        {HsHandHome, "hard_strategy.hand.priority", "home", Kind::PolicyValue, 0, 9, 2, 0},
+        {HsHandCare, "hard_strategy.hand.priority", "care", Kind::PolicyValue, 0, 9, 3, 0},
+        {HsHandTraining, "hard_strategy.hand.priority", "training", Kind::PolicyValue, 0, 9, 4, 0},
+        {HsHandResearch, "hard_strategy.hand.priority", "research", Kind::PolicyValue, 0, 9, 5, 0},
+        {HsHandGold, "hard_strategy.hand.priority", "gold", Kind::PolicyValue, 0, 9, 6, 0},
+        {HsResearchersKept, "hard_strategy.training", "researchers_kept", Kind::PolicyValue, 0, 40, 0, 0},
+        {HsTrainAfterSpells, "hard_strategy.training", "train_after_spells", Kind::SpellList, 0, spellMask, 0, 0},
+        {HsClaimFirst, "hard_strategy.imps", "claim_first", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsSpreadOut, "hard_strategy.imps", "spread_out", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsRouteImps, "hard_strategy.imps", "route_imps", Kind::PolicyValue, 1, 16, 0, 0},
+        {HsPortalRouteImps, "hard_strategy.imps", "portal_route_imps", Kind::PolicyValue, 1, 16, 0, 0},
+        {HsRouteMiners, "hard_strategy.imps", "route_takes_miners", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsReserve, "hard_strategy.gold", "reserve", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsReachablePercent, "hard_strategy.gold", "reachable_percent", Kind::PolicyValue, 0, 100, 50, 0},
+        {HsPaydayPercent, "hard_strategy.gold", "payday_percent", Kind::PolicyValue, 0, 300, 100, 0},
+        {HsPayableRoutes, "hard_strategy.gold", "payable_routes", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsSellForBridges, "hard_strategy.gold", "sell_for_bridges", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsSellRooms, "hard_strategy.gold", "sell_rooms", Kind::RoomList, 0, requestableRooms, 0, 0},
+        {HsDevicesLevel, "hard_strategy.gold", "devices_level", Kind::PolicyValue, 0, 10, 0, 0},
+        {HsDangerPercent, "hard_strategy.gold", "danger_percent", Kind::PolicyValue, 0, 1000, 0, 0},
+        {HsGoldReachTiles, "hard_strategy.gold", "reach_tiles", Kind::PolicyValue, 1, 100, 24, 0},
+        // expansion: the army against the defenders of a guarded objective, without [attack.force] and with a share of its
+        // own for each kind.
+        {HsGuardedByStrength, "hard_strategy.expansion", "guarded_by_strength", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsGuardedPortalPercent, "hard_strategy.expansion", "portal_percent", Kind::PolicyValue, 25, 1000, 150, 0},
+        {HsGuardedGoldPercent, "hard_strategy.expansion", "infinite_gold_percent", Kind::PolicyValue, 25, 1000, 150, 0},
+        {HsGuardedOtherPercent, "hard_strategy.expansion", "other_percent", Kind::PolicyValue, 25, 1000, 150, 0},
+        {HsGuardedKeepPercent, "hard_strategy.expansion", "keep_percent", Kind::PolicyValue, 25, 1000, 100, 0},
+        {HsGuardedStrengthOnly, "hard_strategy.expansion", "strength_only", Kind::PolicySwitch, 0, 1, 0, 0},
+        // mana: what a spell of the battle step has to leave, healing and attacking ones apart.
+        {HsHealReserve, "hard_strategy.mana", "heal_reserve", Kind::PolicyValue, 0, 1000000, 0, 0},
+        {HsAttackReserve, "hard_strategy.mana", "attack_reserve", Kind::PolicyValue, 0, 1000000, 0, 0},
+        // Not set: the army's Call to Arms leaves its own cost again (armyCallManaFactor).
+        {HsCallReserve, "hard_strategy.mana", "call_to_arms_reserve", Kind::PolicyValue, 1, 1000000, 0, 0},
+        // create_gold: when and for what mana [spells] create_gold casts. gold_threshold not set: the
+        // profile's gold_search_threshold; maximum_income not set: whatever is mined; first_below_gold not set: never.
+        {HsCgThreshold, "hard_strategy.create_gold", "gold_threshold", Kind::PolicyValue, 1, 1000000, 0, 0},
+        {HsCgMinimumMana, "hard_strategy.create_gold", "minimum_mana", Kind::PolicyValue, 0, 1000000, 0, 0},
+        {HsCgIntervalTicks, "hard_strategy.create_gold", "interval_ticks", Kind::PolicyValue, 1, 100000, 30, 0},
+        {HsCgPolicy, "hard_strategy.create_gold", "policy", Kind::PolicyChoice, 0, 1, 0, 1},
+        {HsCgBeforeExchanges, "hard_strategy.create_gold", "before_exchanges", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsCgBeforeImps, "hard_strategy.create_gold", "before_imps", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsCgBeforeBattle, "hard_strategy.create_gold", "before_battle_spells", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsCgIncomeTicks, "hard_strategy.create_gold", "income_ticks", Kind::PolicyValue, 60, 100000, 600, 0},
+        {HsCgExpectedTicks, "hard_strategy.create_gold", "expected_ticks", Kind::PolicyValue, 0, 100000, 600, 0},
+        {HsCgMaximumIncome, "hard_strategy.create_gold", "maximum_income", Kind::PolicyValue, 1, 1000000, 0, 0},
+        {HsCgFirstBelow, "hard_strategy.create_gold", "first_below_gold", Kind::PolicyValue, 1, 1000000, 0, 0},
+        // Every profile (src/land_and_gold.inc).
+        {HsRmStall, "hard_strategy.rooms", "stall_ticks", Kind::PolicyValue, 60, 100000, 900, 0},
+        {HsRmRetry, "hard_strategy.rooms", "retry_ticks", Kind::PolicyValue, 10, 100000, 600, 0},
+        {HsRmLayoutRetry, "hard_strategy.rooms", "layout_retry_ticks", Kind::PolicyValue, 10, 100000, 2400, 0},
+        {HsRmLoad, "hard_strategy.rooms", "load_per_imp", Kind::PolicyValue, 1, 100, 4, 0},
+        {HsRmLairTiles, "hard_strategy.rooms", "second_lair_tiles", Kind::PolicyValue, 9, 100, 9, 0},
+        {HsRmStoreFull, "hard_strategy.rooms", "treasury_full_percent", Kind::PolicyValue, 1, 100, 85, 0},
+        {HsRmTreasuryStep, "hard_strategy.rooms", "treasury_step", Kind::PolicyValue, 1, 50, 6, 0},
+        {HsRmHatcheryStep, "hard_strategy.rooms", "hatchery_step", Kind::PolicyValue, 1, 50, 3, 0},
+        {HsRmPitStep, "hard_strategy.rooms", "combat_pit_step", Kind::PolicyValue, 1, 50, 7, 0},
+        {HsRmLibraryStep, "hard_strategy.rooms", "library_step", Kind::PolicyValue, 1, 50, 5, 0},
+        {HsRmTempleStep, "hard_strategy.rooms", "temple_step", Kind::PolicyValue, 1, 50, 5, 0},
+        {HsRmRecruitStep, "hard_strategy.rooms", "recruit_step", Kind::PolicyValue, 1, 50, 0, 0},
+        {HsGoldPayWait, "hard_strategy.gold", "payable_wait_ticks", Kind::PolicyValue, 1, 100000, 0, 0},
+        {HsUrgentPercent, "hard_strategy.expansion", "urgent_percent", Kind::PolicyValue, 1, 1000, 0, 0},
+        {HsHandPause, "hard_strategy.hand", "pause_ticks", Kind::PolicyValue, 1, 300, 0, 0},
+        {HsOffRecovery, "hard_strategy.offence", "recovery_limit_ticks", Kind::PolicyValue, 1, 100000, 0, 0},
+        {HsOffHandGoesOn, "hard_strategy.offence", "hand_goes_on", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsOffAttackTurn, "hard_strategy.offence", "attack_turn_ticks", Kind::PolicyValue, 1, 100000, 0, 0},
+        {HsOffHomeFighters, "hard_strategy.offence", "home_minimum_fighters", Kind::PolicyValue, 1, 50, 1, 0},
+        {HsOffHomePercent, "hard_strategy.offence", "home_minimum_percent", Kind::PolicyValue, 1, 1000, 0, 0},
+        {HsOffHomeHold, "hard_strategy.offence", "home_hold_ticks", Kind::PolicyValue, 1, 100000, 0, 0},
+        {HsSchEvery, "hard_strategy.scheduler", "every_tick", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsSchReserved, "hard_strategy.scheduler", "reserved_actions", Kind::PolicyValue, 1, 16, 0, 0},
+        {HsSchOperations, "hard_strategy.scheduler", "during_operations", Kind::PolicySwitch, 0, 1, 0, 0},
+        {HsRmFull, "hard_strategy.rooms", "full_ticks", Kind::PolicyValue, 1, 100000, 240, 0},
+        {HsRmLayoutReuse, "hard_strategy.rooms", "layout_reuse_percent", Kind::PolicyValue, 1, 100, 0, 0},
+        {HsRmLayoutFirst, "hard_strategy.rooms", "library_layout_first", Kind::PolicySwitch, 0, 1, 1, 0},
+        {HsGoldBridgePatience, "hard_strategy.gold", "bridge_patience_ticks", Kind::PolicyValue, 1, 100000, 240, 0},
+        {HsGoldMineReach, "hard_strategy.gold", "mine_reach_tiles", Kind::PolicyValue, 1, 40, 12, 0},
+        {HsGoldMineBatch, "hard_strategy.gold", "mine_batch_tiles", Kind::PolicyValue, 1, 40, 8, 0},
+        {HsGoldMineTicks, "hard_strategy.gold", "mine_interval_ticks", Kind::PolicyValue, 1, 10000, 30, 0},
+        {HsHandErrandAgain, "hard_strategy.hand", "errand_again_ticks", Kind::PolicyValue, 10, 100000, 300, 0},
+        {HsHandHaul, "hard_strategy.hand", "haul_ticks", Kind::PolicyValue, 10, 10000, 120, 0},
+        {ExpClaimLand, "expansion", "claim_land", Kind::PolicySwitch, 0, 1, 0, 0},
+        {SplCreateGold, "spells", "create_gold", Kind::PolicySwitch, 0, 1, 0, 0},
+        {SplCreateGoldReserve, "spells", "create_gold_mana_reserve", Kind::PolicyValue, 0, 1000000, 0, 0},
+        // Off under the stock value: a trap of the heroes is removed only where a route meets it.
+        {DevClearThreats, "expansion.devices", "clear_threats", Kind::PolicySwitch, 0, 1, 0, 0},
+        // The defence of the Heart behind a standing Call to Arms. Stock 0: off, the keeper answers as before.
+        {DefHeartDefencePercent, "defence", "heart_defence_percent", Kind::PolicyValue, 1, 1000, 0, 0},
+        {DefHeartThreatPercent, "defence", "heart_threat_percent", Kind::PolicyValue, 1, 1000, 0, 0},
+        {DefHeartHealthPercent, "defence", "heart_health_percent", Kind::PolicyValue, 1, 100, 0, 0},
+        // Stock 0: an offering asks for no health.
+        {SacMinimumHealthPercent, "creatures.sacrifice", "minimum_health_percent", Kind::PolicyValue, 1, 100, 0, 0},
+        // Stock 0: a trap that threatens the keeper's land has its fixed place before every ranked goal.
+        {PrTrap, "expansion.priority", "trap", Kind::PolicyValue, 1, 7, 0, 0},
+        // The stock values are the numbers that were fixed in the code.
+        {ArmyNoFrontlineTicks, "attack.army", "no_frontline_ticks", Kind::PolicyValue, 30, 10000, 240, 0},
+        {DevApproachPatienceTicks, "expansion.devices", "approach_patience_ticks", Kind::PolicyValue, 30, 10000, 240, 0},
+        {DevLastResortCalls, "expansion.devices", "last_resort_calls", Kind::PolicyValue, 0, 10, 3, 0},
+        {GuardedGuardSteps, "expansion.guarded_objectives", "guard_steps", Kind::PolicyValue, 1, 8, 8, 0},
+        // The recovery after a retreat. "fixed" (stock): the hold of retreat_hold_ticks, as before.
+        {HsOffRecoveryMode, "hard_strategy.offence", "recovery_mode", Kind::PolicyChoice, 0, 2, 0, 2},
+        {HsOffRecoveryMinimum, "hard_strategy.offence", "recovery_minimum_ticks", Kind::PolicyValue, 1, 100000, 0, 0},
+        {HsOffRecoveryReassess, "hard_strategy.offence", "recovery_reassess_ticks", Kind::PolicyValue, 30, 100000, 300, 0},
+        {HsOffRecoveryStrength, "hard_strategy.offence", "recovery_strength_percent", Kind::PolicyValue, 1, 1000, 100, 0},
+        {HsOffRecoveryGain, "hard_strategy.offence", "recovery_gain_percent", Kind::PolicyValue, 0, 1000, 10, 0},
+        {HsCombatPitMaximum, "hard_strategy.rooms", "combat_pit_maximum_tiles", Kind::PolicyValue, 9, 100, 100, 0},
     }};
 
     static_assert([] {
@@ -1420,6 +1746,13 @@ namespace aao::behavior {
         return 0;
     }
 
+    // A name [hard_strategy.rooms] recruits may hold (recruitNames), or 0.
+    inline unsigned recruitByName(std::string_view name) {
+        for (const auto &creature : recruitNames)
+            if (name == creature.name) return creature.type;
+        return 0;
+    }
+
     constexpr unsigned errorLimit = 32;
 
     // Text of the file as an error shows it: at most 60 characters, control characters as '?'.
@@ -1452,7 +1785,7 @@ namespace aao::behavior {
 
     // What the names of a one-line array are.
     enum class Names : uint8_t { Rooms, Objectives, Creatures, Prisoners /* creatures and heroes */, Spells,
-        Researchers /* researcherNames */ };
+        Researchers /* researcherNames */, Recruits /* recruitNames */ };
 
     // A one-line array of quoted room names: ["treasury", "lair"] (or of objective names, `objectives`).
     // Empty arrays are allowed. Returns an error message, or an empty string with the entries in order.
@@ -1460,7 +1793,8 @@ namespace aao::behavior {
                                       Names names = Names::Rooms) {
         rooms.clear();
         const bool objectives = names == Names::Objectives;
-        const bool creatures = names == Names::Creatures || names == Names::Prisoners || names == Names::Researchers;
+        const bool creatures = names == Names::Creatures || names == Names::Prisoners || names == Names::Researchers ||
+            names == Names::Recruits;
         const bool spells = names == Names::Spells;
         const char *const what = objectives ? "objective" : creatures ? "creature" : spells ? "spell" : "room";
         if (value.size() < 2 || value.front() != '[' || value.back() != ']')
@@ -1477,7 +1811,7 @@ namespace aao::behavior {
             const std::string_view name = item.substr(1, item.size() - 2);
             if (name.find('"') != std::string_view::npos) return "a comma is missing between two names: " + excerpt(item);
             const unsigned type = objectives ? objectiveByName(name) : names == Names::Prisoners ? prisonerByName(name)
-                : names == Names::Researchers ? researcherByName(name)
+                : names == Names::Researchers ? researcherByName(name) : names == Names::Recruits ? recruitByName(name)
                 : creatures ? creatureByName(name) : spells ? spellByName(name) : roomByName(name);
             // A creature list may name every creature of creatureNames (their type ids go beyond a mask's 31).
             if (!type && names == Names::Researchers) { // the creatures that can research
@@ -1486,6 +1820,9 @@ namespace aao::behavior {
                     allowedResearchers += (allowedResearchers.empty() ? "" : ", ") + std::string(creature.name);
                 return "'" + excerpt(name) + "' is not a creature that can research; allowed: " + allowedResearchers;
             }
+            if (!type && names == Names::Recruits)
+                return "'" + excerpt(name) + "' is not a creature a room is enlarged for; allowed: black_knight, warlock, mistress, "
+                    "bile_demon, dark_angel";
             if (!type || (!creatures && !((allowed >> type) & 1)))
                 return "'" + excerpt(name) + "' is not " + (objectives ? "an objective" : creatures ? "a creature" : spells ? "a spell" : "a room") +
                     " this entry may name" + (creatures ? std::string() : "; allowed: " +
@@ -1594,7 +1931,7 @@ namespace aao::behavior {
                 const bool sequence = entry->kind == Kind::RoomSequence || entry->kind == Kind::CreatureList;
                 const std::string error = parseRoomArray(value, entry->maximum, rooms, objectives ? Names::Objectives
                     : entry->kind == Kind::CreatureList ? (entry->room == 1 ? Names::Prisoners
-                        : entry->room == 2 ? Names::Researchers : Names::Creatures)
+                        : entry->room == 2 ? Names::Researchers : entry->room == 3 ? Names::Recruits : Names::Creatures)
                     : entry->kind == Kind::SpellList ? Names::Spells : Names::Rooms);
                 if (!error.empty()) { fail(name, value, error); continue; }
                 const size_t capacity = entry->kind == Kind::CreatureList ? listLength : roomOrderLength;

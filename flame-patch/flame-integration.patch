@@ -1,5 +1,5 @@
 diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
-index c3813e5..c05140b 100644
+index c3813e5..2d4882f 100644
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
 @@ -1,5 +1,10 @@
@@ -13,10 +13,22 @@ index c3813e5..c05140b 100644
  set(RESOURCES_FILE ${CMAKE_CURRENT_BINARY_DIR}/resources.rc)
  set(WELCOME__HEADER ${CMAKE_CURRENT_LIST_DIR}/patches/welcome_window/resources/resources.h)
  set(WELCOME__MAIN_BACKGROUND ${CMAKE_CURRENT_LIST_DIR}/patches/welcome_window/resources/main_background.png)
-@@ -22,7 +27,34 @@ collect_sources(GAME_LAYOUT_SOURCES dk2/gui/game)
+@@ -22,7 +27,48 @@ collect_sources(GAME_LAYOUT_SOURCES dk2/gui/game)
  collect_sources(GOG_PATCH_SOURCES gog_patch_dll)
  collect_sources(WEANETR_SOURCES weanetr_dll)
  
++# AAO: the development instrumentation (src/instrumentation.h). A build for players links instrumentation_none.cpp,
++# where every hook is empty; a development build names its own sources in a file that is not part of the public
++# source. The sources both builds share are compiled without any knowledge of the choice.
++option(AAO_INTERNAL_INSTRUMENTATION "Development build: link AAO's internal instrumentation" OFF)
++if (AAO_INTERNAL_INSTRUMENTATION)
++    include("${AAO_ROOT}/src/internal/instrumentation.cmake")
++else ()
++    set(AAO_INSTRUMENTATION_SOURCES "${AAO_ROOT}/src/instrumentation_none.cpp")
++    set(AAO_INSTRUMENTATION_TEST_DEFINITIONS "")
++    set(AAO_INSTRUMENTATION_TEST_INCLUDES "")
++endif ()
++
 +# AAO: the reconstructed native AI functions are compiled once. Flame.dll and the equivalence
 +# test (aao_recon_test) link the same object code, so what the test compares is what the game runs.
 +set(AAO_FLAME_COMPILE_OPTIONS /Gy /Gw /GS- /Gz /wd4624 /Zc:threadSafeInit- /Zi)
@@ -36,6 +48,7 @@ index c3813e5..c05140b 100644
 +        "${AAO_ROOT}/src/background_mode.cpp"
 +        "${AAO_ROOT}/src/development_diagnostics.cpp"
 +        "${AAO_ROOT}/src/human_commands.cpp"
++        "${AAO_ROOT}/src/engine_guards.cpp"
 +        "${AAO_ROOT}/src/lobby_keepers.cpp"
 +        "${AAO_ROOT}/src/match_seed.cpp"
 +        "${AAO_ROOT}/src/observer_mode.cpp"
@@ -45,10 +58,11 @@ index c3813e5..c05140b 100644
 +        "${AAO_ROOT}/src/session_log.cpp"
 +        "${AAO_ROOT}/src/skirmish_setup.cpp"
 +        "${AAO_ROOT}/src/spell_prisoner_diagnostics.cpp"
++        ${AAO_INSTRUMENTATION_SOURCES}
          main.cpp
          dkii_exe_functions.cpp
          dk2/MyWindow.cpp
-@@ -171,6 +203,27 @@ add_library(${TARGET} SHARED
+@@ -171,6 +217,30 @@ add_library(${TARGET} SHARED
          ${RESOURCES_FILE}
          )
  target_include_directories(${TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR} gog_patch_dll)
@@ -60,6 +74,8 @@ index c3813e5..c05140b 100644
 +        "${AAO_ROOT}/src/session_log.cpp")
 +target_include_directories(aao_log_test PRIVATE "${AAO_ROOT}/src")
 +target_link_libraries(aao_log_test PRIVATE toml)
++target_compile_definitions(aao_log_test PRIVATE ${AAO_INSTRUMENTATION_TEST_DEFINITIONS})
++target_include_directories(aao_log_test PRIVATE ${AAO_INSTRUMENTATION_TEST_INCLUDES})
 +# The AAO behaviour configuration check the launcher runs before the game (src/config_check.cpp).
 +add_executable(aao_config_check "${AAO_ROOT}/src/config_check.cpp")
 +target_include_directories(aao_config_check PRIVATE "${AAO_ROOT}/src")
@@ -67,6 +83,7 @@ index c3813e5..c05140b 100644
 +# Native AI equivalence test: runs the original machine code of the pinned executable against the reconstruction.
 +add_executable(aao_recon_test EXCLUDE_FROM_ALL
 +        "${AAO_ROOT}/tests/native_ai_equivalence.cpp"
++        "${AAO_ROOT}/src/economic_stability.cpp" # the memory of the property goal_life
 +        $<TARGET_OBJECTS:aao_recon>)
 +target_include_directories(aao_recon_test PRIVATE "${AAO_ROOT}/src" "${AAO_ROOT}/tests" ${CMAKE_CURRENT_LIST_DIR})
 +target_link_libraries(aao_recon_test PRIVATE dkii_exe_api)
@@ -76,6 +93,16 @@ index c3813e5..c05140b 100644
  target_compile_definitions(${TARGET} PRIVATE
          DIRECTINPUT_VERSION=0x0500
          DIRECT3D_VERSION=0x0600
+@@ -227,6 +297,9 @@ target_link_options(${TARGET} PRIVATE /debug)  # generate pdb to extract FPO and
+ target_link_options(${TARGET} PRIVATE /MAP)
+ target_link_options(${TARGET} PRIVATE /OPT:NOREF)
+ target_link_options(${TARGET} PRIVATE /DEF:${CMAKE_HOME_DIRECTORY}/libs/dkii_exe/genlib/dkii_exp.def)
++# AAO: the export list decides which replacements the loader installs. Without this dependency a change of
++# replace_globals.txt alone leaves the linked module without the new exports.
++set_property(TARGET ${TARGET} APPEND PROPERTY LINK_DEPENDS ${CMAKE_HOME_DIRECTORY}/libs/dkii_exe/genlib/dkii_exp.def)
+ set(OUTPUT_NAME "Flame")
+ set_target_properties(${TARGET} PROPERTIES OUTPUT_NAME "${OUTPUT_NAME}")
+ 
 diff --git a/src/dk2/CBridge.cpp b/src/dk2/CBridge.cpp
 index 1e65be7..1df8720 100644
 --- a/src/dk2/CBridge.cpp
@@ -106,19 +133,46 @@ index 1e65be7..1df8720 100644
  
  void dk2::CBridge::sub_43E320(
          unsigned int a2_x,
+diff --git a/src/dk2/CDefaultPlayerInterface.cpp b/src/dk2/CDefaultPlayerInterface.cpp
+index 23b4538..fa9fa2e 100644
+--- a/src/dk2/CDefaultPlayerInterface.cpp
++++ b/src/dk2/CDefaultPlayerInterface.cpp
+@@ -19,6 +19,7 @@
+ #include "patches/big_resolution_fix/expand_surf_idx_array.h"
+ #include "patches/micro_patches.h"
+ #include "tools/bug_hunter.h"
++#include "ai_diagnostics.h"
+ #if __has_include(<dk2_research.h>)
+    #include <dk2_research.h>
+ #endif
+@@ -431,11 +432,13 @@ BOOL dk2::CDefaultPlayerInterface::checkAllowToDrop(CThing *thingInHand, int a4_
+ }
+ 
+ int dk2::CPlayer::dropThingFromHand(Vec3i *a2_pos, uint16_t *a3_pDirection) {
++    aao::noteHandDropTry(*this);  // AAO: development instrumentation only, the count of drop commands
+     if (this->thingsInHand_count == 0) return 0;
+     Vec3i *v5_pos = a2_pos;
+     uint16_t v5_tagId = thingsInHand[this->thingsInHand_count - 1];
+     CThing *v6_thing = (CThing *) sceneObjects[v5_tagId];
+     this->thingsInHand_count--;
++    aao::noteHandDrop(*this);  // AAO: development instrumentation only, the count of completed hand moves
+     v6_thing->fun_4B5560(v5_pos);
+     int MapWhoType = v6_thing->getMapWhoType_except2();
+     v6_thing->fun_4B4E70(MapWhoType);
 diff --git a/src/dk2/CPCEngineInterface.cpp b/src/dk2/CPCEngineInterface.cpp
-index 34dbff3..2ba45b6 100644
+index 34dbff3..44a6bae 100644
 --- a/src/dk2/CPCEngineInterface.cpp
 +++ b/src/dk2/CPCEngineInterface.cpp
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,8 @@
  #include "dk2/engine/game_engine.h"
  #include "dk2_functions.h"
  #include "dk2_globals.h"
 +#include "background_runtime.h"
++#include "instrumentation.h"
  
  int dk2::CPCEngineInterface::init3d() {
      __int16 v2_flags = MyResources_instance.video_settings.selected_3D_engine == 4;
-@@ -77,6 +78,41 @@ int dk2::CPCEngineInterface::init3d() {
+@@ -77,6 +79,43 @@ int dk2::CPCEngineInterface::init3d() {
      return result;
  }
  
@@ -143,6 +197,8 @@ index 34dbff3..2ba45b6 100644
 +        }
 +        drawFrame = keep != 2;
 +    }
++    // AAO: a development run (instrumentation.h) may draw no frame while its window is not in front
++    if (aao::runnerSkipsFrame()) drawFrame = false;
 +    if (MyWindow_instance.doCallInit3d) {
 +        // Native: either init3d result ends the tick without a frame; a failed init clears the retry flag.
 +        if (this->v_f88_init3d())
@@ -161,7 +217,7 @@ index 34dbff3..2ba45b6 100644
      bool v2; // al
      if ( this->smthEnabled || !this->ddSceneInitialized )
 diff --git a/src/dk2/CWorld.cpp b/src/dk2/CWorld.cpp
-index d2db715..3427e2a 100644
+index d2db715..27f225a 100644
 --- a/src/dk2/CWorld.cpp
 +++ b/src/dk2/CWorld.cpp
 @@ -2,11 +2,19 @@
@@ -184,7 +240,15 @@ index d2db715..3427e2a 100644
  #include <dk2/world/nav/MyNavigationSystem.h>
  #include <patches/gui/game/esc_options/btn_autosave.h>
  
-@@ -266,6 +274,22 @@ int dk2::CWorld::WorldTrigger_cpp_519F90(__int16 a2_heroPartyIdx, int a3_actionP
+@@ -15,6 +23,7 @@
+ #include "dk2_globals.h"
+ #include "dk2_memory.h"
+ #include "patches/micro_patches.h"
++#include "instrumentation.h"
+ 
+ 
+ namespace dk2 {
+@@ -266,6 +275,22 @@ int dk2::CWorld::WorldTrigger_cpp_519F90(__int16 a2_heroPartyIdx, int a3_actionP
      return spawnWholeParty(this, (uint8_t) a2_heroPartyIdx, a3_actionPointId, (uint8_t) a4_bool);
  }
  
@@ -207,7 +271,7 @@ index d2db715..3427e2a 100644
  BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
          int x,
          int y,
-@@ -277,13 +301,20 @@ BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
+@@ -277,13 +302,20 @@ BOOL dk2::CWorld::checkAllowObjectToDrop_509340(
  int dk2::CWorld::saveToFile(const char *path) {
      int status;
      MyFile_Disc *file = nullptr;
@@ -230,7 +294,7 @@ index d2db715..3427e2a 100644
      int status;
      Pos2i v9 = {0, 0};
      static_MyInputManagerCb_setCursorIconAndDraw(&status, 0, 0, &v9);
-@@ -303,7 +334,10 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -303,7 +335,10 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      } else {
          this->v_fun_510730((int)sub_510790, (int)this);
      }
@@ -241,7 +305,7 @@ index d2db715..3427e2a 100644
      int buf_field_A3A3 = this->buf_field_A3A3;
      if (v3_failedToload) {
          if (buf_field_A3A3) {
-@@ -320,6 +354,7 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -320,6 +355,7 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
              CNetworkCommunication_instance.fun_524050(1, 0);
          char Buffer[292];
          sprintf(Buffer, "Failed to load saved game (%s)", a2_savePath);
@@ -249,7 +313,7 @@ index d2db715..3427e2a 100644
          return 0;
      }
      patch::autosave::updateLastAutoSaveTime();
-@@ -333,8 +368,14 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -333,8 +369,14 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      }
      this->v_sub_509820();
      this->fA3AF = 0;
@@ -265,7 +329,7 @@ index d2db715..3427e2a 100644
      CNetworkCommunication_instance.fun_524050(1, 0);
      if (MyResources_instance.gameCfg.useFe_playMode != 3)
          return 1;
-@@ -363,6 +404,8 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
+@@ -363,6 +405,8 @@ int dk2::CWorld::loadFromFile(const char *a2_savePath) {
      this->fA3AF = 0;
      if (MyResources_instance.gameCfg.useFe_playMode == 3)
          CNetworkCommunication_instance.fun_524050(1, 0);
@@ -274,8 +338,17 @@ index d2db715..3427e2a 100644
      return 1;
  }
  
+@@ -389,6 +433,8 @@ namespace dk2 {
+ }
+ 
+ void dk2::CWorld::showLoadingScreen() {
++    // AAO: a development run that shows nothing (instrumentation.h) reads no loading picture
++    if (aao::runnerUnseen()) return;
+     if (this->is_surface_filled) {
+         int status;
+         MyDdSurface_release(&status, &this->surface.dd_surf);
 diff --git a/src/dk2/MyComputerPlayer.cpp b/src/dk2/MyComputerPlayer.cpp
-index 549e8fc..59fe303 100644
+index 549e8fc..10d9e73 100644
 --- a/src/dk2/MyComputerPlayer.cpp
 +++ b/src/dk2/MyComputerPlayer.cpp
 @@ -2,6 +2,8 @@
@@ -306,7 +379,7 @@ index 549e8fc..59fe303 100644
                  bool inRadius = (sqrY + sqrX) < sqrR;
  
                  uint32_t dataFlags = i_creature->creatureData->flags;
-@@ -251,11 +256,61 @@ char dk2::MyComputerPlayer::tickRespondToAttack(char a2_tendancySpeed) {
+@@ -251,11 +256,62 @@ char dk2::MyComputerPlayer::tickRespondToAttack(char a2_tendancySpeed) {
      return 0;
  }
  
@@ -362,6 +435,7 @@ index 549e8fc..59fe303 100644
 +    const aao::TickPolicy &policy = aao::nativeKeeperTick(*this);
      uint8_t tendancySpeedLeft = this->tendancySpeed;
 +    aao::TickBudget budget(*this, tendancySpeedLeft);  // diagnostics: reads the counter only
++    aao::BesideSlot beside(*this, tendancySpeedLeft, budget, policy);  // keeps nothing under the stock policy
      this->taskTimeCounter++;
 -    if (((this->flags & MCPF_TimesOut) != 0) && this->taskTimeCounter > 1680) {
 +    if (((this->flags & MCPF_TimesOut) != 0) && this->taskTimeCounter > policy.taskTimeoutTicks) {
@@ -369,7 +443,7 @@ index 549e8fc..59fe303 100644
          this->taskTimeCounter = 0;
          this->flags = this->flags & ~MCPF_Task | task_toFlags(0);
          this->flags = this->flags & ~MCPF_NextTask | nextTask_toFlags(0);
-@@ -275,6 +330,7 @@ int dk2::MyComputerPlayer::tick() {
+@@ -275,6 +331,7 @@ int dk2::MyComputerPlayer::tick() {
                      CWorld *fA_world = this->world;
                      int tryLevel = 0;
                      int handlerResult = fA_world->callActionHandler(&action);
@@ -377,7 +451,7 @@ index 549e8fc..59fe303 100644
                      tryLevel = -1;
                      if (handlerResult == 0)
                          this->untagGoldCounter = 1;
-@@ -282,9 +338,18 @@ int dk2::MyComputerPlayer::tick() {
+@@ -282,54 +339,107 @@ int dk2::MyComputerPlayer::tick() {
              }
          }
      }
@@ -388,16 +462,23 @@ index 549e8fc..59fe303 100644
      if (this->callToArmsCounter) this->callToArmsCounter--;
 -    this->handlePlayerMessages_4FA400();
 +    aao::handleMessages(*this, policy);  // 004FA400
-+
+ 
+-    int numberOfEventTasks = getNumberOfEventTasks(this);
+-    if (numberOfEventTasks != 0) {
+-        while (tendancySpeedLeft) {
 +    // AAO ([training] combat_pit_evacuate_below_percent): no native counterpart; returns the budget
 +    // unchanged with the entry "native". Before the event tasks, the attack management and the army, so that a wounded
 +    // sparring fighter is carried out of the Combat Pit whatever else the keeper is doing.
 +    budget.at(aao::BudgetWoundedRetreat);
 +    if (tendancySpeedLeft) tendancySpeedLeft = aao::evacuatePit(*this, tendancySpeedLeft, policy);
- 
-     int numberOfEventTasks = getNumberOfEventTasks(this);
-     if (numberOfEventTasks != 0) {
-@@ -295,41 +360,83 @@ int dk2::MyComputerPlayer::tick() {
++
++    // The number is asked again before every task: an event the policy leaves unanswered gives the budget back (natively
++    // 004FE0B0 always answers 0, so the loop ends after one task).
++    {
++        while (tendancySpeedLeft && getNumberOfEventTasks(this) != 0) {
+             int cet = getCurrentEventTask(this);
+             uint32_t taskId = this->eventTasks[cet];
+             if (taskId != 1) {
                  tendancySpeedLeft = 0;
                  break;
              }
@@ -430,8 +511,9 @@ index 549e8fc..59fe303 100644
 -    this->fun_500520();
 +    // AAO ([operations.retreat]): no native counterpart; returns the budget unchanged
 +    // without a running retreat. After the native rescue of the wounded, before everything else the hand does.
++    // Called with no budget left too: it takes back a Call to Arms an operation left standing.
 +    budget.at(aao::BudgetOperationRetreat);
-+    if (tendancySpeedLeft) tendancySpeedLeft = aao::evacuateFighters(*this, tendancySpeedLeft, policy);
++    tendancySpeedLeft = aao::evacuateFighters(*this, tendancySpeedLeft, policy);
 +    // AAO ([creatures.rescue]): no native counterpart; returns the budget unchanged with the switch
 +    // off or without an unconscious creature. Called with no budget left too: it reports what became of the rescued.
 +    budget.at(aao::BudgetRescue);
@@ -489,11 +571,11 @@ index 549e8fc..59fe303 100644
 +            // For the stock policy the answer is false and the flag alone decides, as in the original (00500E8E).
 +            if ((this->flags & MCPF_FightGoingOn) != 0 && !aao::sparringAlone(*this, policy)) {
 +                tendancySpeedLeft = aao::stepBattle(*this, tendancySpeedLeft, policy);  // 00503060
-+            } else if (policy.impCreation) {
++            } else if (policy.impCreation && !aao::impsWaitForMana(*this, policy)) {  // false for the stock policy
                  int v15_numberOfImps = this->cplayer->GetNumberOfCreaturesOfType(1u);
                  if ( v15_numberOfImps < this->maximumImps ) {
                      if ( this->cplayer->dungeonArea / this->tilesPerImpRatio > v15_numberOfImps ) {
-@@ -355,62 +462,92 @@ int dk2::MyComputerPlayer::tick() {
+@@ -355,62 +465,94 @@ int dk2::MyComputerPlayer::tick() {
  
      uint32_t rand3 = randomInt(3u, &this->world->gameSeed, "D:\\Dev\\DK2\\Projects\\Source\\Game\\ComputerPlayer.cpp", 5795);
      if(tendancySpeedLeft) {
@@ -538,6 +620,7 @@ index 549e8fc..59fe303 100644
      }
      while (tendancySpeedLeft) {
 +        budget.at(aao::BudgetTaskPhase + (getTask(this) < 8 ? getTask(this) : 8));
++        const aao::SlotTurn turn(*this, tendancySpeedLeft, policy);
          switch (getTask(this)) {
 -            case 0:
 +            case 0: {
@@ -586,6 +669,7 @@ index 549e8fc..59fe303 100644
                  break;
              case 3:
 -                tendancySpeedLeft = this->fun_4FD2B0(tendancySpeedLeft);
++                if (aao::parkRoom(*this, policy)) break;  // the room is built beside the slot; never for the stock policy
 +                tendancySpeedLeft = aao::buildRoomTiles(*this, tendancySpeedLeft, policy);  // 004FD2B0
                  break;
              case 4:
@@ -603,7 +687,7 @@ index 549e8fc..59fe303 100644
                      }
                  }
                  if (getTask(this) == 4) {
-@@ -419,13 +556,13 @@ int dk2::MyComputerPlayer::tick() {
+@@ -419,13 +561,13 @@ int dk2::MyComputerPlayer::tick() {
                  }
                  break;
              case 5:
@@ -620,6 +704,22 @@ index 549e8fc..59fe303 100644
                  break;
              case 8:
                  tendancySpeedLeft = 0;
+@@ -436,7 +578,15 @@ int dk2::MyComputerPlayer::tick() {
+                 tendancySpeedLeft = 0;
+                 break;
+         }  // switch
++        if (turn.waited(*this, tendancySpeedLeft, policy)) break;  // never for the stock policy
+     }  // while
++    // The parked room and the Imps, with what a waiting slot left; the loop above leaves nothing under the stock policy.
++    if (beside.begins()) {
++        budget.at(aao::BudgetTaskPhase + 3);
++        tendancySpeedLeft = aao::buildBesideSlot(*this, tendancySpeedLeft, policy);
++        budget.at(aao::BudgetWorkforce);
++        tendancySpeedLeft = aao::sendSpareImps(*this, tendancySpeedLeft, policy);
++    }
+     return 1;
+ }
+ 
 diff --git a/src/dk2/MyDxKeyboard.cpp b/src/dk2/MyDxKeyboard.cpp
 index 3936597..4ebe8c1 100644
 --- a/src/dk2/MyDxKeyboard.cpp
@@ -659,19 +759,20 @@ index 3936597..4ebe8c1 100644
          result = a2 - 1;
      }
 diff --git a/src/dk2/MyGameSession.cpp b/src/dk2/MyGameSession.cpp
-index 30ac49c..cb4d1ce 100644
+index 30ac49c..e0362e1 100644
 --- a/src/dk2/MyGameSession.cpp
 +++ b/src/dk2/MyGameSession.cpp
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,9 @@
  //
  
  #include "dk2_globals.h"
 +#include "ai_diagnostics.h"
 +#include "background_runtime.h"
++#include "instrumentation.h"
  #include "dk2_functions.h"
  #include "dk2_memory.h"
  #include "dk2/sound/TbSysCommand_Process.h"
-@@ -37,7 +39,9 @@ int dk2::MyGameSession::tick(int a2_isNeedBlt) {
+@@ -37,7 +40,9 @@ int dk2::MyGameSession::tick(int a2_isNeedBlt) {
      }
      if (!a2_isNeedBlt) {
          if (CCommunicationInterface *communication = this->pCommunication) {
@@ -682,11 +783,23 @@ index 30ac49c..cb4d1ce 100644
                  return 1;
          }
      }
-@@ -237,6 +241,7 @@ int dk2::MyGameSession::tick(int a2_isNeedBlt) {
+@@ -49,7 +54,9 @@ int dk2::MyGameSession::tick(int a2_isNeedBlt) {
+         dk2ex::Vec3if v70 {0, 0, 0};
+         try_level = 0;
+         int v71 = 0;
+-        while (this->pCommunication->v_collectActions(&actions)) {
++        // AAO: a development run (instrumentation.h) may deliver further ticks when the native pacing has none for
++        // this call (runnerExtraTick fills the action list with the native collectGameActions 00522790)
++        while (this->pCommunication->v_collectActions(&actions) || aao::runnerExtraTick(*this, actions)) {
+             DWORD f284_inMenu = this->inMenu;
+             if (this->pBridge) {
+                 CCamera *cam = this->pBridge->v_fD0_getCamera();
+@@ -237,6 +244,8 @@ int dk2::MyGameSession::tick(int a2_isNeedBlt) {
                  DWORD v25 = getTimeMs();
                  unsigned int v26 = this->pWorld->v_tick(&actions);
                  unsigned int v27 = getTimeMs() - v25;
 +                if (this->pPlayer) aao::sampleKeepers(*this->pWorld, this->pPlayer->playerTagId);
++                aao::runnerWorldTick(*this->pWorld);  // AAO: a development run reads the keepers' statuses
                  if (v27 > GameSession_worldHighestTickTime)
                      GameSession_worldHighestTickTime = v27;
                  if (v27 > 25) {
@@ -773,11 +886,32 @@ index a5eab96..ae5c0f2 100644
      return 0;
  }
  
+diff --git a/src/dk2/components/CFrontEndComponent.cpp b/src/dk2/components/CFrontEndComponent.cpp
+index 327c447..d38bfa7 100644
+--- a/src/dk2/components/CFrontEndComponent.cpp
++++ b/src/dk2/components/CFrontEndComponent.cpp
+@@ -23,6 +23,7 @@
+ #include "patches/logging.h"
+ #include "patches/micro_patches.h"
+ #include "weanetr_dll/globals.h"
++#include "instrumentation.h"
+ 
+ 
+ void dk2::CFrontEndComponent::showTitleScreen() {
+@@ -63,6 +64,8 @@ void dk2::CFrontEndComponent::showTitleScreen() {
+ dk2::CComponent *dk2::CFrontEndComponent::mainGuiLoop() {
+     patch::log::dbg("enter CFrontEndComponent");
+     while (!this->is_component_destroy) {
++        // AAO: a development run (instrumentation.h) enters the Skirmish lobby and starts its match
++        aao::runnerFrontEnd(*this);
+         if (this->cgui_manager.sub_52C520())
+             MyInputManagerCb_static_processInputs_setStaticListenersAndHandleDxActions(
+                 &this->static_listeners, 0, this, 0);
 diff --git a/src/dk2/components/CGameComponent.cpp b/src/dk2/components/CGameComponent.cpp
-index 75ba3cf..0f7c85e 100644
+index 75ba3cf..3f9daed 100644
 --- a/src/dk2/components/CGameComponent.cpp
 +++ b/src/dk2/components/CGameComponent.cpp
-@@ -2,6 +2,15 @@
+@@ -2,6 +2,16 @@
  // Created by DiaLight on 24.07.2024.
  //
  #include "dk2/components/CGameComponent.h"
@@ -790,10 +924,11 @@ index 75ba3cf..0f7c85e 100644
 +#include "observer_hud_runtime.h"
 +#include "skirmish_setup.h"
 +#include "cheats_runtime.h"
++#include "instrumentation.h"
  
  #include <patches/gui/game/esc_options/btn_autosave.h>
  #include <patches/limit_tps.h>
-@@ -86,6 +95,7 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -86,6 +96,7 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
      }
  
@@ -801,7 +936,7 @@ index 75ba3cf..0f7c85e 100644
      if (MyResources_instance.gameCfg.hasSaveFile) {
          if (patch::buffer_overrun_fix::enabled) {
              char* SavFile = MyResources_instance.gameCfg.getSavFile();
-@@ -98,10 +108,15 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -98,10 +109,15 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              CWorld_instance.showLoadingScreen();
              CWorld_instance.releaseSurface();
              CWorld_instance.fun_511180();
@@ -818,7 +953,7 @@ index 75ba3cf..0f7c85e 100644
          } else {
              char* SavFile = MyResources_instance.gameCfg.getSavFile();
              wchar_t Buffer[64];
-@@ -113,11 +128,18 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -113,11 +129,18 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              CWorld_instance.showLoadingScreen();
              CWorld_instance.releaseSurface();
              CWorld_instance.fun_511180();
@@ -838,7 +973,22 @@ index 75ba3cf..0f7c85e 100644
      } else if (!MyResources_instance.gameCfg.useFe2d_unk1) {
          CHAR MultiByteStr[64];
          if (!unicodeToUtf8(MyResources_instance.gameCfg.levelName, MultiByteStr, 64))
-@@ -186,6 +208,27 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -125,12 +148,14 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+         CWorld_instance.showLoadingScreen();
+         CWorld_instance.releaseSurface();
+         CWorld_instance.fun_511180();
++        aao::runnerMoment("level");
+         if (!CWorld_instance.loadLevel(MultiByteStr)) {
+             CWorld_instance.fun_5111E0();
+             CWorld_instance.releaseSurface();
+             sprintf(g_temp_string, "Unable to load level, %s", MultiByteStr);
+             return NULL;
+         }
++        aao::runnerMoment("loaded");
+         CWorld_instance.fun_5111E0();
+     }
+     if (!MyResources_instance.gameCfg.useFe2d_unk1) {
+@@ -186,6 +211,29 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          g_paletteEntries[0].peRed,
          0xFF, 0});
      patch::autosave::updateLastAutoSaveTime();
@@ -863,10 +1013,27 @@ index 75ba3cf..0f7c85e 100644
 +    aao::beginObserverHud();
 +    aao::beginBackgroundMatch();
 +    aao::beginCheatMatch(loadedFromSave);
++    // AAO: a development run (instrumentation.h) compares the loaded match with what it asked for
++    aao::runnerBeginMatch();
      // hook::BEFORE_GAME_LOOP
      while (!this->exit_flag) {
          // hook::TICK_GAME_LOOP
-@@ -230,6 +273,15 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -197,6 +245,8 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+             flame_config::save();
+         patch::protocol_dump::tick();
+         patch::replace_mouse_dinput_to_user32::release_handled_dinput_actions();
++        // AAO: a development run ends the loop when its match is decided or its tick limit is reached
++        if (aao::runnerLoop()) this->exit_flag = 1;
+         if (!MyWindow_instance.isNeedBlt()) {
+             MyCollectDxAction_Action dxAct;
+             while (MyInputManagerCb_static_popDxAction(&dxAct)) {
+@@ -225,11 +275,21 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+                     curWindow->f24_getPanelItemsCount(curWindow, 0, &CFrontEndComponent_instance);
+             }
+             CFrontEndComponent_tickMainGui(&CFrontEndComponent_instance);
++            aao::runnerFrontEnd(CFrontEndComponent_instance);  // AAO: a development run in the 3D front end
+             if (CFrontEndComponent_instance.is_component_destroy)
+                 this->exit_flag = 1;
          }
          if (!MyResources_instance.gameCfg.useFe2d_unk1 && !this->gameSession.tick(needBlt))
              this->exit_flag = 1;
@@ -882,7 +1049,7 @@ index 75ba3cf..0f7c85e 100644
          if (needBlt && (this->gameSession.f268 || MyResources_instance.gameCfg.f12C)) {
              MyWindow_instance.takeScreenshot();
              this->gameSession.f268 = 0;
-@@ -242,11 +294,16 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+@@ -242,14 +302,19 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
              if (MyResources_instance.gameCfg.useFe3d)
                  CFrontEndComponent_instance.draw2dGui();
          }
@@ -899,11 +1066,17 @@ index 75ba3cf..0f7c85e 100644
 +        aao::tickBackground(needBlt != 0);
          patch::autosave::Autosave_tick();
          ++this->fpsCalc_drawCount;
-         patch::limit_tps::call();
-@@ -268,6 +325,14 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
+-        patch::limit_tps::call();
++        if (!aao::runnerUnseen()) patch::limit_tps::call();  // AAO: nothing to wait for when nothing is shown
+         // calc fps
+         DWORD deltaTimeMs = getTimeMs() - this->fpsCalc_lastTimeMs;
+         if (deltaTimeMs > 1000) {
+@@ -268,6 +333,16 @@ dk2::CComponent *dk2::CGameComponent::mainGuiLoop() {
          }
      }
      // hook::AFTER_GAME_LOOP
++    // AAO: a development run writes its result and, with its match played, leaves the game
++    if (aao::runnerEndMatch()) MyResources_instance.gameCfg.f200 = 1;
 +    aao::endAiVsAiMatch();
 +    aao::endBackgroundMatch();
 +    aao::endObserverHud();
@@ -916,18 +1089,35 @@ index 75ba3cf..0f7c85e 100644
          CCamera* pCamera = this->gameSession.pBridge->v_fD0_getCamera();
          Vec3i pos;
 diff --git a/src/dk2/engine/CWindowTest.cpp b/src/dk2/engine/CWindowTest.cpp
-index 9a88962..bf5d4c6 100644
+index 9a88962..7df34b3 100644
 --- a/src/dk2/engine/CWindowTest.cpp
 +++ b/src/dk2/engine/CWindowTest.cpp
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,8 @@
  #include "patches/replace_mouse_dinput_to_user32.h"
  #include "patches/show_wireframe.h"
  #include "patches/use_wheel_to_zoom.h"
 +#include "background_runtime.h"
++#include "instrumentation.h"
  #if __has_include(<dk2_research.h>)
  #include <dk2_research.h>
  #endif
-@@ -82,7 +83,9 @@ namespace dk2 {
+@@ -72,17 +74,24 @@ namespace dk2 {
+         research::windowProc(hWnd, Msg, wParam, lParam);
+ #endif
+ 
++        // AAO: moving or resizing the hidden window of a development run (instrumentation.h) does not activate it
++        if (Msg == WM_WINDOWPOSCHANGING && aao::runnerUnseen())
++            reinterpret_cast<WINDOWPOS *>(lParam)->flags |= SWP_NOACTIVATE;
++
+         // patch::BEFORE_WINDOW_PROC
+         patch::remember_window_location_and_size::window_proc(hWnd, Msg, wParam, lParam);
+         patch::replace_mouse_dinput_to_user32::emulate_dinput_from_user32(hWnd, Msg, wParam, lParam);
+         patch::use_wheel_to_zoom::window_proc(hWnd, Msg, wParam, lParam);
+         patch::fix_keyboard_state_on_alt_tab::window_proc(hWnd, Msg, wParam, lParam);
+         patch::show_wireframe::window_proc(hWnd, Msg, wParam, lParam);
+-        patch::bring_to_foreground::window_proc(hWnd, Msg, wParam, lParam);
++        // AAO: the window of a development run that shows nothing (instrumentation.h) never comes to the front
++        if (!aao::runnerUnseen()) patch::bring_to_foreground::window_proc(hWnd, Msg, wParam, lParam);
          if (!patch::fix_close_window::window_proc(hWnd, Msg, wParam, lParam)) return 0;
          switch(Msg) {
          case WM_ACTIVATE:
@@ -938,6 +1128,121 @@ index 9a88962..bf5d4c6 100644
              break;
          case WM_SYSCOMMAND: {
              switch ( wParam ) {
+@@ -175,9 +184,18 @@ int *dk2::CWindowTest::create(int *pstatus, AABB *rect) {
+     HMENU SystemMenu = GetSystemMenu(hWnd, 0);
+     EnableMenuItem(SystemMenu, 3u, 0x402u);
+     EnableMenuItem(SystemMenu, 5u, 0x402u);
+-    ShowWindow(hWnd, 5);
++    // AAO: a game of a development run (instrumentation.h) is shown without being activated and does not take the keyboard
++    // focus; it then counts as inactive from the start (the flag WM_ACTIVATE keeps, see the window procedure above).
++    // The game makes its window anew when it changes its resolution and after every return of the activation
++    // (callActivateCallbacks, recreateRequest). A window made while the game is the foreground application comes to
++    // the front (bring_to_foreground): a person watches that game, so the window is active and has the focus as
++    // natively.
++    ShowWindow(hWnd, aao::runnerShowCommand(5));
+     UpdateWindow(hWnd);
+-    SetFocus(hWnd);
++    const bool runner = aao::runnerActive();
++    const bool front = GetForegroundWindow() == hWnd;
++    if (runner) g_isNeedBlt_fullscr = front ? 1 : 0;
++    if (!runner || front) SetFocus(hWnd);
+     this->hWnd = hWnd;
+     this->created = 1;
+ 
+diff --git a/src/dk2/engine/ddraw_functions.cpp b/src/dk2/engine/ddraw_functions.cpp
+index 4351240..16b4b73 100644
+--- a/src/dk2/engine/ddraw_functions.cpp
++++ b/src/dk2/engine/ddraw_functions.cpp
+@@ -11,6 +11,7 @@
+ #include "game_engine.h"
+ #include "gog_exports.h"
+ #include "gog_patch.h"
++#include "instrumentation.h"
+ 
+ 
+ namespace dk2 {
+@@ -42,7 +43,8 @@ namespace dk2 {
+             g_ge_ddraw_devices[device_offs].infoList = NULL;
+ 
+             LPDIRECTDRAW lpDD;
+-            if(*o_gog_enabled) {
++            if (aao::runnerDisplay(&lpDD)) {  // AAO: a development run (instrumentation.h) may bring its own display
++            } else if(*o_gog_enabled) {
+                 fake_DirectDrawCreate(lpGUID, &lpDD, NULL);
+             } else {
+                 DirectDrawCreate(lpGUID, &lpDD, NULL);
+@@ -116,7 +118,8 @@ namespace dk2 {
+             ++g_ge_ddraw_device_count;
+             return TRUE;
+         };
+-        if(*o_gog_enabled) {
++        if (aao::runnerDisplays(lpCallback, NULL)) {
++        } else if(*o_gog_enabled) {
+             fake_DirectDrawEnumerateA(lpCallback, NULL);
+         } else {
+             DirectDrawEnumerateA(lpCallback, NULL);
+@@ -168,7 +171,8 @@ namespace dk2 {
+             window->dds_count++;
+             return TRUE;
+         };
+-        if(*o_gog_enabled) {
++        if (aao::runnerDisplays(lpCallback, window)) {
++        } else if(*o_gog_enabled) {
+             fake_DirectDrawEnumerateA(lpCallback, window);
+         } else {
+             DirectDrawEnumerateA(lpCallback, window);
+@@ -180,7 +184,8 @@ namespace dk2 {
+         LPDDENUMCALLBACKA lpCallback = [](LPGUID lpGuid, LPSTR lpDeviceDesc, LPSTR lpDeviceName, LPVOID lpContext) -> BOOL {
+             HWND hWindow = (HWND) lpContext;
+             LPDIRECTDRAW lpDD;
+-            if(*o_gog_enabled) {
++            if (aao::runnerDisplay(&lpDD)) {
++            } else if(*o_gog_enabled) {
+                 fake_DirectDrawCreate(lpGuid, &lpDD, NULL);
+             } else {
+                 DirectDrawCreate(lpGuid, &lpDD, NULL);
+@@ -216,7 +221,8 @@ namespace dk2 {
+             ++g_ge_dd_index;
+             return TRUE;
+         };
+-        if(*o_gog_enabled) {
++        if (aao::runnerDisplays(lpCallback, getHWindow())) {
++        } else if(*o_gog_enabled) {
+             fake_DirectDrawEnumerateA(lpCallback, getHWindow());
+         } else {
+             DirectDrawEnumerateA(lpCallback, getHWindow());
+@@ -325,7 +331,7 @@ namespace dk2 {
+         if (!g_hBullfrogWindow)
+             HWindow = getHWindow();
+         g_hWnd = HWindow;
+-        ShowWindow(HWindow, 5);
++        if (!aao::runnerUnseen()) ShowWindow(HWindow, 5);  // AAO: a development run may keep its window hidden
+         if (g_hWnd) {
+             MSG msg;
+             while (PeekMessageA(&msg, NULL, 0, 0, 1u)) {
+diff --git a/src/dk2/engine/window_functions.cpp b/src/dk2/engine/window_functions.cpp
+index 3503a45..09d8895 100644
+--- a/src/dk2/engine/window_functions.cpp
++++ b/src/dk2/engine/window_functions.cpp
+@@ -10,6 +10,7 @@
+ #include "game_engine.h"
+ #include "gog_exports.h"
+ #include "gog_patch.h"
++#include "instrumentation.h"
+ 
+ 
+ dk2::MyDdSurfaceEx zeroSurf() {
+@@ -123,7 +124,9 @@ unsigned int dk2::InputSurf::isSurfaceFlag() {
+ 
+ int *__cdecl dk2::ge_createDirectDrawObject(int *pstatus, GUID *lpGUID, LPDIRECTDRAW *lplpDD) {
+     HRESULT hresult;
+-    if(*o_gog_enabled) {
++    if (aao::runnerDisplay(lplpDD)) {  // AAO: a development run (instrumentation.h) may bring its own display
++        hresult = DD_OK;
++    } else if(*o_gog_enabled) {
+         hresult = fake_DirectDrawCreate(lpGUID, lplpDD, NULL);
+     } else {
+         hresult = DirectDrawCreate(lpGUID, lplpDD, NULL);
 diff --git a/src/dk2/gui/button_render.cpp b/src/dk2/gui/button_render.cpp
 index 92d3732..899e49e 100644
 --- a/src/dk2/gui/button_render.cpp
@@ -1077,19 +1382,91 @@ index 30b0072..a3628b3 100644
      renderer.destructor();
  }
  
+diff --git a/src/main.cpp b/src/main.cpp
+index 499b630..066d249 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -15,6 +15,7 @@
+ #include "dk2/resources/DirIter.h"
+ #include "patches/flame_main.h"
+ #include "tools/bug_hunter.h"
++#include "instrumentation.h"
+ 
+ namespace dk2 {
+ 
+@@ -62,7 +63,11 @@ bool dk2::dk2_main2() {
+             }
+             return false;
+         }
+-        if ( MyResources_instance.gameCfg.f124 ) {
++        aao::runnerMoment("components");
++        // AAO: a development run (instrumentation.h) may have set its match up here; it then needs no front end
++        const aao::RunStart run = aao::runnerStart(CFrontEndComponent_instance);
++        if ( run != aao::RunStart::Native ) {
++        } else if ( MyResources_instance.gameCfg.f124 ) {
+             MyResources_instance.gameCfg.useFe_playMode = 1;
+             MyResources_instance.gameCfg.useFe_unkTy = 3;
+         } else if ( MyResources_instance.gameCfg.f128 == 1 ) {
+@@ -84,7 +89,7 @@ bool dk2::dk2_main2() {
+         }
+         // hook::ALL_READY_TO_START
+         patch::screen_resolution::patchGameWindowResolution();
+-        CComponent *cur = &CGameComponent_instance;
++        CComponent *cur = run != aao::RunStart::Refused ? &CGameComponent_instance : nullptr;
+         while (cur != nullptr) {
+             if (!cur->v_handle()) break;
+             CComponent *next = cur->v_mainGuiLoop();
+@@ -155,6 +160,7 @@ bool dk2::dk2_main1(int argc, LPCSTR *argv) {
+         fs_DirIter_destroy(&status_2, &dirIter);
+     }
+     MyResources_instance.readOrCreate();
++    aao::runnerMoment("settings");
+     if (!parse_command_line(argc, argv)) {
+         if(patch::print_game_start_errors::enabled) {
+             patch::log::err("failed to parse command line");
+@@ -168,6 +174,7 @@ bool dk2::dk2_main1(int argc, LPCSTR *argv) {
+         return false;
+     }
+ 
++    aao::runnerMoment("fonts");
+     patch::null_surf_fix::init();
+ 
+     bool useDefaultWindowName = true;
+@@ -198,6 +205,7 @@ bool dk2::dk2_main1(int argc, LPCSTR *argv) {
+     }
+     bool success = false;
+     if(MyWindow_instance.init()) {
++        aao::runnerMoment("window");
+         if(dk2_main2()) {
+             success = true;
+         } else {
+@@ -220,9 +228,11 @@ int __cdecl dk2::dk2_main(int argc, LPCSTR *argv) {
+     bug_hunter::displayCrash();
+     uint32_t try_level = 0;
+     MyMutex mutex;
+-    mutex.constructor("DKII MUTEX");
++    mutex.constructor(aao::runnerInstance("DKII MUTEX"));  // AAO: the native name unless a development run asks
+     if (!mutex.alredyExists) {
++        aao::runnerMoment("program");
+         patch::flameInit(argc, argv);
++        aao::runnerMoment("flame");
+         bool result = dk2_main1(argc, argv);
+         patch::flameCleanup();
+         if(!result) {
 diff --git a/src/patches/flame_main.cpp b/src/patches/flame_main.cpp
-index 32e6358..33b9410 100644
+index 32e6358..72d7e62 100644
 --- a/src/patches/flame_main.cpp
 +++ b/src/patches/flame_main.cpp
-@@ -29,6 +29,7 @@
+@@ -29,6 +29,8 @@
  #include "patches/welcome_window/welcome_window.h"
  #include "patches/wine_support.h"
  #include "dk2_functions.h"
 +#include "ai_diagnostics.h"
++#include "instrumentation.h"
  
  
  flame_config::define_flame_option<bool> o_console(
-@@ -89,6 +90,7 @@ void patch::flameInit(int argc, const char **argv) {
+@@ -89,6 +91,7 @@ void patch::flameInit(int argc, const char **argv) {
          }
          flame_config::load(config);
      }
@@ -1097,7 +1474,16 @@ index 32e6358..33b9410 100644
  
      auto skipLauncher = flame_config::get_cmdl_option(o_skip_launcher.path);
      if(skipLauncher.ty != flame_config::VT_Boolean || !skipLauncher.bool_value) {
-@@ -133,6 +135,7 @@ void patch::flameInit(int argc, const char **argv) {
+@@ -111,7 +114,7 @@ void patch::flameInit(int argc, const char **argv) {
+ 
+     if (*o_single_core) {
+         HANDLE hProc = GetCurrentProcess();
+-        SetProcessAffinityMask(hProc, 1);
++        SetProcessAffinityMask(hProc, aao::runnerProcessors(1));  // AAO: a development run may name another one
+     }
+     if(o_windowed.get()) {
+         o_gog_enabled.set_tmp(false);  // gog is incompatible with windowed mode
+@@ -133,6 +136,7 @@ void patch::flameInit(int argc, const char **argv) {
  }
  
  void patch::flameCleanup() {
@@ -1248,7 +1634,7 @@ index 85561d0..9931e91 100644
      if(window_size.x != 0 && window_size.y != 0) {
          SetWindowPos(hWnd, NULL, 0, 0, window_size.x, window_size.y, SWP_NOMOVE | SWP_NOZORDER);
 diff --git a/src/replace_globals.txt b/src/replace_globals.txt
-index b71da0e..195af7d 100644
+index b71da0e..894deca 100644
 --- a/src/replace_globals.txt
 +++ b/src/replace_globals.txt
 @@ -1,4 +1,5 @@
@@ -1265,15 +1651,38 @@ index b71da0e..195af7d 100644
  0043E0F0 MySurface *CBridge::loadPng(const char *)
  0043E320 void CBridge::sub_43E320(uint32_t, uint32_t, MyTerrainDataObj *, CEngineStaticMeshDataArrays *)
  00443610 void CBridge::sub_443610(int, uint32_t, MyMapElement *, MyTerrainDataObj *, CEngineStaticMeshDataArrays *)
-@@ -72,6 +74,7 @@
+@@ -35,6 +37,9 @@
+ # CMap
+ 00450770 uint32_t CMap::attachToRoom(int, int, uint16_t, int16_t, int, int)
+ 
++# MyMapElement
++004539B0 BOOL MyMapElement::sub_4539B0(char, uint16_t, int)
++
+ # CCreature
+ 0045A8B0 void CCreature::updateIsAttackable()
+ 0048E6A0 BOOL CCreature::_belongsTo(int16_t)
+@@ -71,7 +76,20 @@
+ 00506B50 BOOL MyManufactureList::testManufactureCompleted(uint16_t)
  00506B70 int MyManufactureList::getPercentCompleted(uint16_t)
  
++# MyTaskStack
++00507E40 int MyTaskStack::getTaskByListHeadIdx(uint8_t, char *)
++00507BB0 int MyTaskStack::fun_507BB0(char, uint16_t *, uint16_t *)
++004CD000 int __cdecl MyGlobNav_workWithTriangles1(int, int, int *)
++004CD490 int __cdecl MyGlobNav_workWithTriangles2(int, int, int *)
++004CFFD0 BOOL __cdecl sub_4CFFD0(int *, int, int, int, int)
++00507A30 int resetSceneObjectCount()
++0045A000 BOOL CState::leavingDungeon_195_45A000()
++0047B590 BOOL __thiscall StateGroup_cpp_47B590(CState *)
++004E5650 char CRoom::sub_4E5650(uint16_t)
++00508200 int MyTaskStack::fun_508200(uint8_t, uint16_t *, uint16_t *)
++
  # CWorld
 +005090C0 uint32_t CWorld::fun_5090C0(int *)
  00509340 BOOL CWorld::checkAllowObjectToDrop_509340(int, int, uint16_t, int)
  0050FD10 int CWorld::saveToFile(const char *)
  0050FD70 int CWorld::loadFromFile(const char *)
-@@ -81,6 +84,9 @@
+@@ -81,6 +99,9 @@
  # GameActionCtxArr
  00521F70 int GameActionCtxArr::tryPopCtx(GameActionCtx *)
  
@@ -1283,7 +1692,7 @@ index b71da0e..195af7d 100644
  # CNetworkCommunication
  00522FA0 BOOL CNetworkCommunication::collectActions(GameActionCtx *)
  005239E0 int CNetworkCommunication::uploadMapInit(int)
-@@ -365,6 +371,7 @@
+@@ -365,6 +386,7 @@
  00593F50 int SurfHashList2::_probablySort()
  
  # CPCEngineInterface
@@ -1291,6 +1700,28 @@ index b71da0e..195af7d 100644
  0059D7F0 int CPCEngineInterface::drawScene()
  0059D900 int CPCEngineInterface::init3d()
  
+diff --git a/src/tools/bug_hunter.cpp b/src/tools/bug_hunter.cpp
+index 252db33..0d4cd81 100644
+--- a/src/tools/bug_hunter.cpp
++++ b/src/tools/bug_hunter.cpp
+@@ -25,6 +25,7 @@
+ #include <codecvt>
+ 
+ #include "console.h"
++#include "instrumentation.h"
+ #include "flame_config.h"
+ #include "sha1.hpp"
+ #include "tools/bug_hunter/MyFpoFun.h"
+@@ -566,7 +567,8 @@ LONG WINAPI TopLevelExceptionFilter(_In_ struct _EXCEPTION_POINTERS *ExceptionIn
+ 
+     char exeFile[MAX_PATH];
+     GetModuleFileNameA(NULL, exeFile, MAX_PATH);
+-    ShellExecuteA(NULL, "open", exeFile, "-display_crash_message", NULL, SW_SHOWDEFAULT);
++    // AAO: a development run that shows nothing (instrumentation.h) leaves the report file and no notice on the screen
++    if (!aao::runnerUnseen()) ShellExecuteA(NULL, "open", exeFile, "-display_crash_message", NULL, SW_SHOWDEFAULT);
+ 
+     for(auto &ts : states) ts.resume();
+     return g_prev(ExceptionInfo);
 diff --git a/src/tools/flame_config.cpp b/src/tools/flame_config.cpp
 index 795f94c..1bd1eb0 100644
 --- a/src/tools/flame_config.cpp
@@ -1327,3 +1758,32 @@ index 795f94c..1bd1eb0 100644
          return toml::format<toml_type_config>(copy);
      } catch (const ::toml::exception &e) {
          std::cout << "failed to format config: " << e.what() << std::endl;
+diff --git a/tools/flame_loader/main.cpp b/tools/flame_loader/main.cpp
+index df9cfb8..4366ad9 100644
+--- a/tools/flame_loader/main.cpp
++++ b/tools/flame_loader/main.cpp
+@@ -39,8 +39,15 @@ public:
+         close();
+     }
+ 
++    // AAO: a program that was started hidden shows no progress either
++    static bool startedHidden() {
++        STARTUPINFOA start = {sizeof(STARTUPINFOA)};
++        GetStartupInfoA(&start);
++        return (start.dwFlags & STARTF_USESHOWWINDOW) && start.wShowWindow == SW_HIDE;
++    }
++
+     bool create(const std::string &title) {
+-        if(hWnd) return false;
++        if(hWnd || startedHidden()) return false;
+         WNDCLASSEX wcex;
+         wcex.cbSize = sizeof(WNDCLASSEX);
+         wcex.style = CS_HREDRAW | CS_VREDRAW;
+@@ -104,6 +111,7 @@ public:
+     }
+ 
+     int close() {
++        if(!hWnd) return 0;  // AAO: there is none in a program started hidden, and the loop below would wait for ever
+         SendMessage(hwndPB, PBM_SETPOS, Progress_MAX_VALUE, 0);
+         peekAll();
+         SleepEx(10, FALSE);

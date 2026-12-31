@@ -78,6 +78,14 @@ original machine code.
 - **Floor and rim.** Only the tiles whose eight neighbours belong to the same Pit are fighting floor (`00454110`): a
   5 × 5 Pit has a floor of 3 × 3. A creature dropped on the floor becomes a fighter (`00457A70`: state flag `0x8000`,
   state `0x8B`), one dropped on the rim a spectator (`0x8E`). Status: Verified statically.
+- **The floor is enclosed.** The floor tiles carry navigation bit 4 (`004EFEE6`), the rim's do not. The step test
+  `004C8BD0` refuses a step across that border unless the walk has the permission `006EC9D8` (`004C8CE0`). A worker's walk
+  to an unconscious creature and home with it does not ask for it; the walk that takes a captive into a Prison does. An Imp
+  dropped on the floor therefore stays there. Status: Verified statically; that such Imps stay was also seen in match
+  records.
+- **Knocked out on the floor.** Some 10 ticks after the fall the knocked-out state (`004599D0`) lets the creature sink,
+  chooses a random tile of the Pit outside the floor (`004E8430`) and raises it there (`00459A7A`), where Imps can fetch
+  it. Status: Verified statically.
 - **How a fighter gets its opponent.** `00457B40` asks `004D8100`: among the conscious fighters on the floor below
   level 8 (stock value at `006F2976`) it takes an enemy first, otherwise any other, always the nearest by straight
   distance. There is no radius, no line-of-sight test, no test of melee or ranged and none whether that fighter already
@@ -364,8 +372,14 @@ Status: Verified statically. **Inference:** `+0xF1 & 6` means "landed". **Open:*
 - **State group table.** `g_stateGroups` (`00699688`, 64-byte entries, job class at `+0x3C`) is filled by a runtime
   initialiser (`00479930` onward), not by static data.
 
-Status: Verified statically. **Open:** the time between a cast and the first recruit walk; the fight radius byte
-`006F2963`.
+- **The flag and the bit work alone.** With a call standing where no creature could walk to, no creature had the bit, and
+  yet none was paid at a payday and no hunger anger grew. After a call some fighters kept the bit: `004BDFC0` passes over
+  a creature whose `+0x3CB` is set, and the Combat Pit sets it for the keeper's own fighters. They were not paid at the
+  next payday either. The hunger debt went on growing under the call. Status: Observed at runtime. **Open:** what fills
+  the anger buckets 0 and 3, which went on growing under a call.
+
+Status: Verified statically, the last point Observed at runtime. **Open:** the time between a cast and the first recruit
+walk; the fight radius byte `006F2963`.
 
 ### 2.4 The force of the native offence
 
@@ -646,6 +660,10 @@ otherwise. Status: Verified statically. **Open:** the play mode value at map loa
 - **Slot binder `0050C800`.** For each player above 3 it reads `gameCfg.aiType[number − 3]`: 9 calls `initAsNoPlayer`,
   `0xFF` (a human seat) is skipped, any other value calls `initAsAiPlayer` (`004BB800`) and then `setAiLevel(aiType)`
   (`004BB850`, then `004F8C60`, which applies the profile preset). **Player 3 is never turned on.**
+- **An empty seat.** Personality 9 destroys the seat's Heart in the seat's own name (`0050CBC9`–`0050CBE0`, `004DA200`). The defeat then hands
+  every room but the Heart and the special map rooms (types 18 to 23) to the neutral player (`004DAA10`), kills the seat's workers
+  and sends its other creatures away. Status: Verified statically; the neutral rooms, Portals included, and the defeat of the seat
+  Observed at runtime on three maps with four Hearts.
 - **`initAsAiPlayer` `004BB800`** returns at once when `+0x1101` is null; otherwise it sets `computerPlayerOn` = 1 and
   jumps to `004F8360`, which clears the computer player's task and planning state (`flags &= 0xC3C00001`).
 - **Per-player tick `004B9EC0`** tests `computerPlayerOn` at `004B9FA9` and calls the computer player's tick at `004B9FCF` for any player with
@@ -868,7 +886,16 @@ These are facts of the Flame integration platform, not of the EXE, found while i
 | Address | Function | Status | Description |
 |---|---|---|---|
 | `005090E4` | `005090C0` (`CWorld` vtable `+0x20C`: is the tile under a position solid) | Verified statically; crash Observed at runtime | Reads the map's navigation byte at `y × stride + x` without testing the position. An effect spawns a child beyond the map edge (`CEffect::fun_434E80`, `004352A6`), here on row −1, and the read faults when the memory before the array is not mapped (`C0000005`). **A defect of the original game**, independent of the AI. AAO's Flame patch replaces the function: outside the map the tile is solid; inside, the answer is the original one, checked against the machine code by AAO's equivalence test ([source](../../src/engine_guards.h)). The siblings `00509100` and `00509160` read the same array without a test and are unchanged; no crash there has been seen. |
-| `0047B5FD` | torture state tick `0047B590` | Crash Observed at runtime; cause **Inference** | `C0000005` reading a NULL room in the room-owner compare (3.4); the caller chain is the creature state tick inside `CWorld::tick`, not the computer player. The creature was the keeper's own Vampire standing in state 131 in its own Torture Chamber, losing about 2.6 health per tick, its health running out at about the crash tick. **Inference:** the room link was cleared inside the damage call when the Vampire's health ran out (death or resurrection). How an own creature entered torture is not mapped; the earlier AAO line in which it occurred dropped creatures by hand. |
+| `00507E4A` | `00507E40` (`MyTaskStack::getTaskByListHeadIdx`: a copy of the first task of a list) | Verified statically; crash Observed at runtime | The sibling of `00508200` below. A worker looking for something to dig (`00469AF0`) or to reach (`0046C720`) asks the task list of its player without testing it. The heroes and the neutral player have none (the player set-up leaves the numbers 1 and 2 out, `004B87B5`): `C0000005` on TrapTime. **A defect of the original game.** AAO replaces the function: no list, no task (0, which both callers take for "nothing to do"); with a list the answer is the original's, checked against the machine code by AAO's equivalence test ([source](../../src/engine_guards.h)). Status of the correction in play: Not yet observed. |
+| in `00507BB0` | `00507BB0` (`MyTaskStack::fun_507BB0`: a new task of a list for a tile) | Verified statically; crash Observed at runtime | The third function by which a worker first touches the task list of its player, beside `00507E40` above and `00508200` below; the heroes and the neutral player have no list (`C0000005` on TrapTime). **A defect of the original game.** AAO replaces the function: no list, no task (0, on which the workers' searches give up); with a list the answer and the list are the original's, checked against the machine code ([source](../../src/engine_guards.h)). Status of the correction in play: Not yet observed. |
+| `004B4A6D`, `004B4C5C` | first use of a thing made without a tag; cause in `00507A30` (`resetSceneObjectCount`) | Verified statically; crash Observed at runtime | Things have the tags 1 to 0xFFE; the search for a free tag (`00507850`) passes 0xFFF over, but the count of free tags (`006A4818`) starts at 0xFFF, one too high. Every maker of a thing asks the count and makes none at 0. With the last tag taken it still says 1: the next thing gets no tag and no place in the table, and its first use faults. Seen on a map with very many things. **A defect of the original game.** AAO starts the count at 0xFFE, so the makers' own refusal comes in time. What each caller does with a refused thing was not read. Status of the correction in play: Not yet observed. |
+| `004CD858`, `004CCFC2` | `004CD000` and `004CD490` (the way over the navigation's triangles, best first) | Verified statically; crash Observed at runtime | The open list has 1,024 places (`006EB9A0`). When it is full the original writes two debug files and goes on beyond the end, over its own count of the list (`006EC9B4`). **A defect of the original game**, seen on a large custom map. AAO replaces both with a list that has a place for every triangle and enters none twice; while 1,024 places are enough, the answer, the way and every mark left behind are the original's, checked against the machine code ([source](../../src/engine_guards.h)). Status of the correction in play: Not yet observed. |
+| `004D0084` | `004CFFD0` (where a line crosses a segment, in fixed point) | Verified statically; crash Observed at runtime | Divides 64 by 32 bits; the processor refuses a quotient beyond 32 bits (integer overflow) for nearly parallel lines. **A defect of the original game**, seen on a custom map. The original itself takes only a quotient within -0x4000 to 0x4000, so AAO's replacement answers "no crossing" for one that does not fit; every other answer is the original's, checked against the machine code. Status of the correction in play: Not yet observed. |
+| `0045A059` | `0045A000` (`CState::leavingDungeon_195`) | Verified statically; crash Observed at runtime | A creature on a Portal of its own, or with the leaving flag, walks on to the middle of the room it stands in. With the flag on a tile without a room the original reads through a null pointer. **A defect of the original game**, seen on a custom map and reported by players. AAO replaces the function: without a room the answer is that of a walk that cannot begin, and the creature chooses again. Status of the correction in play: Not yet observed. |
+| `0047B5FD` | torture state tick `0047B590` | Crash Observed at runtime; cause **Inference** | AAO now replaces the function: a creature that belongs to no room any more is treated as one in another player's room, and with a room the tick is the original's, checked against the machine code; not yet observed in play. The crash: `C0000005` reading a NULL room in the room-owner compare (3.4); the caller chain is the creature state tick inside `CWorld::tick`, not the computer player. The creature was the keeper's own Vampire standing in state 131 in its own Torture Chamber, losing about 2.6 health per tick, its health running out at about the crash tick. **Inference:** the room link was cleared inside the damage call when the Vampire's health ran out (death or resurrection). How an own creature entered torture is not mapped; the earlier AAO line in which it occurred dropped creatures by hand. |
+| `00508210` | `00508200` (`MyTaskStack::fun_508200`: the task a list of a keeper's tasks names for a tile) | Verified statically; crash Observed at runtime | Reads the list's count at `this + list × 2 + 0x4678` without testing `this`. The Imps' search for work (`00468D10`) asks the task list of the worker's owner, and a worker of a player without one (the heroes' Dwarfs on Onslaught) passes a null pointer (`C0000005`). **A defect of the original game**, also reported as Flame issues 1 and 117. AAO replaces the function: without a task list the answer is 0, as for an empty list; with one the answer is the original's, checked against the machine code by AAO's equivalence test ([source](../../src/engine_guards.h)). |
+| `004539B7` | `004539B0` (`MyMapElement::sub_4539B0`: is the tile a tile of a room of a given type on a given player's land, or on an ally's) | Verified statically; crash Observed at runtime | Reads the tile's owner word at `this + 8` without testing `this`. The furniture of a room (`004F00F0`) asks it for the tiles two beside a room tile and tests no bound, so a room in the map's second row or column passes a tile outside the map's tile table; the read faults when no memory is mapped there (`C0000005` while the level loads, on a custom map with rooms at its edge). **A defect of the original game.** AAO replaces the function: a tile outside the table is no room tile; inside the table the answer is the original's, checked against the machine code by AAO's equivalence test ([source](../../src/engine_guards.h)). Status of the correction in play: Not yet observed. |
+| `00439BF1` | a dig order for a tile outside the map | Crash Observed at runtime; cause Verified in AAO's code | **A defect of AAO (0.9.7.1 to 0.9.8.1), not of the original.** The room expansion `004FBE00` takes the tiles of the least and the greatest x + y as a room's corners; for a room that is not a rectangle they can span nothing, and the planned rectangle is 0 wide or high ([entry](construction.md#004fbe00--room-expansion)). AAO's storage recovery cut such a plan and marked a tile far outside the map. Corrected: with AAO's plot rules or storage recovery such a room is measured by all its tiles. |
 | `00591520` | `CEngineSurfaceScaler::convertCopyFrom` (`005914E0`) | Crash Observed at runtime | With the engine released (5.8) while an inactive match kept ticking, a Workshop effect created a dynamic mesh through `CPCEngineInterface::createCPhysicalThing` (`0059D380`); its texture was not cached, so Flame's `MyCESurfHandle::loadPrescaled` called `convertCopyFrom`, which read through the cleared scaler surface (`mov edx,[ecx]`, `ecx = [00792D49] = 0`). Occurred in AAO's background execution mode; the native network-game path shares the latent risk (not observed). |
 
 ### 5.11 Keeper statistics: Heart health, territory and colour
@@ -947,9 +974,27 @@ second). **Open:** other maps and longer matches; network play, which has its ow
 - The 3D front end is a level of its own (play mode 5, `FrontEnd3DLevel`). Its menus change at the end of a camera
   flight (`g_pathAnimationEndSwitch`); in a window that is neither active nor drawn the flight was not seen to end, and
   the lobby could be entered all the same.
+  - The menu's tick executes the pending change only once the camera has left its path mode (`CCamera +0xDA8` not
+    18), and an inactive window draws no frame (`0059D760`). **Inference:** the camera follows its path in the
+    drawing step; the camera's own code was not read.
+  - Entering the lobby in the middle of the flight, half a second after the front end began, gave matches identical
+    record by record to those entered ten seconds later (eight fixed-seed matches).
+- What the lobby itself needs of the front end is small: the window objects, `00542570` (the map list with every map's
+  header, the lists of rooms, spells, doors, traps and creatures, the stored level settings) and `00538AC0`. The art,
+  the title and the level serve the screen. Status: Verified statically; not run.
+- Button action 21 opens the lobby with a map drawn at random (`0053EF60`: the map's Skirmish flag and two players or
+  more) and reads its settings at once. `CFrontEndComponent::loadLevel_data` (`00541AA0`) reads a map's own rules,
+  `<map>Globals.kld`, into the world's tables, which are allocated with a level (`0051E2C0`); without that file it
+  leaves them alone. Status: Verified statically.
+- At every start the choice of the front end measures the processor's speed (`MyWindow::getCpuSpeed`, `00559790`) in
+  two busy loops of 500 ms. Status: Verified statically.
+- The game makes its window anew after a return of the activation: a deactivation sets a flag, and the next
+  activation requests the re-creation (`callActivateCallbacks`, `recreateRequest`; `CWindowTest::create` runs again).
+  Code that sets the window's activation flag at creation therefore acts at every return of the focus.
 
-Status: Verified statically (Flame's C++ of the front end, and the EXE) and at runtime by AAO's automated match runner
-(matches started through these two entries on maps of two and three keepers).
+Status: Verified statically (Flame's C++ of the front end and of the window code, and the EXE) and at runtime by AAO's
+automated match runner (matches started through these two entries on maps of two and three keepers; the window's
+re-creation seen in a watched match). The camera inference is labelled above.
 
 ---
 
@@ -1105,6 +1150,12 @@ flag (`+0x43D` bit `0x80`); of the rooms without it, only the Portal (3), the Du
 room of the keeper, the gate included; the original Master Keeper is not affected on Onslaught because the Portal it
 schedules is nearest to its Heart. Status: Verified statically (data and code); Observed at runtime in AAO's match logs.
 Details: [engine-mechanics-world.md](engine-mechanics-world.md).
+
+A special room's tiles and the Imps. On Hopping a keeper's creatures walk over the three tiles of a `Hero Gate [ 3x1 ]`
+(terrain 37, room type 23) into the fort behind it, and for the rest of the match no Imp claims the gate's tiles or the
+floor behind them, although Imps are idle; the fort's mirror image was claimed by the other keeper through its door.
+Status: Observed at runtime (one match log, with the map's file). That no player can own a special room's tile is an
+Inference: the engine's claim test was not read.
 
 ---
 

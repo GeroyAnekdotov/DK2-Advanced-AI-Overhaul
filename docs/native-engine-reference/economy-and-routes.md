@@ -37,8 +37,10 @@ Further sections: [the gold cycle](#the-gold-cycle), [terrain data and the gold 
 Verified statically in the listings and in AAO's reconstructions, and observed in AAO's match logs for both the AAO
 keeper and the stock computer player.
 
-- **The dig list.** Every dig task of a keeper is in task list 2 of its player's task stack: room plots, routes and
-  gold alike. The engine's task stack has 500 entries.
+- **The dig lists.** The dig action sorts a mark by its terrain: a tile whose terrain holds gold (the terrain's word
+  `+0x185` is not 0) goes into task list 2 of the player's task stack, every other tile, of a room plot or a route
+  alike, into task list 1 (`00512D20`; Verified statically, see [engine mechanics](engine-mechanics-world.md#57-how-an-imp-rescues-an-unconscious-creature)).
+  The engine's task stack has 500 entries. "The dig list" below is list 2, the gold marks.
 - **Two starts of a gold dig, both only with an empty dig list.**
   - The tick `00500C20` (Flame's C++ of the original) in task phases 0 and 4: while the player's money is below the
     profile's gold search threshold (Flame: `tendancyMoney`) and task list 2 is empty, it calls the gold search
@@ -129,9 +131,10 @@ selection `004F93B0` excludes the bridge types 8, 17 and 22, so a bridge is neve
   does not look at the room type, so it applies to every room tile the keeper places. Verified statically; not
   observed in a match (no record of free tiles).
 - The game's map variable files list each bridge's availability per keeper: on most stock Skirmish maps both bridges
-  are research items; Islands has the Wooden Bridge to research and the Stone Bridge from the start; Warrens has no
-  Wooden Bridge and the Stone Bridge from the start; Alcatraz and Hopping list no bridge at all (prohibited). The
-  runtime availability decides. Verified statically (data files).
+  are available from the start; Alcatraz and Hopping list no bridge at all (not available). What the file's values
+  become in a Skirmish is in
+  [Availability in a Skirmish](engine-mechanics-world.md#availability-in-a-skirmish-and-the-research-order). The runtime
+  availability decides. Verified statically (data files).
 
 ---
 
@@ -176,6 +179,9 @@ No random draw.
 - Create Gold is cast at the Heart tile + (1,1) (`004FD619`..`004FD64E`). Also recorded by Netherhold as DK2-031; see
   [its record](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/functions/004FD590.md)
   for its account of the consequence, which AAO has not verified.
+  Observed in AAO's matches on one map: no such cast brought gold, while casts on the keeper's own floor without a room,
+  which the cast test `004BB8A0` accepts, did. The engine's rule for the target is **Open**. AAO's `[spells] create_gold`
+  casts there and leaves the native cast out.
 - The deposit index is a byte used without a bound against a table of four entries; an index above 3 would read the
   fields behind the slots. In the native gold cycle the index is 0 whenever the search reads it, so the defect is
   latent there. Netherhold records the empty-slot case only.
@@ -503,6 +509,15 @@ target, or around an obstacle by following its wall.
 - **The wall-walk bit.** Bit 1 of `+0x00` is set at `00502420` when a wall walk starts and cleared only at `005027A1`,
   on reaching the walk's exit, which answers 1. After an answer 0 the bit therefore tells an open line (clear) from a
   wall walk that gave up (set). The route dig ends the task on either answer 0. Verified statically.
+- **Known defect: a search without an end.** The loop at `00502353`–`00502412`, which looks for the far side of an
+  obstacle, steps towards the target until it meets a tile that can be dug, is not solid, or is lava. It does not test
+  for having arrived, and at the target its step still moves by one tile. When the target itself is solid and
+  impenetrable (terrain flag `0x2`, no lava) and nothing on the line ends the loop earlier, it swings between the target
+  and the tile before it for ever, and the game stands still. Verified statically, and observed at runtime in the memory
+  of a hung game.
+- **How such a target arises.** The site search `005012A0` takes any solid tile with the diggable flag `0x8` for the end
+  of a room's passage. A gem tile carries both `0x8` and `0x2`, so a room planned from a room beside a gem seam can get a
+  passage that ends inside the seam. Verified statically; observed at runtime once.
 - **Runtime match.** In one of AAO's matches, the predicted straight-mode walk of a stock gold route from a Workshop at
   (41,6) to the target (47,9) matched every logged dig mark. Observed at runtime. The same straight-line walk was
   observed for the stock attack planner's tunnels: an attack route dug through the keeper's own reinforced walls on
@@ -513,6 +528,8 @@ target, or around an obstacle by following its wall.
 
 For the side choice, the wall walk's details and the walker's other branches, see Netherhold's records of this function
 and of `005027D0`; AAO has not verified them.
+
+**Known defect: a walk that never ends.** The search for the far side of an obstacle (`00502353`–`00502412`) ends on a tile that can be dug (`00453D10`), that is open (world slot `0x208`) or that is lava. It does not ask whether it has reached the target. When the target is solid and impenetrable, no tile on the line before it ends the search, and the tile (x, y + 1) behind it does not either, it goes back and forth between these two tiles and the game stands still. The game makes such targets itself: the site search `005012A0` lets a passage to a new room end in a gem seam, whose terrain has both the diggable and the impenetrable flag. Verified statically, in the memory image of a match that hung, and by running the original code on random ground. AAO follows the same steps before it calls the walker and gives such a passage up; every other walk is the original's.
 
 ### 005027D0 — Wall-following side chooser
 

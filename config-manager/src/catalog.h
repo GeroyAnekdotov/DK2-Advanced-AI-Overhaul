@@ -73,6 +73,10 @@ namespace aaocm {
         std::vector<std::string> choices; // display names of a number that is a choice (0..n-1), or of a choice entry
         int dependsOn = -1;      // the entry whose "off" makes this one inactive
         int item = 0;            // the creature or goal a table row belongs to
+        // One of the advanced AI features built for AAO - Hard (several tasks at once, Imp logistics, rooms one tile wide,
+        // the army sized by the defence, and the experiments of the same packages). Only My Keeper offers them for
+        // editing (offersAdvancedAi, install.h); in AAO - Easy and AAO - Normal they are not shown.
+        bool advancedAi = false;
     };
 
     const std::vector<PageInfo> &pages();

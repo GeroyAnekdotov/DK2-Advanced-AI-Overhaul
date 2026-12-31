@@ -27,8 +27,8 @@ import sys
 import zipfile
 from pathlib import Path
 
-PROFILES = ('Normal', 'Easy', 'MyKeeper')
-ART = ('aao_app_256', 'aao_app_64', 'aao_launch_64', 'aao_easy_64', 'aao_mykeeper_64')
+PROFILES = ('Normal', 'Easy', 'Hard', 'MyKeeper')
+ART = ('aao_app_256', 'aao_app_64', 'aao_launch_64', 'aao_easy_64', 'aao_hard_64', 'aao_mykeeper_64')
 CLAIMS = ('?tick@MyComputerPlayer@dk2@@', '?Button_addAiPlayer@dk2@@', '?lobbyMapWasChanged@CFrontEndComponent@dk2@@',
           '?fun_441B00@CBridge@dk2@@', '?handle138@GameActionHandler@dk2@@', 'createScrimishGame')
 results = []

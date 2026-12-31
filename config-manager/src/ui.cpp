@@ -10,6 +10,7 @@
 #include "import.h"
 #include "lang.h"
 #include "names.h"
+#include "requirements.h"
 #include "search.h"
 #include "textures.h"
 #include "theme.h"
@@ -99,7 +100,12 @@ namespace aaocm {
         ConfigDocument document;
         bool hasDefaults = false;
         ConfigDocument defaults;
+        // `supplied` is what the profile is compared with and reset to: its supplied default, or for My Keeper the values
+        // of its starting point (`defaults` holds the same as a file).
         std::array<Value, B::Count> current{}, saved{}, supplied{};
+        StartingPoint start;                      // My Keeper's; Original for every other profile
+        unsigned startChanged = 0;                // supplied settings of its profile that are others now
+        std::optional<std::array<Value, B::Count>> reference; // AAO - Normal's supplied values, for lists a capability needs
         std::vector<consistency::Finding> findings; // the logical checks of `current`, renewed at every frame
         std::vector<Problem> problems;
         bool dirty = false;
@@ -124,8 +130,14 @@ namespace aaocm {
         unsigned messageColor = theme::textDim;
         std::string checkerOutput;
         bool openProblems = false, openBackups = false, openAbout = false, openClose = false, openRestoreAll = false,
-             openOriginalAll = false, openCheckFailed = false, openExternal = false, openProfile = false,
-             openCopy = false;
+             openOriginalAll = false, openRestoreOfficial = false, openCheckFailed = false, openExternal = false, openProfile = false,
+             openCopy = false, openNeeds = false, openStops = false, openStart = false;
+        // The switch whose dialog is open, its value before, and what the dialog names.
+        EntryId askedId = B::Count;
+        Value askedBefore;
+        requirements::Plan askedPlan;
+        std::vector<EntryId> askedStops;
+        int startChoice = fromOriginal;
         unsigned pendingProfile = 0;
         unsigned copyTarget = 0; // the profile "Copy settings to profile" asks about
         bool setFailed = false; // a --set option named no entry
@@ -219,11 +231,26 @@ namespace aaocm {
             externalChange = false;
             pendingNumbers.clear();
             files = profileFiles(*install, profile);
+            if (fixedProfile()) search[0] = 0; // its settings are not listed
             std::string bytes, error;
             hasDefaults = readFile(files.defaults, bytes, error);
             defaults = ConfigDocument::fromBytes(hasDefaults ? bytes : std::string());
+            start = profile == myKeeper() ? readStartingPoint(*install) : StartingPoint{};
+            startChanged = changedSince(*install, start);
+            if (start.profile != fromOriginal) {
+                defaults = start.values;
+                hasDefaults = true;
+                bytes = defaults.toBytes(); // a missing file is made as its starting point, not as another keeper
+            }
             for (int i = 0; i < B::Count; ++i)
                 supplied[size_t(i)] = hasDefaults ? decode(EntryId(i), defaults.valueText(EntryId(i))) : Value{};
+            reference.reset();
+            if (std::string other; readFile(profileFiles(*install, aao::profiles::defaultProfile).defaults, other, error)) {
+                const ConfigDocument normal = ConfigDocument::fromBytes(other);
+                reference.emplace();
+                for (int i = 0; i < B::Count; ++i) (*reference)[size_t(i)] = decode(EntryId(i), normal.valueText(EntryId(i)));
+            }
+            error.clear();
             std::error_code code;
             // A release archive holds only the supplied defaults, so that extracting an update never
             // replaces the player's settings; a profile's own file is made from its default when it is first opened
@@ -246,6 +273,7 @@ namespace aaocm {
             problems = document.validate();
             dirty = false;
             loaded = true;
+            fixedState = fixedProfile() ? officialState(document, defaults) : OfficialState{};
             say(!problems.empty() ? std::string(lang::text("ui.status.loaded_rejected"))
                 : created         ? lang::format("ui.status.made_from_default", {toUtf8(files.active.filename().wstring())})
                                   : lang::format("ui.status.loaded", {toUtf8(files.active.filename().wstring())}),
@@ -259,6 +287,7 @@ namespace aaocm {
         }
 
         void setText(EntryId id, const std::string &text) {
+            if (fixedProfile()) return;
             if (!document.setValueText(id, text)) {
                 say(lang::format("ui.status.cannot_write_value", {text}), theme::red);
                 return;
@@ -320,7 +349,7 @@ namespace aaocm {
         // differs from the original Master Keeper.
         void markers(EntryId id) const {
             if (modified(id)) ui::dot(theme::orange, lang::text("ui.setting.unsaved_change"));
-            else if (changedFromDefault(id)) ui::dot(theme::gold, lang::text("ui.setting.differs_from_default"));
+            else if (changedFromDefault(id)) ui::dot(theme::gold, own("ui.setting.differs_from_default"));
             if (differsOriginal(id)) ui::dot(theme::original, lang::text("ui.setting.differs_from_original"));
         }
 
@@ -344,6 +373,7 @@ namespace aaocm {
         std::string plain(EntryId id, const Value &value) const {
             const SettingInfo &info = settingInfo(id);
             const ItemSpace space = itemSpace(id);
+            if (requirements::eliteCreature(id)) return lang::text(value.number ? "ui.value.on" : "ui.value.off");
             switch (shapeOf(id)) {
             case Shape::Switch: return lang::text(value.number ? "ui.value.on" : "ui.value.off");
             case Shape::Choice: {
@@ -376,20 +406,86 @@ namespace aaocm {
             return lang::format("ui.value.original", {originalMeaning(id)});
         }
 
-        // A setting whose switch is off has no effect.
+        // A detail whose feature is off, or one that another setting takes the place of: it rests, which is no mistake.
         bool inactive(const SettingInfo &info) const {
-            if (info.dependsOn < 0) return false;
-            const EntryId owner = EntryId(info.dependsOn);
-            if (shapeOf(owner) == Shape::Switch) return !on(owner);
-            const Value value = effective(owner);
-            return current[owner].native && !value.valid; // a value that is "not used" as Original
+            return requirements::featureOff(current, info.id) || requirements::replacedBy(current, info.id) != B::Count;
+        }
+
+        // Whether the edited profile offers a setting: the advanced AI features belong to My Keeper only. Hidden,
+        // they keep the values of the file.
+        bool offered(const SettingInfo &info) const { return !info.advancedAi || offersAdvancedAi(profile); }
+
+        // AAO - Hard: a description in place of its settings; nothing here changes them.
+        bool fixedProfile() const { return keepsItsStrategy(profile); }
+        OfficialState fixedState; // of the file as loaded
+        const OfficialState &official() const { return fixedState; }
+
+        // A text with the wording of My Keeper, whose reset returns to its starting point, where there is one.
+        const char *own(const char *key) const {
+            if (profile == myKeeper())
+                if (const std::string mine = std::string(key) + "_my_keeper"; lang::has(mine)) return lang::text(mine);
+            return lang::text(key);
+        }
+        std::string ownFormat(const char *key, std::initializer_list<std::string> values) const {
+            if (profile == myKeeper())
+                if (const std::string mine = std::string(key) + "_my_keeper"; lang::has(mine)) return lang::format(mine.c_str(), values);
+            return lang::format(key, values);
+        }
+        std::string startName(int from) const {
+            return from == fromOriginal ? std::string(lang::text("ui.start.original")) : profileLabel(unsigned(from));
+        }
+
+        // What a setting needs, as one text: "“A”, “B” or “C”".
+        static std::string needsText(const std::vector<requirements::Rule> &rules) {
+            std::string text;
+            for (const auto &rule : rules) text += (text.empty() ? "" : ", ") + requirements::describe(rule);
+            return text;
+        }
+        static bool changeable(EntryId id) { return !settingInfo(id).advancedAi; }
+        requirements::Plan planFor(EntryId id) const {
+            return requirements::plan(current, id, reference ? &*reference : nullptr,
+                                      offersAdvancedAi(profile) ? nullptr : &changeable);
+        }
+        // Everything a setting lacks: what the launcher would change, then what only the player can choose.
+        std::string idleText(EntryId id) const {
+            const requirements::Plan plan = planFor(id);
+            std::string names;
+            for (const auto &change : plan.changes)
+                names += (names.empty() ? "" : ", ") + lang::format("ui.needs.setting", {settingInfo(change.first).label});
+            if (!plan.open.empty()) names += (names.empty() ? "" : ", ") + needsText(plan.open);
+            return lang::format("ui.needs.row", {names});
+        }
+        void apply(EntryId id, const requirements::Plan &plan) {
+            std::string names;
+            for (const auto &[what, value] : plan.changes) {
+                set(what, value);
+                names += (names.empty() ? "" : ", ") + settingInfo(what).label;
+            }
+            if (!names.empty()) say(lang::format("ui.needs.done", {settingInfo(id).label, names}), theme::orange);
+        }
+
+        // A switch turned by the player. On, but it needs others: the launcher offers to turn them on. Off, and others stop
+        // working with it: the launcher names them. Nothing is changed without the player's word.
+        void switchTo(EntryId id, bool wanted) {
+            const auto before = current;
+            set(id, explicitValue(wanted ? 1 : 0));
+            askedId = id;
+            askedBefore = before[id];
+            if (wanted) {
+                if (requirements::working(current, id) || requirements::featureOff(current, id)) return;
+                if (id == B::ElEnabled) return; // its row says what is missing, and turns it on
+                askedPlan = planFor(id);
+                openNeeds = true;
+            } else if (askedStops = requirements::stopped(before, current, id); !askedStops.empty()) {
+                openStops = true;
+            }
         }
 
         // ---------------------------------------------------------------------------------------------------------
         // Saving.
 
         bool save() {
-            if (!loaded) return false;
+            if (!loaded || fixedProfile()) return false;
             if (!problems.empty()) {
                 say(lang::text("ui.status.not_saved_rejected"), theme::red);
                 openProblems = true;
@@ -470,7 +566,7 @@ namespace aaocm {
             ImGui::EndDisabled();
             if (hovered) ImGui::SetTooltip("%s", lang::text("ui.setting.restore_tooltip"));
             if (ImGui::BeginPopup("reset menu")) {
-                if (ImGui::MenuItem(lang::format("ui.setting.aao_default_value", {format(id, supplied[id])}).c_str(), nullptr,
+                if (ImGui::MenuItem(ownFormat("ui.setting.aao_default_value", {format(id, supplied[id])}).c_str(), nullptr,
                                     false, canDefault))
                     restoreDefault(id);
                 if (ImGui::MenuItem(lang::format("ui.setting.original_value", {format(id, Value{})}).c_str(), nullptr, false,
@@ -556,9 +652,23 @@ namespace aaocm {
             const bool native = current[id].native;
             if (native) ImGui::PushStyleColor(ImGuiCol_Text, theme::rgb(theme::original));
             if (ImGui::Checkbox((std::string(lang::text(value ? "ui.value.on" : "ui.value.off")) + "##switch").c_str(), &value))
-                set(id, explicitValue(value ? 1 : 0));
+                switchTo(id, value);
+            mark("switch:" + entryName(id));
             if (native) ImGui::PopStyleColor();
             if (native) ui::tag(lang::text("shared.original"), theme::original);
+        }
+
+        // An elite creature: on or off here, a number in the file. A number the file or the profile's defaults hold stays the
+        // creature's; otherwise it gets its place in the fixed order (requirements::eliteNumber).
+        void eliteControl(EntryId id) {
+            bool value = !current[id].native;
+            if (ImGui::Checkbox((std::string(lang::text(value ? "ui.value.on" : "ui.value.off")) + "##elite").c_str(), &value)) {
+                if (!value) setNative(id);
+                else if (!saved[id].native && saved[id].valid) set(id, saved[id]);
+                else if (!supplied[id].native && supplied[id].valid) set(id, supplied[id]);
+                else set(id, explicitValue(requirements::eliteNumber(current, id)));
+            }
+            mark("elite:" + entryName(id));
         }
 
         void countControl(EntryId id, const SettingInfo &info, float width) {
@@ -778,9 +888,10 @@ namespace aaocm {
             if (!current[id].valid) {
                 ui::text(lang::format("ui.setting.not_valid", {current[id].error}), theme::red);
                 ImGui::SameLine();
-                if (ImGui::SmallButton(lang::text("ui.setting.use_default"))) restoreDefault(id);
+                if (ImGui::SmallButton(own("ui.setting.use_default"))) restoreDefault(id);
                 return;
             }
+            if (requirements::eliteCreature(id)) return eliteControl(id);
             switch (shapeOf(id)) {
             case Shape::Switch: switchControl(id); break;
             case Shape::Choice: choiceControl(id, info, width); break;
@@ -803,7 +914,7 @@ namespace aaocm {
         std::string footer(const SettingInfo &info) const {
             const EntryId id = info.id;
             std::string text;
-            if (shapeOf(id) == Shape::Number && info.choices.empty()) {
+            if (shapeOf(id) == Shape::Number && info.choices.empty() && !requirements::eliteCreature(id)) {
                 const auto [minimum, maximum] = range(id);
                 text += (info.unit.empty()
                              ? lang::format("ui.footer.range", {std::to_string(minimum), std::to_string(maximum)})
@@ -815,7 +926,7 @@ namespace aaocm {
                                          {std::to_string(maximum), std::to_string(B::descriptors[id].maximum)}) +
                             " ";
             }
-            text += lang::format("ui.footer.original_and_default", {originalMeaning(id), format(id, supplied[id])});
+            text += ownFormat("ui.footer.original_and_default", {originalMeaning(id), format(id, supplied[id])});
             if (B::descriptors[id].kind == Kind::Profile || B::descriptors[id].kind == Kind::ProfileSwitch)
                 text += std::string(" ") + lang::text("ui.footer.profile_original");
             text += "\n" + lang::format("ui.footer.in_file", {B::descriptors[id].section, B::descriptors[id].key});
@@ -834,12 +945,17 @@ namespace aaocm {
 
         // The text shown where a filter leaves nothing.
         const char *nothingText() const {
-            return lang::text(filter == Filter::Original ? "ui.filter.nothing_original" : "ui.filter.nothing_defaults");
+            return own(filter == Filter::Original ? "ui.filter.nothing_original" : "ui.filter.nothing_defaults");
         }
 
         // Why a setting has no effect now, from the actual label of the setting it depends on.
         std::string inactiveText(const SettingInfo &info) const {
-            const EntryId owner = EntryId(info.dependsOn);
+            if (const EntryId by = requirements::replacedBy(current, info.id); by != B::Count)
+                return lang::format("ui.needs.replaced", {settingInfo(by).label});
+            // The outermost feature that is off.
+            EntryId owner = EntryId(info.dependsOn);
+            for (int up = info.dependsOn; up >= 0; up = settingInfo(EntryId(up)).dependsOn)
+                if (!requirements::askedFor(current, EntryId(up))) owner = EntryId(up);
             const std::string &label = settingInfo(owner).label;
             return lang::format(shapeOf(owner) == Shape::Switch ? "ui.setting.requires" : "ui.setting.inactive_original",
                                 {label});
@@ -866,6 +982,12 @@ namespace aaocm {
             ImGui::TableSetColumnIndex(0);
             const bool off = inactive(info);
             if (off) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.55f);
+            if (requirements::eliteCreature(id)) {
+                ui::picture(itemIcon(ItemSpace::Creatures, info.item), px(26),
+                            ui::fallbackLabel(itemDisplayName(ItemSpace::Creatures, info.item)));
+                eliteMark();
+                ImGui::SameLine();
+            }
             ImGui::AlignTextToFramePadding();
             const std::string &label = listed && !info.listLabel.empty() ? info.listLabel : info.label;
             ui::boldText(label, theme::text);
@@ -874,10 +996,29 @@ namespace aaocm {
             if (off) details += (details.empty() ? "" : "\n\n") + inactiveText(info);
             ui::tooltip(label, details.empty() ? info.summary : info.summary + "\n\n" + details, footer(info));
             markers(id);
+            // On, but without effect: told apart from a setting that works and from one that is simply off.
+            const bool asked = !current[id].native && requirements::askedFor(current, id);
+            const bool unchosen = asked && !off && requirements::nothingChosen(current, id);
+            const bool idle = asked && !off && !unchosen && shapeOf(id) == Shape::Switch && !requirements::working(current, id);
+            if (idle) {
+                ui::tag(lang::text("ui.needs.tag"), theme::red);
+                mark("idle:" + entryName(id));
+            }
             if (match && info.tier != Tier::Everyday)
                 ui::tag(lang::text(info.tier == Tier::Advanced ? "ui.search.tag_advanced" : "ui.search.tag_developer"),
                         info.tier == Tier::Advanced ? theme::textDim : theme::orange);
             if (!info.summary.empty()) ui::wrappedSmall(info.summary, theme::textDim);
+            if (idle) {
+                ui::wrappedSmall(idleText(id), theme::orange);
+                const requirements::Plan plan = planFor(id);
+                if (!plan.changes.empty() && ImGui::SmallButton(lang::text("ui.needs.fix"))) apply(id, plan);
+                if (!plan.changes.empty()) mark("fix:" + entryName(id));
+            } else if (unchosen) {
+                ui::wrappedSmall(lang::text("ui.elite.choose"), theme::gold);
+                mark("choose:" + entryName(id));
+            } else if (asked && off) {
+                ui::wrappedSmall(inactiveText(info), theme::textFaint);
+            }
             if (match) {
                 const std::string reason = matchReason(info, *match);
                 if (!reason.empty()) {
@@ -888,7 +1029,7 @@ namespace aaocm {
             ImGui::TableSetColumnIndex(1);
             control(info, std::max(px(200), ImGui::GetContentRegionAvail().x * 0.8f));
             if (changedFromDefault(id))
-                ui::wrappedSmall(lang::format("ui.setting.aao_default_value", {format(id, supplied[id])}), theme::textFaint);
+                ui::wrappedSmall(ownFormat("ui.setting.aao_default_value", {format(id, supplied[id])}), theme::textFaint);
             ImGui::TableSetColumnIndex(2);
             resetButton(id);
             if (off) ImGui::PopStyleVar();
@@ -947,7 +1088,7 @@ namespace aaocm {
                 ImGui::Spacing();
                 if (ImGui::SmallButton(lang::text("shared.original"))) setNative(id);
                 ImGui::SameLine();
-                if (ImGui::SmallButton(lang::text("shared.aao_default"))) restoreDefault(id);
+                if (ImGui::SmallButton(own("shared.aao_default"))) restoreDefault(id);
                 ImGui::SameLine();
                 if (ImGui::SmallButton(lang::text("ui.common.close"))) ImGui::CloseCurrentPopup();
                 ImGui::EndPopup();
@@ -961,7 +1102,7 @@ namespace aaocm {
         std::vector<const SettingInfo *> settingsOf(const GroupInfo &group, Tier tier) const {
             std::vector<const SettingInfo *> result;
             for (const auto &info : settings())
-                if (info.group == group.key && info.tier == tier) result.push_back(&info);
+                if (info.group == group.key && info.tier == tier && offered(info)) result.push_back(&info);
             return result;
         }
 
@@ -1686,6 +1827,41 @@ namespace aaocm {
             }
         }
 
+        // My Keeper's starting point and the button that chooses another.
+        void startingPointLine() {
+            ImGui::Spacing();
+            ImGui::AlignTextToFramePadding();
+            ui::text(lang::format("ui.start.label", {startName(start.profile)}), theme::text);
+            ImGui::SameLine();
+            if (ImGui::Button(lang::text("ui.start.button"))) ImGui::OpenPopup("start");
+            mark("start");
+            if (ImGui::BeginPopup("start")) {
+                const auto item = [&](int from, const char *name) {
+                    if (ImGui::MenuItem(startName(from).c_str(), nullptr, from == start.profile)) {
+                        startChoice = from;
+                        openStart = true;
+                    }
+                    mark(std::string("start:") + name);
+                };
+                item(fromOriginal, "ORIGINAL");
+                for (const unsigned p : startingProfiles()) item(int(p), aao::profiles::table[p].name);
+                ImGui::EndPopup();
+            }
+            if (startChanged)
+                ui::wrappedSmall(lang::format("ui.start.newer", {startName(start.profile), std::to_string(startChanged)}),
+                                 theme::orange);
+        }
+        void startFrom(int from) {
+            const TransferResult result = startMyKeeper(*install, from);
+            if (!result.ok) {
+                transferFailed(result, "ui.status.not_started");
+                return;
+            }
+            pendingNumbers.clear();
+            load();
+            say(lang::format(result.backup ? "ui.status.started_backup" : "ui.status.started", {startName(from)}), theme::green);
+        }
+
         void overviewLayout() {
             int changed = 0, original = 0, unsaved = 0, fromOriginal = 0;
             for (int i = 0; i < B::Count; ++i) {
@@ -1703,23 +1879,48 @@ namespace aaocm {
             ui::wrappedSmall(toUtf8(files.active.wstring()), theme::textFaint);
             ImGui::EndGroup();
             ImGui::Spacing();
-            ui::wrapped(unsaved ? lang::format("ui.overview.counts_unsaved", {std::to_string(changed), std::to_string(original),
+            ui::wrapped(unsaved ? ownFormat("ui.overview.counts_unsaved", {std::to_string(changed), std::to_string(original),
                                                                               std::to_string(unsaved)})
-                                : lang::format("ui.overview.counts", {std::to_string(changed), std::to_string(original)}),
+                                : ownFormat("ui.overview.counts", {std::to_string(changed), std::to_string(original)}),
                         theme::text);
             ui::wrapped(lang::format("ui.overview.counts_original", {std::to_string(fromOriginal)}), theme::original);
             ImGui::Spacing();
             ui::text(lang::text("shared.original"), theme::original);
             ImGui::SameLine();
             ui::wrappedSmall(lang::text("ui.overview.original_legend"), theme::textDim);
-            ui::text(lang::text("shared.aao_default"), theme::gold);
+            ui::text(own("shared.aao_default"), theme::gold);
             ImGui::SameLine();
-            ui::wrappedSmall(lang::format("ui.overview.default_legend",
-                                          {profileLabel(profile), toUtf8(files.defaults.filename().wstring())}),
-                             theme::textDim);
-            // My Keeper (0.9.0): its supplied default is the original Master Keeper, so "AAO default" means Original.
-            if (std::string_view(aao::profiles::table[profile].name) == "AAO_MyKeeper")
-                ui::wrappedSmall(lang::text("ui.overview.my_keeper_default"), theme::text);
+            if (profile == myKeeper()) ui::wrappedSmall(lang::text("ui.start.help"), theme::textDim);
+            else ui::wrappedSmall(lang::format("ui.overview.default_legend",
+                                               {profileLabel(profile), toUtf8(files.defaults.filename().wstring())}),
+                                  theme::textDim);
+            if (profile == myKeeper()) startingPointLine();
+            // Advanced AI settings a file edited by hand holds: kept, not offered here.
+            int byHand = 0;
+            for (const auto &info : settings()) byHand += !offered(info) && !(current[info.id] == supplied[info.id]);
+            if (byHand) {
+                ImGui::Spacing();
+                ui::wrappedSmall(lang::format("ui.advanced.by_hand", {std::to_string(byHand)}), theme::orange);
+            }
+            // Settings that are on and do nothing, apart from the conflicts: each with what it needs and the way there.
+            const auto idle = requirements::notWorking(current);
+            if (!idle.empty()) {
+                ImGui::Spacing();
+                ui::wrappedSmall(lang::format("ui.needs.overview", {std::to_string(idle.size())}), theme::orange);
+                mark("overview:not_working");
+                for (const EntryId id : idle) {
+                    const SettingInfo &info = settingInfo(id);
+                    if (!offered(info)) continue;
+                    ImGui::PushID(int(id));
+                    if (ImGui::SmallButton(info.label.c_str())) {
+                        std::snprintf(search, sizeof(search), "%s", entryName(id).c_str());
+                        scrollTop = true;
+                    }
+                    ImGui::SameLine();
+                    ui::wrappedSmall(idleText(id), theme::orange);
+                    ImGui::PopID();
+                }
+            }
             // The logical checks of the whole profile; each is also shown in its own group.
             int conflicts = 0, advisories = 0;
             const auto warning = [](const consistency::Finding &finding) { // the overview lists warnings, not notes
@@ -1799,21 +2000,25 @@ namespace aaocm {
                 if (ImGui::BeginPopup("group reset")) {
                     const auto apply = [&](bool defaultsWanted, Tier tier) {
                         for (const auto &info : settings())
-                            if (info.group == group.key && info.tier == tier)
+                            if (info.group == group.key && info.tier == tier && offered(info))
                                 defaultsWanted ? restoreDefault(info.id) : setNative(info.id);
                     };
-                    if (ImGui::MenuItem(lang::text("ui.group.restore_defaults"))) apply(true, tier);
+                    if (ImGui::MenuItem(own("ui.group.restore_defaults"))) apply(true, tier);
                     if (ImGui::MenuItem(lang::text("ui.group.use_original"))) apply(false, tier);
                     ImGui::EndPopup();
                 }
             }
-            if (!group.intro.empty()) ui::wrappedSmall(group.intro, theme::textDim);
+            if (!group.intro.empty())
+                ui::wrappedSmall(group.key == "general.overview" ? std::string(own("group.general.overview.intro")) : std::string(group.intro),
+                                 theme::textDim);
             ImGui::Spacing();
         }
 
         // Whether a group has anything for the active filter: its own settings, or its Advanced or Developer ones.
         bool groupShown(const GroupInfo &group) const {
-            if (!filtering() || group.layout == Layout::Overview) return true;
+            if (group.layout == Layout::Overview) return true;
+            // A group with nothing for this page and profile is no empty card.
+            if (!filtering()) return tierCount(group, Tier::Everyday) || tierCount(group, Tier::Advanced);
             return tierTouched(group, Tier::Everyday) || tierTouched(group, Tier::Advanced) ||
                    (developer && tierTouched(group, Tier::Developer));
         }
@@ -1874,13 +2079,13 @@ namespace aaocm {
         int tierCount(const GroupInfo &group, Tier tier) const {
             int count = 0;
             for (const auto &info : settings())
-                if (info.group == group.key && info.tier == tier) ++count;
+                if (info.group == group.key && info.tier == tier && offered(info)) ++count;
             return count;
         }
 
         bool tierTouched(const GroupInfo &group, Tier tier) const {
             for (const auto &info : settings())
-                if (info.group == group.key && info.tier == tier && visible(info)) return true;
+                if (info.group == group.key && info.tier == tier && offered(info) && visible(info)) return true;
             return false;
         }
 
@@ -1982,7 +2187,7 @@ namespace aaocm {
             if (choice == "ORIGINAL") return "GUI\\Rooms\\heart.png";
             for (unsigned p : offeredProfiles())
                 if (std::string(aao::profiles::table[p].name) ==
-                    (choice == "EASY" ? "AAO_Easy" : choice == "MYKEEPER" ? "AAO_MyKeeper" : "AAO_Normal"))
+                    (choice == "EASY" ? "AAO_Easy" : choice == "HARD" ? "AAO_Hard" : choice == "MYKEEPER" ? "AAO_MyKeeper" : "AAO_Normal"))
                     return profileIcon(p);
             return {};
         }
@@ -2135,7 +2340,7 @@ namespace aaocm {
                 const bool open = ImGui::BeginCombo("##local_profile", localProfileLabel(launch.localProfile).c_str());
                 mark("launch:local_profile");
                 if (open) {
-                    for (const char *choice : {"EASY", "NORMAL", "MYKEEPER", "ORIGINAL"}) {
+                    for (const char *choice : {"EASY", "NORMAL", "HARD", "MYKEEPER", "ORIGINAL"}) {
                         ImGui::PushID(choice);
                         const std::string icon = localProfileIcon(choice);
                         const bool chosen = launch.localProfile == choice;
@@ -2356,10 +2561,10 @@ namespace aaocm {
             }
             int shown = 0, filtered = 0, hidden = 0;
             const auto wanted = [&](const SettingInfo &info) {
-                return searchMatches.count(info.id) && (info.tier != Tier::Developer || developer) && visible(info);
+                return searchMatches.count(info.id) && offered(info) && (info.tier != Tier::Developer || developer) && visible(info);
             };
             for (const auto &info : settings()) {
-                if (!searchMatches.count(info.id)) continue;
+                if (!searchMatches.count(info.id) || !offered(info)) continue;
                 if (info.tier == Tier::Developer && !developer) ++hidden;
                 else if (!visible(info)) ++filtered;
                 else ++shown;
@@ -2369,7 +2574,7 @@ namespace aaocm {
             else ui::wrapped(lang::text("ui.search.no_match"), theme::textDim);
             if (filtered) {
                 ui::wrappedSmall(lang::format("ui.search.filtered",
-                                              {std::to_string(filtered), lang::text(filter == Filter::Original
+                                              {std::to_string(filtered), own(filter == Filter::Original
                                                                                         ? "ui.filter.original"
                                                                                         : "ui.filter.defaults")}),
                                  theme::orange);
@@ -2411,7 +2616,120 @@ namespace aaocm {
             }
         }
 
+        // AAO - Hard in place of the pages of its settings: what the profile is, whether its file is the supplied one, and the way
+        // back to it.
+        void drawFixedProfile() {
+            ui::heading(lang::text("ui.fixed.title"), theme::titleSize, theme::gold);
+            ImGui::Spacing();
+            ui::beginCard("fixed");
+            ui::picture(profileIcon(profile), px(64), "AAO");
+            ImGui::SameLine();
+            ImGui::BeginGroup();
+            ui::heading(profileLabel(profile), theme::headingSize, theme::gold);
+            ui::wrappedSmall(lang::text("ui.fixed.subtitle"), theme::textDim);
+            ui::wrappedSmall(toUtf8(files.active.wstring()), theme::textFaint);
+            ImGui::EndGroup();
+            ImGui::Spacing();
+            for (const char *key : {"ui.fixed.locked", "ui.fixed.own_keeper"}) {
+                ui::wrapped(lang::text(key), theme::text);
+                ImGui::Spacing();
+            }
+            ui::endCard();
+            fixedStrategies();
+            ui::beginCard("fixed state");
+            const OfficialState state = official();
+            if (!hasDefaults) {
+                ui::wrapped(lang::format("ui.fixed.no_default", {toUtf8(files.defaults.filename().wstring())}), theme::orange);
+                mark("fixed:unknown");
+            } else if (state.official()) {
+                ui::boldText(lang::text("ui.fixed.official"), theme::green);
+                mark("fixed:official");
+                ui::wrappedSmall(lang::text("ui.fixed.official_text"), theme::textDim);
+            } else {
+                ui::boldText(lang::text("ui.fixed.modified"), theme::orange);
+                mark("fixed:modified");
+                ui::wrapped(state.rejected ? std::string(lang::text("ui.fixed.rejected_text"))
+                                           : lang::format("ui.fixed.modified_text", {std::to_string(state.differing)}),
+                            theme::text);
+                ImGui::Spacing();
+                if (ImGui::Button(lang::text("ui.fixed.restore"))) openRestoreOfficial = true;
+                mark("fixed:restore");
+            }
+            ui::endCard();
+        }
+        // A checked box in grey gold, and a small lock: drawn only, no controls, so that nothing answers the mouse or the keyboard.
+        static constexpr unsigned lockedMark = 0x8f8263, lockedFrame = 0x55493a, lockedFill = 0x1f1a14;
+        static void lockedCheck() {
+            const float size = ImGui::GetFrameHeight();
+            const ImVec2 min = ImGui::GetCursorScreenPos(), max(min.x + size, min.y + size);
+            ImDrawList *const draw = ImGui::GetWindowDrawList();
+            draw->AddRectFilled(min, max, theme::u32(lockedFill), ImGui::GetStyle().FrameRounding);
+            draw->AddRect(min, max, theme::u32(lockedFrame), ImGui::GetStyle().FrameRounding, 0, px(1));
+            const float pad = std::max(1.0f, float(int(size / 6.0f))); // as ImGui places its own mark
+            ImGui::RenderCheckMark(draw, ImVec2(min.x + pad, min.y + pad), theme::u32(lockedMark), size - pad * 2);
+            ImGui::Dummy(ImVec2(size, size));
+        }
+        static void lockIcon() {
+            const float line = ImGui::GetTextLineHeight(), width = float(int(line * 0.56f)), body = float(int(line * 0.42f));
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            const float left = at.x, top = float(int(at.y + ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset + line * 0.44f));
+            ImDrawList *const draw = ImGui::GetWindowDrawList();
+            const ImU32 colour = theme::u32(lockedMark);
+            const float middle = left + width * 0.5f, radius = width * 0.29f, legs = top - line * 0.10f;
+            draw->PathLineTo(ImVec2(middle - radius, top));
+            draw->PathArcTo(ImVec2(middle, legs), radius, 3.14159f, 2.0f * 3.14159f, 12);
+            draw->PathLineTo(ImVec2(middle + radius, top));
+            draw->PathStroke(colour, 0, std::max(1.0f, px(1.5f)));
+            draw->AddRectFilled(ImVec2(left, top), ImVec2(left + width, top + body), colour, px(1.5f));
+            draw->AddCircleFilled(ImVec2(middle, top + body * 0.5f), std::max(1.0f, px(1.3f)), theme::u32(theme::card), 10);
+            ImGui::Dummy(ImVec2(width, line));
+        }
+
+        // What the strategy of AAO - Hard does, as checked boxes that cannot be changed: a description only. They read no setting and
+        // set none; tests/test_launcher_language.py checks that the supplied file has what they say turned on.
+        void fixedStrategies() {
+            ui::beginCard("fixed strategies");
+            ui::boldText(lang::text("ui.fixed.strategies"), theme::gold);
+            ImGui::Spacing();
+            if (ImGui::BeginTable("strategies", ImGui::GetContentRegionAvail().x > px(760) ? 2 : 1, ImGuiTableFlags_SizingStretchSame)) {
+                for (const char *name : {"opening", "construction", "elites", "exchanges", "hand", "resources", "combat", "expansion"}) {
+                    ImGui::TableNextColumn();
+                    ImGui::PushID(name);
+                    lockedCheck();
+                    mark(std::string("strategy:") + name);
+                    ImGui::SameLine();
+                    ImGui::BeginGroup();
+                    ImGui::AlignTextToFramePadding();
+                    ui::text(lang::text((std::string("ui.fixed.strategy.") + name + ".title").c_str()), theme::text);
+                    ImGui::SameLine(0, px(8));
+                    lockIcon();
+                    mark(std::string("lock:") + name);
+                    ui::wrappedSmall(lang::text((std::string("ui.fixed.strategy.") + name + ".text").c_str()), theme::textDim);
+                    ImGui::EndGroup();
+                    ImGui::Spacing();
+                    ImGui::PopID();
+                }
+                ImGui::EndTable();
+            }
+            ui::endCard();
+        }
+        void restoreOfficialFile() {
+            const TransferResult result = restoreOfficial(*install, profile);
+            if (!result.ok) {
+                transferFailed(result, "ui.status.official_not_restored");
+                return;
+            }
+            load();
+            say(lang::format(result.backup ? "ui.status.official_restored_backup" : "ui.status.official_restored",
+                             {profileLabel(profile)}),
+                theme::green);
+        }
+
         void drawContent() {
+            if (fixedProfile() && page != Page::Launch && page != Page::Cheats) {
+                drawFixedProfile();
+                return;
+            }
             findings = consistency::check(current);
             if (searching()) {
                 drawSearch();
@@ -2504,7 +2822,10 @@ namespace aaocm {
             ImGui::EndGroup();
             ImGui::SameLine(right - buttons);
             ImGui::BeginGroup();
-            if (dirty) {
+            if (fixedProfile()) {
+                const bool same = hasDefaults && official().official();
+                ui::wrappedSmall(lang::text(same ? "ui.fixed.official" : "ui.fixed.modified"), same ? theme::green : theme::orange);
+            } else if (dirty) {
                 int changes = 0;
                 for (int i = 0; i < B::Count; ++i) changes += modified(EntryId(i));
                 ui::wrappedSmall(changes ? lang::format(changes == 1 ? "ui.top.unsaved_change" : "ui.top.unsaved_changes",
@@ -2514,6 +2835,7 @@ namespace aaocm {
             } else {
                 ui::wrappedSmall(lang::text("ui.top.all_saved"), theme::green);
             }
+            if (!fixedProfile()) {
             ImGui::BeginDisabled(!dirty || !problems.empty());
             ImGui::PushStyleColor(ImGuiCol_Button, theme::rgb(0x6b5121));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, theme::rgb(0x86672a));
@@ -2532,17 +2854,27 @@ namespace aaocm {
             }
             ImGui::EndDisabled();
             ImGui::SameLine();
+            }
             if (ImGui::Button(lang::text("ui.top.more"), ImVec2(px(80), 0))) ImGui::OpenPopup("more");
             mark("more");
             if (ImGui::BeginPopup("more")) {
-                if (ImGui::MenuItem(lang::text("ui.menu.backups"))) openBackups = true;
-                if (ImGui::MenuItem(lang::text("ui.menu.restore_all"), nullptr, false, hasDefaults)) openRestoreAll = true;
-                if (ImGui::MenuItem(lang::text("ui.menu.original_all"))) openOriginalAll = true;
+                if (fixedProfile()) {
+                    if (ImGui::MenuItem(lang::text("ui.fixed.restore"), nullptr, false, hasDefaults && !official().official()))
+                        openRestoreOfficial = true;
+                    mark("more:restore_official");
+                } else {
+                    if (ImGui::MenuItem(lang::text("ui.menu.backups"))) openBackups = true;
+                    if (ImGui::MenuItem(own("ui.menu.restore_all"), nullptr, false, hasDefaults)) openRestoreAll = true;
+                    if (ImGui::MenuItem(lang::text("ui.menu.original_all"))) openOriginalAll = true;
+                }
                 if (ImGui::MenuItem(lang::text("ui.menu.import"))) importFromFolder();
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.menu.import_tooltip"));
-                if (ImGui::MenuItem(lang::text("ui.menu.import_file"))) importFromFile();
-                if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("%s", lang::format("ui.menu.import_file_tooltip", {profileLabel(profile)}).c_str());
+                if (!fixedProfile()) {
+                    if (ImGui::MenuItem(lang::text("ui.menu.import_file"))) importFromFile();
+                    mark("more:import_file");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", lang::format("ui.menu.import_file_tooltip", {profileLabel(profile)}).c_str());
+                }
                 if (ImGui::MenuItem(lang::text("ui.menu.export"))) exportToFile();
                 mark("more:export");
                 if (ImGui::IsItemHovered())
@@ -2551,7 +2883,7 @@ namespace aaocm {
                 mark("more:copy");
                 if (copyOpen) {
                     for (unsigned p : offeredProfiles()) {
-                        if (p == profile) continue;
+                        if (p == profile || keepsItsStrategy(p)) continue;
                         if (ImGui::MenuItem(profileLabel(p).c_str()) && transferable()) {
                             copyTarget = p;
                             openCopy = true;
@@ -2586,7 +2918,7 @@ namespace aaocm {
                 ImGui::EndChild();
                 ImGui::PopStyleColor(2);
             };
-            if (!problems.empty())
+            if (!problems.empty() && !fixedProfile()) // AAO - Hard says so on its own page
                 banner(theme::red,
                        lang::format(problems.size() == 1 ? "ui.banner.rejected_one" : "ui.banner.rejected_many",
                                     {std::to_string(problems.size())}),
@@ -2604,22 +2936,24 @@ namespace aaocm {
         void drawNavigation(float width) {
             ImGui::PushStyleColor(ImGuiCol_ChildBg, theme::rgb(theme::panel));
             ImGui::BeginChild("navigation", ImVec2(width, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
+            if (!fixedProfile()) { // nothing to search or filter
             ImGui::SetNextItemWidth(-FLT_MIN);
             if (ImGui::InputTextWithHint("##search", lang::text("ui.nav.search_hint"), search, sizeof(search)))
                 scrollTop = true; // other results: from the first one
             mark("search");
             const char *filters[] = {lang::text("ui.filter.all"), lang::text("ui.filter.original"),
-                                     lang::text("ui.filter.defaults")};
+                                     own("ui.filter.defaults")};
             ImGui::SetNextItemWidth(-FLT_MIN);
             const bool open = ImGui::BeginCombo("##filter", filters[int(filter)]);
             mark("filter");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lang::text("ui.filter.help"));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", own("ui.filter.help"));
             if (open) {
                 for (int i = 0; i < 3; ++i) {
                     if (ImGui::Selectable(filters[i], int(filter) == i)) filter = Filter(i);
                     mark("filter:" + std::to_string(i));
                 }
                 ImGui::EndCombo();
+            }
             }
             // Developer options: hidden by default, shown after a warning; hiding them changes no value.
             bool wanted = developer;
@@ -2634,6 +2968,13 @@ namespace aaocm {
             if (moduleMode()) { // the Testing mode beside Cheats & Sandbox, below the keeper's configuration
                 std::rotate(list.begin(), list.begin() + 1, list.end() - 1);
                 list[list.size() - 2] = shown(list[list.size() - 2]);
+            }
+            if (fixedProfile()) { // one page, the description, in place of the pages of the settings
+                std::erase_if(list, [](const PageInfo &info) {
+                    return info.page != Page::General && info.page != Page::Launch && info.page != Page::Cheats;
+                });
+                for (auto &info : list)
+                    if (info.page == Page::General) info.title = lang::text("ui.fixed.title");
             }
             for (const auto &info : list) {
                 if (info.page == (moduleMode() ? Page::Launch : Page::Cheats)) {
@@ -2650,13 +2991,14 @@ namespace aaocm {
                 int changed = 0, fromOriginal = 0;
                 bool unsaved = false;
                 for (const auto &setting : settings()) {
-                    if (editingPage(setting) != info.page) continue;
+                    if (fixedProfile() || editingPage(setting) != info.page || !offered(setting)) continue;
                     if (setting.tier == Tier::Developer && !developer) continue;
                     changed += changedFromDefault(setting.id);
                     fromOriginal += differsOriginal(setting.id);
                     unsaved |= modified(setting.id);
                 }
-                const bool selected = !searching() && page == info.page;
+                const bool selected = !searching() && (page == info.page || (fixedProfile() && info.page == Page::General &&
+                                                                             page != Page::Launch && page != Page::Cheats));
                 const float rowHeight = px(38);
                 const ImVec2 min = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##page", selected, 0, ImVec2(0, rowHeight))) goTo(info.page);
@@ -2665,7 +3007,8 @@ namespace aaocm {
                 ImDrawList *draw = ImGui::GetWindowDrawList();
                 if (selected) draw->AddRectFilled(min, ImVec2(min.x + px(3), max.y), theme::u32(theme::gold));
                 ImGui::SetCursorScreenPos(ImVec2(min.x + px(8), min.y + px(4)));
-                ui::picture(info.icon, px(30), ui::fallbackLabel(info.title));
+                ui::picture(fixedProfile() && info.page == Page::General ? profileIcon(profile) : std::string(info.icon), px(30),
+                            ui::fallbackLabel(info.title));
                 ImGui::SameLine();
                 ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x,
                                                  min.y + (rowHeight - ImGui::GetTextLineHeight()) * 0.5f));
@@ -2684,7 +3027,7 @@ namespace aaocm {
                     draw->AddText(at, theme::u32(unsaved ? theme::orange : theme::gold), count.c_str());
                     ImGui::PopFont();
                     if (ImGui::IsMouseHoveringRect(at, ImVec2(at.x + size.x, at.y + size.y)))
-                        ImGui::SetTooltip("%s", lang::format(unsaved ? "ui.nav.changed_unsaved" : "ui.nav.changed",
+                        ImGui::SetTooltip("%s", ownFormat(unsaved ? "ui.nav.changed_unsaved" : "ui.nav.changed",
                                                              {std::to_string(changed)})
                                                     .c_str());
                 }
@@ -2753,17 +3096,17 @@ namespace aaocm {
                     ui::wrapped(problem.line ? lang::format("ui.dialog.problems.at_line", {std::to_string(problem.line), what})
                                              : what,
                                 theme::text);
-                    if (problem.id >= 0) {
+                    if (problem.id >= 0 && !fixedProfile()) {
                         if (ImGui::SmallButton(lang::text("ui.dialog.problems.go_to"))) {
                             std::snprintf(search, sizeof(search), "%s", entryName(EntryId(problem.id)).c_str());
                             scrollTop = true;
                             ImGui::CloseCurrentPopup();
                         }
                         ImGui::SameLine();
-                        if (ImGui::SmallButton(lang::text("ui.setting.use_default"))) restoreDefault(EntryId(problem.id));
+                        if (ImGui::SmallButton(own("ui.setting.use_default"))) restoreDefault(EntryId(problem.id));
                         ImGui::SameLine();
                     }
-                    if (problem.line > 0 && ImGui::SmallButton(lang::text("ui.dialog.problems.comment_out"))) {
+                    if (problem.line > 0 && !fixedProfile() && ImGui::SmallButton(lang::text("ui.dialog.problems.comment_out"))) {
                         document.commentOutLine(problem.line);
                         refreshAll();
                     }
@@ -2812,17 +3155,32 @@ namespace aaocm {
                 ImGui::EndPopup();
             }
 
-            if (beginModal(dialogName("ui.dialog.restore_all.title", "Restore all AAO defaults").c_str(), openRestoreAll,
+            if (beginModal((std::string(own("ui.dialog.restore_all.title")) + "###Restore all AAO defaults").c_str(), openRestoreAll,
                            px(560))) {
-                ui::wrapped(lang::text("ui.dialog.restore_all.text"), theme::text);
+                ui::wrapped(own("ui.dialog.restore_all.text"), theme::text);
                 ImGui::Spacing();
-                if (ImGui::Button(lang::text("ui.dialog.restore_all.confirm"))) {
+                if (ImGui::Button(own("ui.dialog.restore_all.confirm"))) {
                     restoreAllDefaults();
-                    say(lang::text("ui.status.all_restored"), theme::orange);
+                    say(own("ui.status.all_restored"), theme::orange);
                     ImGui::CloseCurrentPopup();
                 }
                 ImGui::SameLine();
                 if (ImGui::Button(lang::text("ui.common.cancel"))) ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
+
+            if (beginModal(dialogName("ui.dialog.restore_official.title", "Restore the official configuration").c_str(), openRestoreOfficial,
+                           px(560))) {
+                ui::wrapped(lang::format("ui.dialog.restore_official.text", {profileLabel(profile)}), theme::text);
+                ImGui::Spacing();
+                if (ImGui::Button(lang::text("ui.dialog.restore_official.confirm"))) {
+                    restoreOfficialFile();
+                    ImGui::CloseCurrentPopup();
+                }
+                mark("official:confirm");
+                ImGui::SameLine();
+                if (ImGui::Button(lang::text("ui.common.cancel"))) ImGui::CloseCurrentPopup();
+                mark("official:cancel");
                 ImGui::EndPopup();
             }
 
@@ -2908,6 +3266,81 @@ namespace aaocm {
                 ImGui::SameLine();
                 if (ImGui::Button(lang::text("ui.common.cancel"))) ImGui::CloseCurrentPopup();
                 mark("copy:cancel");
+                ImGui::EndPopup();
+            }
+
+            if (beginModal(dialogName("ui.dialog.start.title", "Starting point").c_str(), openStart, px(600))) {
+                const std::string from = startName(startChoice);
+                ui::wrapped(lang::format("ui.dialog.start.question", {from}), theme::text);
+                ImGui::Spacing();
+                ui::wrapped(lang::format("ui.dialog.start.effect", {from}), theme::textDim);
+                if (dirty) ui::wrapped(lang::text("ui.dialog.start.unsaved"), theme::orange);
+                ImGui::Spacing();
+                if (ImGui::Button(lang::format("ui.dialog.start.confirm", {from}).c_str())) {
+                    startFrom(startChoice);
+                    ImGui::CloseCurrentPopup();
+                }
+                mark("start:confirm");
+                ImGui::SameLine();
+                if (ImGui::Button(lang::text("ui.common.cancel"))) ImGui::CloseCurrentPopup();
+                mark("start:cancel");
+                ImGui::EndPopup();
+            }
+
+            if (beginModal(dialogName("ui.dialog.needs.title", "Needs").c_str(), openNeeds, px(600))) {
+                ui::wrapped(lang::format("ui.dialog.needs.text", {settingInfo(askedId).label}), theme::text);
+                ImGui::Spacing();
+                for (const auto &[what, value] : askedPlan.changes) {
+                    const SettingInfo &info = settingInfo(what);
+                    const GroupInfo *group = findGroup(info.group);
+                    ImGui::Bullet();
+                    ImGui::SameLine();
+                    ui::wrapped(info.label + (shapeOf(what) == Shape::Switch ? std::string() : ": " + plain(what, value)) +
+                                    (group ? "   (" + std::string(pageInfo(group->page).title) + " > " + group->title + ")" : ""),
+                                theme::text);
+                }
+                if (!askedPlan.open.empty())
+                    ui::wrapped(lang::format("ui.dialog.needs.open", {needsText(askedPlan.open)}), theme::orange);
+                ImGui::Spacing();
+                if (!askedPlan.changes.empty()) {
+                    if (ImGui::Button(lang::text("ui.dialog.needs.fix"))) {
+                        apply(askedId, askedPlan);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    mark("needs:fix");
+                    ImGui::SameLine();
+                }
+                if (ImGui::Button(lang::text("ui.dialog.needs.keep"))) ImGui::CloseCurrentPopup();
+                mark("needs:keep");
+                ImGui::SameLine();
+                if (ImGui::Button(lang::text("ui.common.cancel"))) {
+                    set(askedId, askedBefore);
+                    ImGui::CloseCurrentPopup();
+                }
+                mark("needs:cancel");
+                ImGui::EndPopup();
+            }
+
+            if (beginModal(dialogName("ui.dialog.stops.title", "Stops").c_str(), openStops, px(600))) {
+                ui::wrapped(lang::format("ui.dialog.stops.text", {settingInfo(askedId).label}), theme::text);
+                ImGui::Spacing();
+                constexpr size_t named = 12;
+                for (size_t i = 0; i < askedStops.size() && i < named; ++i) {
+                    ImGui::Bullet();
+                    ImGui::SameLine();
+                    ui::wrapped(settingInfo(askedStops[i]).label, theme::text);
+                }
+                if (askedStops.size() > named)
+                    ui::wrapped(lang::format("ui.dialog.stops.more", {std::to_string(askedStops.size() - named)}), theme::textDim);
+                ImGui::Spacing();
+                if (ImGui::Button(lang::text("ui.dialog.stops.confirm"))) ImGui::CloseCurrentPopup();
+                mark("stops:confirm");
+                ImGui::SameLine();
+                if (ImGui::Button(lang::text("ui.common.cancel"))) {
+                    set(askedId, askedBefore);
+                    ImGui::CloseCurrentPopup();
+                }
+                mark("stops:cancel");
                 ImGui::EndPopup();
             }
 
@@ -3171,6 +3604,7 @@ namespace aaocm {
                     for (const auto &info : settings()) {
                         const std::string name = entryName(info.id);
                         const SearchMatch match = model.match(info);
+                        if (!this->offered(info)) continue;
                         const bool offered = info.tier != Tier::Developer || withDeveloper;
                         const bool want = match.found && offered && visible(info), there = seen->count("row:" + name) == 1;
                         hidden += match.found && !offered;
@@ -3297,6 +3731,237 @@ namespace aaocm {
                 expect("import from a file: every setting is back, nothing is saved yet",
                        completeSettings(document, defaults.toBytes()) == completeSettings(shownDocument, defaults.toBytes()) &&
                            read(this->files.active) == files->source && importLines.empty());
+            });
+            queueWait(2);
+        }
+
+        // My Keeper: a switch that needs others, one that others need, the starting points; and what the other
+        // profiles do not offer. The sandbox's file is put back at the end.
+        void myKeeperScenario() {
+            struct Kept {
+                unsigned profile = 0;
+                std::string file;
+            };
+            auto kept = std::make_shared<Kept>();
+            const auto find = [this](const char *entry) {
+                queueCall([this, entry] { std::snprintf(search, sizeof(search), "%s", entry); });
+                queueWait(3);
+            };
+            find("scheduler.enabled");
+            queueCall([this, kept] {
+                setDeveloper(true);
+                kept->profile = profile;
+            });
+            queueWait(3);
+            queueCall([this] {
+                expect("AAO - Normal does not offer the advanced AI settings, Developer options or not",
+                       !marks.count("row:scheduler.enabled") && !offersAdvancedAi(profile));
+                profile = myKeeper();
+                load();
+            });
+            queueWait(3);
+            queueCall([this, kept] {
+                expect("My Keeper offers them among the Developer options", loaded && marks.count("row:scheduler.enabled") == 1);
+                kept->file = loadedBytes;
+                setDeveloper(false);
+            });
+            find("rooms.upkeep.restore_damaged");
+            queueClick("switch:rooms.upkeep.restore_damaged");
+            queueWait(2);
+            queuePicture(L"10-needs.png");
+            queueClick("needs:keep");
+            queueWait(2);
+            queueCall([this] {
+                expect("needs: left alone, the setting is shown as not working",
+                       on(B::UpRestoreDamaged) && !on(B::PlcHeartCentred) && marks.count("idle:rooms.upkeep.restore_damaged") == 1);
+            });
+            queuePicture(L"10-not-working.png");
+            queueClick("fix:rooms.upkeep.restore_damaged");
+            queueWait(2);
+            queueCall([this] {
+                expect("needs: turned on from the row, the setting works",
+                       on(B::PlcHeartCentred) && on(B::PlcValidatePlots) && requirements::working(current, B::UpRestoreDamaged) &&
+                           !marks.count("idle:rooms.upkeep.restore_damaged"));
+            });
+            find("rooms.placement.heart_centred");
+            queueClick("switch:rooms.placement.heart_centred");
+            queueWait(2);
+            queuePicture(L"10-stops.png");
+            queueClick("stops:cancel");
+            queueWait(2);
+            queueCall([this] { expect("stops: cancelled, the setting is on again", on(B::PlcHeartCentred)); });
+            queueClick("switch:rooms.placement.heart_centred");
+            queueWait(2);
+            queueClick("stops:confirm");
+            queueWait(2);
+            queueCall([this] {
+                expect("stops: confirmed, it is off and the other one no longer works",
+                       !on(B::PlcHeartCentred) && !requirements::working(current, B::UpRestoreDamaged));
+            });
+            find("creatures.elite.enabled");
+            queueClick("switch:creatures.elite.enabled");
+            queueWait(2);
+            queueCall([this] {
+                expect("elite creatures: no dialog, the row says what is missing",
+                       on(B::ElEnabled) && !marks.count("needs:keep") && marks.count("idle:creatures.elite.enabled") == 1);
+            });
+            queueClick("fix:creatures.elite.enabled");
+            queueWait(2);
+            queueCall([this] {
+                expect("elite creatures: none selected, a hint and no \"not working\"",
+                       marks.count("choose:creatures.elite.enabled") == 1 && !marks.count("idle:creatures.elite.enabled"));
+            });
+            find("creatures.elite");
+            queuePicture(L"10-elite.png");
+            queueClick("elite:creatures.elite.priority.goblin");
+            queueWait(2);
+            queueCall([this] {
+                expect("elite creatures: one switched on gets its number, and the feature works",
+                       !current[B::ElPriGoblin].native && current[B::ElPriGoblin].number == 4 && requirements::working(current, B::ElEnabled) &&
+                           !marks.count("choose:creatures.elite.enabled"));
+            });
+            queueClick("elite:creatures.elite.priority.goblin");
+            queueWait(2);
+            queueCall([this] {
+                expect("elite creatures: switched off, the file names no number", current[B::ElPriGoblin].native);
+                setNative(B::ElEnabled);
+                goTo(Page::General);
+            });
+            queueWait(3);
+            queuePicture(L"10-my-keeper.png");
+            queueClick("start");
+            queueClick("start:AAO_Normal");
+            queueWait(2);
+            queuePicture(L"10-start.png");
+            queueClick("start:cancel");
+            queueCall([this, kept] { expect("start: cancelled, nothing is written", loadedBytes == kept->file && start.profile == fromOriginal); });
+            queueWait(2);
+            queueClick("start");
+            queueClick("start:AAO_Normal");
+            queueWait(2);
+            queueClick("start:confirm");
+            queueWait(3);
+            queueCall([this] {
+                int differing = 0, fromStart = 0;
+                for (int i = 0; i < B::Count; ++i) {
+                    differing += !(current[size_t(i)] == (*reference)[size_t(i)]);
+                    fromStart += changedFromDefault(EntryId(i));
+                }
+                expect("start: My Keeper is a complete copy of the supplied AAO - Normal", differing == 0 && !dirty,
+                       std::to_string(differing) + " differ; " + message);
+                expect("start: compared with its starting point it shows no change", fromStart == 0 && start.profile != fromOriginal);
+                set(B::ArmyMusterPercent, explicitValue(61));
+                expect("start: an edit is one change, and a reset returns to the starting point", changedFromDefault(B::ArmyMusterPercent));
+                restoreDefault(B::ArmyMusterPercent);
+                expect("start: reset", current[B::ArmyMusterPercent] == (*reference)[B::ArmyMusterPercent] && !dirty);
+            });
+            queuePicture(L"10-my-keeper-normal.png");
+            queueClick("start");
+            queueClick("start:ORIGINAL");
+            queueWait(2);
+            queueClick("start:confirm");
+            queueWait(3);
+            queueCall([this, kept] {
+                int fromOriginalValues = 0;
+                for (int i = 0; i < B::Count; ++i) fromOriginalValues += differsOriginal(EntryId(i));
+                expect("start: from Original it is the original Master Keeper again", fromOriginalValues == 0 && start.profile == fromOriginal);
+                std::string error;
+                expect("My Keeper's file put back", writeProfileFile(*install, profile, kept->file, error), error);
+                profile = kept->profile;
+                load();
+            });
+            queueWait(2);
+        }
+
+        // AAO - Hard: the description in place of its settings, in the window.
+        void fixedProfileScenario() {
+            const int hard = aao::profiles::fromName("AAO_Hard");
+            if (hard < 0 || !fs::exists(profileFiles(*install, unsigned(hard)).defaults)) return;
+            struct Kept {
+                unsigned profile = 0;
+                std::string file, supplied;
+            };
+            const auto kept = std::make_shared<Kept>();
+            const auto rows = [this] {
+                int shown = 0;
+                for (const auto &[name, area] : marks) shown += name.starts_with("row:") || name.starts_with("switch:");
+                return shown;
+            };
+            queueCall([this, kept, hard] {
+                std::string error;
+                kept->profile = profile;
+                readFile(profileFiles(*install, unsigned(hard)).active, kept->file, error);
+                readFile(profileFiles(*install, unsigned(hard)).defaults, kept->supplied, error);
+                expect("overview: AAO - Hard's supplied file in place", writeProfileFile(*install, unsigned(hard), kept->supplied, error), error);
+                std::snprintf(search, sizeof(search), "tile");
+                profile = unsigned(hard);
+                load();
+                goTo(Page::Rooms);
+            });
+            queueWait(3);
+            queuePicture(L"10-hard.png");
+            queueCall([this, rows] {
+                expect("overview: no setting, no search and no save for AAO - Hard",
+                       rows() == 0 && !marks.contains("search") && !marks.contains("save") && !marks.contains("filter"), std::to_string(rows()));
+                expect("overview: only its page, the launch page and the cheats", marks.contains("page:general") && !marks.contains("page:rooms") &&
+                                                                                      marks.contains("page:launch") && marks.contains("page:cheats"));
+                expect("overview: the official configuration", marks.contains("fixed:official") && !marks.contains("fixed:restore"));
+                set(B::ArmyMusterPercent, explicitValue(61));
+                expect("overview: no way of the program changes a setting", !dirty && !importFrom(files.defaults) && !save());
+            });
+            queueCall([this] {
+                int boxes = 0;
+                for (const auto &[name, area] : marks) boxes += name.starts_with("strategy:");
+                expect("overview: the eight strategies", boxes == 8, std::to_string(boxes));
+                int locks = 0;
+                for (const auto &[name, area] : marks) locks += name.starts_with("lock:");
+                expect("overview: each with a lock", locks == 8, std::to_string(locks));
+            });
+            queueClick("strategy:hand");
+            queueWait(2);
+            queueCall([this, kept] {
+                expect("overview: a click on a strategy changes nothing",
+                       !dirty && document.toBytes() == kept->supplied && official().official() && marks.contains("strategy:hand"));
+                expect("overview: the mouse over a strategy meets no control", ImGui::GetHoveredID() == 0 && ImGui::GetActiveID() == 0 &&
+                                                                                    !ImGui::IsAnyItemFocused());
+            });
+            queueClick("more");
+            queueWait(2);
+            queueCall([this] {
+                expect("overview: the menu has no import from a file", !marks.contains("more:import_file") && marks.contains("more:export"));
+                ImGui::ClosePopupsOverWindow(nullptr, false);
+            });
+            queueWait(2);
+            queueClick("page:launch");
+            queueWait(2);
+            queueCall([this] { expect("overview: the launch page is as ever", page == Page::Launch && !marks.contains("fixed:official")); });
+            queueCall([this, kept, hard] { // the file, changed by hand
+                ConfigDocument changed = ConfigDocument::fromBytes(kept->supplied);
+                std::string error;
+                expect("overview: a changed file", changed.setValueText(B::HsRooms, "false") &&
+                                                       writeProfileFile(*install, unsigned(hard), changed.toBytes(), error), error);
+                load();
+                goTo(Page::General);
+            });
+            queueWait(3);
+            queuePicture(L"10-hard-modified.png");
+            queueCall([this] { expect("overview: marked as modified", marks.contains("fixed:modified") && !marks.contains("fixed:official")); });
+            queueClick("fixed:restore");
+            queueWait(2);
+            queueClick("official:cancel");
+            queueWait(2);
+            queueCall([this] { expect("overview: cancelled, the changed file stays", !official().official()); });
+            queueClick("fixed:restore");
+            queueWait(2);
+            queueClick("official:confirm");
+            queueWait(3);
+            queueCall([this, kept, hard] {
+                expect("overview: restored on the player's word", official().official() && loadedBytes == kept->supplied && marks.contains("fixed:official"),
+                       message);
+                std::string error;
+                expect("overview: AAO - Hard's file put back", writeProfileFile(*install, unsigned(hard), kept->file, error), error);
+                profile = kept->profile;
+                load();
             });
             queueWait(2);
         }
@@ -3492,6 +4157,8 @@ namespace aaocm {
             });
             searchScenario();
             transferScenario();
+            myKeeperScenario();
+            fixedProfileScenario();
 
             // Save and read again.
             auto snapshot = std::make_shared<std::vector<std::string>>();
@@ -3695,6 +4362,7 @@ namespace aaocm {
         // "Import settings from a file...": one settings file, such as an exported one, into the editor. Save makes it
         // active, with its backup and the game's checker; until then nothing is written.
         void importFromFile() {
+            if (fixedProfile()) return;
             if (dirty) {
                 say(lang::text("ui.status.import_unsaved"), theme::orange);
                 return;
@@ -3703,10 +4371,12 @@ namespace aaocm {
             if (!chosen.empty()) importFrom(chosen);
         }
         bool importFrom(const fs::path &file) {
+            if (fixedProfile()) return false;
             std::string bytes, error;
             CarryReport carried;
             const std::string name = toUtf8(file.filename().wstring());
-            if (!importFile(file, hasDefaults ? defaults.toBytes() : std::string(), bytes, carried, error)) {
+            if (!importFile(file, hasDefaults ? defaults.toBytes() : std::string(), bytes, carried, error,
+                            offersAdvancedAi(profile))) {
                 say(lang::format("ui.status.not_imported", {name, error}), theme::red);
                 return false;
             }
@@ -3758,11 +4428,13 @@ namespace aaocm {
 
         // "Copy settings to profile": the edited profile's settings into another profile's file, after the question.
         void copyToProfile(unsigned target) {
-            const TransferResult result = copySettings(*install, document, target);
+            const TransferResult result = copySettings(*install, document, target, profile);
             if (result.ok)
                 say(lang::format(result.backup ? "ui.status.copied_backup" : "ui.status.copied",
-                                 {profileLabel(profile), profileLabel(target)}),
-                    theme::green);
+                                 {profileLabel(profile), profileLabel(target)}) +
+                        (result.leftOut ? " " + lang::format("message.import.advanced_left_out", {std::to_string(result.leftOut)})
+                                        : std::string()),
+                    result.leftOut ? theme::orange : theme::green);
             else transferFailed(result, "ui.status.not_copied");
         }
 

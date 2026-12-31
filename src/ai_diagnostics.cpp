@@ -2,6 +2,7 @@
 // Copyright (c) 2026 GeroyAnekdotov.
 // Read-only Skirmish instrumentation. All state belongs to the current process or match.
 #include <optional>
+#include "native_ai_model.h"
 #include "ai_diagnostics.h"
 #include "aao_version.h"
 #include "aao_core.h"
@@ -197,6 +198,8 @@ namespace {
             aao::keeperDesignated(player->playerNumber);
     }
 
+    bool runtimeRecord = false;  // emitRuntimeRecord is writing
+
     void emit(const char *event, unsigned match, unsigned tick, int keeper,
               const char *fields = "", bool flush = false, const char *controller = nullptr) {
         if (!sessionLog.isOpen()) return;
@@ -206,7 +209,8 @@ namespace {
         const char *provenance = "observed_state";
         if (flush) {
             category = "lifecycle";
-            provenance = "native_lifecycle";
+            // A record of the run itself is AAO's own judgment of the native statuses, not the engine's lifecycle.
+            provenance = runtimeRecord ? "aao_runtime" : "native_lifecycle";
         } else if (kind == "MAP_LAYOUT") {
             category = "map";
         } else if (kind == "DIAGNOSTIC_GAP" || kind == "DIAGNOSTIC_REPEATS") {
@@ -250,6 +254,10 @@ namespace {
             // confirmation and the attack readiness and routes (MILITARY_POLICY).
             category = "strategy";
             provenance = "aao_policy_branch";
+        } else if (kind == "ENGINE_GUARD") {
+            // A defect of an original function did not take effect, for any computer player (src/native_keeper.cpp).
+            category = "strategy";
+            provenance = "aao_engine_guard";
         } else if (kind == "PRISONER_POLICY") {
             // The prisoner policy of [prisoners] acted (the torture choice of 005006D0, the Heal of a
             // tortured prisoner).
@@ -501,6 +509,68 @@ namespace {
             player.money, player.dungeonArea, player.totalNumberOfOwnedThings[0], player.mana,
             player.statictics.goldMined, player.statictics.moneySpent, context);
         emit("ECONOMY", matchNumber, tick, player.f0_tagId, fields, false, controller);
+    }
+
+    // PORTAL_LEDGER: who takes a place at the Portal and who does not. The Portal brings creatures while those it brought
+    // (CCreature +0x3E6 bit 2, counted by 004DCCE0) are fewer than its limit (bytes 006F28B4 for the first Portal and
+    // 006F28B5 for each further one) and no creature is without a bed (004DBF90); a Temple reward, an elite creature and
+    // a converted prisoner take no place. Reads only.
+    void samplePortalLedger(const dk2::CPlayer &player, unsigned tick, const char *controller) {
+        namespace model = aao::model;
+        unsigned portals = 0, lairFree = 0, brought = 0, walked = 0;
+        uint32_t due = 0;
+        for (const dk2::CRoom *room = model::firstRoom(player); room && walked < 1024; room = model::nextRoom(*room), ++walked) {
+            if (model::roomDestroyed(*room)) continue;
+            if (room->typeId == 2) lairFree += unsigned(uint16_t(room->totalCapacity - room->usedCapacity));
+            if (room->typeId != 3 && room->typeId != 0x19) continue; // a Portal, or a Hero Portal
+            const uint32_t n = model::rawDword(room, 0x4D), last = model::rawDword(room, 0x49);
+            const uint32_t next = (n * n + model::rawDword(&dk2::Obj6F2550_instance, 0)) *
+                model::rawDword(&dk2::Obj6F2550_instance, 0x40) + last;
+            if (!portals || next < due) due = next;
+            ++portals;
+            brought += n;
+        }
+        unsigned counted = 0, countedLevels = 0, free = 0, freeLevels = 0, elites = 0, homeless = 0, workers = 0;
+        unsigned number[64] = {}, levels[64] = {};
+        walked = 0;
+        for (const dk2::CCreature *creature = model::firstCreature(player); creature && walked < 2048;
+             creature = model::nextOwned(*creature), ++walked) {
+            const dk2::MyCreatureDataObj *const definition = model::definition(*creature);
+            if (!definition) continue;
+            if (model::isWorker(*definition)) {
+                ++workers;
+                continue;
+            }
+            const unsigned level = model::level(*creature);
+            homeless += model::lairTag(*creature) == 0 && model::hasBedType(*definition);
+            elites += (model::rawDword(definition, 0x686) & 0x8000000u) != 0;
+            if (model::stateFlags(*creature) & model::flagCounted) {
+                ++counted;
+                countedLevels += level;
+                continue;
+            }
+            ++free;
+            freeLevels += level;
+            if (creature->typeId < 64) {
+                ++number[creature->typeId];
+                levels[creature->typeId] += level;
+            }
+        }
+        const uint32_t limits = model::rawDword(&dk2::Obj6F2550_instance, 0x364);
+        const unsigned limit = portals ? (limits & 0xFF) + (portals - 1) * (limits >> 8 & 0xFF) : 0;
+        char types[320] = "none";
+        size_t used = 0;
+        for (unsigned type = 0; type < 64 && used + 16 < sizeof(types); ++type)
+            if (number[type])
+                used += size_t(std::snprintf(types + used, sizeof(types) - used, "%s%u:%ux%u", used ? "+" : "", type,
+                    number[type], levels[type]));
+        char fields[640];
+        std::snprintf(fields, sizeof(fields),
+            "reason=PERIODIC_SAMPLE portals=%u portal_limit=%u counted=%u counted_levels=%u not_counted=%u "
+            "not_counted_levels=%u elites=%u workers=%u free_beds=%d brought=%u portal_due_in=%d not_counted_types=%s",
+            portals, limit, counted, countedLevels, free, freeLevels, elites, workers, int(lairFree) - int(homeless), brought,
+            portals ? int(due > tick ? due - tick : 0) : -1, types);
+        emit("PORTAL_LEDGER", matchNumber, tick, player.f0_tagId, fields, false, controller);
     }
 
     void closeMatch(unsigned tick, const char *reason) {
@@ -977,6 +1047,7 @@ void beginObservation(bool loadedFromSave, bool continuation) {
     auto &config = dk2::MyResources_instance.gameCfg;
     if (config.useFe_playMode != skirmishMode || config.useFe3d || config.useFe2d_unk1) return;
     traces.fill({});
+    aao::instrument::matchBegins();
     repeats.reset();
     aao::resetPlayerActivity();
     // Spells and prisoners, read with the ownership sweep.
@@ -1063,18 +1134,30 @@ void aao::observeComputerTick(const dk2::MyComputerPlayer &computer) {
 
 aao::TickBudget::~TickBudget() {
     endSpellStep();
+    instrument::tickBoundary(computer_, step(), left(), BudgetStepCount);
     settle();
-    if (!sessionLog.isOpen()) return;
-    auto *trace = getTrace(computer_);
-    if (!trace) return;
-    const unsigned tick = computer_.world->getGameTick();
-    if (trace->budget.due(tick)) {
-        char fields[900];
-        trace->budget.write(fields, sizeof(fields));
-        emit("ACTION_BUDGET", matchNumber, tick, computer_.cplayer->f0_tagId, fields, false, "computer");
-        trace->budget.start(tick);
+    if (sessionLog.isOpen()) {
+        if (auto *trace = getTrace(computer_)) {
+            const unsigned tick = computer_.world->getGameTick();
+            if (trace->budget.due(tick)) {
+                char fields[900];
+                trace->budget.write(fields, sizeof(fields));
+                emit("ACTION_BUDGET", matchNumber, tick, computer_.cplayer->f0_tagId, fields, false, "computer");
+                trace->budget.start(tick);
+            }
+            addTo(trace->budget, tick);
+        }
     }
-    addTo(trace->budget, tick);
+    instrument::tickEnds(computer_, left());
+}
+
+bool aao::keeperTraced(const dk2::MyComputerPlayer &computer) {
+    // getTrace: a running match with diagnostics, and a keeper with its player and task stack.
+    return sessionLog.isOpen() && getTrace(computer) != nullptr;
+}
+
+void aao::emitKeeperRecord(const char *event, unsigned keeperTag, unsigned tick, const char *fields) {
+    emit(event, matchNumber, tick, int(keeperTag), fields, false, "computer");
 }
 
 namespace {
@@ -1212,6 +1295,7 @@ void aao::sampleKeepers(dk2::CWorld &world, unsigned humanTag) {
             developmentKeeper = id;
             developmentController = controller;
             sampleDevelopment(*player, world, ai, emitDevelopment);
+            samplePortalLedger(*player, tick, controller);
         }
     }
     if (activityDue) endActivitySweep(complete && !tag, tick, emitActivity);
@@ -1267,6 +1351,7 @@ void aao::watchNativeLevels(const dk2::MyComputerPlayer &computer) {
 }
 
 void aao::observeNativeReadiness(const dk2::MyComputerPlayer &computer, int result, const char *context, bool admitted) {
+    if (result && std::strcmp(context, "training") == 0) instrument::armyReadyForTraining(computer);
     auto *trace = trainingTrace(computer);
     if (!trace || !levelWatch || levelWatchKeeper != &computer) return;
     const auto &observation = *levelWatch;
@@ -1367,6 +1452,13 @@ void aao::emitBackgroundEvent(unsigned tick, const char *fields) {
 void aao::emitAiVsAiEvent(unsigned keeper, unsigned tick, const char *fields) {
     // Outside an observed skirmish the record carries match=0; keeper 0 when the local slot was not found.
     emit("AI_VS_AI", matchActive ? matchNumber : 0, tick, keeper ? int(keeper) : -1, fields, false, "computer");
+}
+
+void aao::emitRuntimeRecord(const char *event, unsigned tick, const char *fields) {
+    // A record of the run itself (development instrumentation); written at once, with the match it belongs to.
+    runtimeRecord = true;
+    emit(event, matchActive ? matchNumber : 0, tick, -1, fields, true);
+    runtimeRecord = false;
 }
 
 void aao::emitSkirmishSetupEvent(unsigned keeper, unsigned tick, const char *fields) {

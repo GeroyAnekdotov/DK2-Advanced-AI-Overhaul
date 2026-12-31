@@ -20,6 +20,7 @@
 
 namespace dk2 { struct MyComputerPlayer; }
 namespace aao::strategy { struct View; }
+namespace aao::work { struct KeeperFacts; }
 
 namespace aao::economy {
     // [economy] of AAO_Behavior_Normal.toml as far as this module needs it. The defaults are the native behaviour.
@@ -59,9 +60,10 @@ namespace aao::economy {
     const char *loadedMemoryState();    // for the record: NO_FILE, GOOD, OTHER_SAVE, DAMAGED, OTHER_FORMAT, ...
     uint32_t loadedMemoryKeepers();     // the keepers the loaded file held memory for (bit: the number)
 
-    // The memory the policy branches of the reconstructions read and write, for the keeper the configuration is applied
-    // to. The settings are kept for the memory's own rules (expiry of failed seams, the stall rule's need signal).
-    recon::Memory *memory(const Settings &settings);
+    // The memory the policy branches of the reconstructions read and write, for the keepers of one profile. The settings
+    // are kept for the memory's own rules (expiry of failed seams, the stall rule's need signal), apart for each profile:
+    // what one keeper's file says never reaches a keeper of another profile.
+    recon::Memory *memory(const Settings &settings, unsigned profile);
 
     // True while the keeper holds an unfinished plot that room planning resumes before anything new is planned
     // (the room area scope then leaves the selection to the planning).
@@ -73,6 +75,10 @@ namespace aao::economy {
     // `use` is the keeper's policy (its ranks); `tick` the game tick.
     void strategyView(const dk2::MyComputerPlayer &computer, const recon::Use &use, unsigned tick,
                       strategy::View &view);
+
+    // Diagnostics only (work_facts.h): what this memory knows of the slot's route, of a wait for gold, of the army and of
+    // the checks of the objectives. Reads fields only and writes nothing but `facts`.
+    void workView(const dk2::MyComputerPlayer &computer, const recon::Use &use, unsigned tick, work::KeeperFacts &facts);
 
     // The untag step's second expiry, called by the tick right after the native untag timer. With the stock
     // settings it returns at once. When the keeper's gold marks made no progress for gold_stall_release_ticks in task

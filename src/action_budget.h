@@ -76,6 +76,10 @@ namespace aao {
             if (step_ < BudgetStepCount && left_ < before_) units_[step_] += unsigned(before_ - left_);
             before_ = left_;
         }
+        // The counter was changed by `change` units that are no step's work (the share [hard_strategy.scheduler]
+        // reserved_actions takes at the tick's begin and gives back before the work beside the task slot). The step running
+        // now keeps what it took before and takes what it takes after; the change itself is counted for nobody.
+        void moved(int change) { before_ = static_cast<unsigned char>(int(before_) + change); }
         void addTo(BudgetWindow &window, unsigned tick) const { window.add(tick, given_, units_, left_, tasks_); }
         // The step running now (BudgetStepCount before the first) and the counter as it stands.
         unsigned step() const { return step_; }

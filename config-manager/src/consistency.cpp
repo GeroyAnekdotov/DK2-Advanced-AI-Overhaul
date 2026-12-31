@@ -181,9 +181,10 @@ namespace aaocm::consistency {
                     lang::format("ui.check.order.passed_over", {roomName(room), number(funds), number(store), fundsLabel}));
             }
 
-            // The reminder the launcher shows whenever the Treasury is not the first room.
+            // The reminder the launcher shows whenever the Treasury is not the first room. Not for a keeper whose own strategy
+            // decides when each room comes ([hard_strategy.rooms], AAO - Hard): the order is then not the effective one.
             const std::vector<int> order = effectiveRoomOrder(view.current);
-            if (!order.empty() && order.front() != treasury)
+            if (!order.empty() && order.front() != treasury && !(view.on(B::HsEnabled) && view.on(B::HsRooms)))
                 add(out, "order.treasury_not_first", Severity::Advisory, group, {B::PriOrder, B::ConInitialTilesPercent},
                     lang::text("ui.check.order.treasury_not_first"));
 

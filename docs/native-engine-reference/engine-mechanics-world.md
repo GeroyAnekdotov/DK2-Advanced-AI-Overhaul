@@ -139,12 +139,21 @@ Status: Verified statically (machine code and data). Provenance: AAO research; f
 - **A sold bridge tile** reverts to the water or lava beneath; the sale tests no creature on the tile. Status: Verified
   statically (no test in the sale).
 - **Bridge availability on the stock maps** (map variables, id 2, rooms; file values, a guide only): most Skirmish maps
-  list both bridges with value 3 (a research item); Islands has the Wooden Bridge 3 and the Stone Bridge 4 (available
-  from the start); Warrens has no Wooden Bridge record and the Stone Bridge 4; Alcatraz and Hopping have no bridge record
-  (prohibited). Status: Verified statically (file parse); the runtime status was not logged on these maps.
+  list both bridges with value 3 (available from the start); Islands has the Wooden Bridge 3 and the Stone Bridge 4;
+  Warrens has no Wooden Bridge record and the Stone Bridge 4; Alcatraz and Hopping have no bridge record (not available).
+  What the values mean is in [5.2](#availability-in-a-skirmish-and-the-research-order). Status: Verified statically (file
+  parse).
 - **The computer player** builds bridges only inside its route dig `004FDC50` (a Wooden Bridge on water when it is
   available, else a Stone Bridge; on lava only a Stone Bridge) ([economy and routes](economy-and-routes.md)).
 - **Claiming beyond a liquid.** The native claim rule beyond water or lava was not traced. Status: Open.
+
+#### Ways a level's script opens
+
+A level's script can replace the terrain of single tiles, for example lava by a path (trigger action 22,
+`ALTER_TERRAIN_TYPE` in OpenKeeper's naming). Thirteen original levels use it. Of the Skirmish maps, Siege changes one tile
+and Hopping forty: neither bridge can be built there, and the ways between its islands open when keeper 3 or 4 claims
+certain single tiles. Status: the data is **Verified statically** in the level files. That the script reacts to a computer
+keeper's claim is **Observed** in two AAO matches: the number of tiles no way leads to fell right after the keeper's claims.
 
 ### 1.6 Digging: marks, hostile walls and gems
 
@@ -334,6 +343,48 @@ over room") has no reader. Status: Verified statically. That these messages are 
 suppressed) is a third-party reading not re-verified by AAO
 ([Netherhold](https://github.com/franjom/netherhold/blob/b4a1049bc43d05e2d89db489e4c0b0a8c1bc478f/docs/research/functions/INDEX.md)).
 
+**The objects of a captured room, and a capture that never ends.** A known defect of the original engine.
+
+- A capture hands the first object of the room's list to the new owner until the list is empty (`004E5814`..`004E5836`),
+  and then files every loose room object on the room's tiles under the room (`004E59B0`: things of class 2 with the mark
+  `+0x133` and no room at `+0x138`). The collection does not ask whose the object is.
+- An object's owner changes through its virtual `+0x24`, `0049C850`. When the new owner is its owner already, the
+  function returns at once, before it takes the object out of its room's list.
+- When a keeper is defeated, `004DAA10` makes one object of type 100 for every room that stays in his list (the Heart
+  and the special map rooms, types 18 to 23) and files it under that room, but places all of them at the Heart. Its
+  twin `004DAE40` holds the same loop.
+- So this sequence hangs the game: a defeated keeper owned a special map room; keeper A captures that room, and its
+  object, lying at the dead Heart, becomes A's and loose; keeper B captures the Heart, and the collection files A's
+  object under it; A captures the Heart. The handover of the first object returns at once, and the loop never ends.
+
+Status: Verified statically; Observed at runtime in one match on Circlet with three computer keepers, played twice
+with the same result (a Hero Stone Bridge as the special room). **Open**: what the object of type 100 is for, and how
+often the sequence arises on other maps.
+
+**AAO's replacement of the capture.** AAO replaces `004E5650` by a reconstruction, with its collection `004E59B0` (whose
+only caller it is) as a part of it ([source](../../src/engine_guards.h)). The capture has five callers (`004DA833`,
+`004DAB09`, `004DAF7D`, `004E5323`, `00519860`); none reads its answer. In the order of the machine code it:
+
+- lowers the old owner's room count (`CPlayer +0x10F9`), takes the room out of his lists (`004E3E30`), links it into
+  the new owner's room list (`CPlayer +0x36`; room `+6`, `+8`), sets the owner (`+0x1D`) and raises his count;
+- sets the owner of every tile of the room (`004559D0`) and tells the map (`00451C60`, `00454B80`, `00455030`);
+- hands the furniture over and collects the loose things, as described above;
+- calls the room kind's callback for types 1 to 0x1A (table `006A1E9F`, 41 bytes a kind, `+0xD`), adjusts the
+  players' counters `+0x14E` (not for types 8, 0x11 and 0x16) and `+0x152`, posts the messages and walks the tiles
+  once more (`004EDC10`).
+
+Two things differ from the original, and nothing else:
+
+- the collection files only things whose owner is the room's owner, so another player's thing no longer comes into a
+  room's list this way;
+- a piece the handover leaves in the list is taken out as the handover does it for every other piece (`004E62D0`), so
+  the loop also ends for a list that already holds such a piece. A list that still does not move is moved on, and no
+  list is walked more than 0x1000 times.
+
+Status: Reconstructed and compared with the machine code by AAO's equivalence test on 9,000 generated captures (equal
+calls and memory without a foreign thing; with one, equal to the original run without it; with a piece of the new
+owner in the list, equal to the original run with that piece beside the list). Not yet observed in play.
+
 ### 3.5 Library storage and research completion
 
 1. **Completion needs storage.** When a research item completes (`004C2DC0` → `00507040` → `004C6CF0` → `004E0870`), a
@@ -393,8 +444,19 @@ then by room type:
 Status: Verified statically. **Open:** the meaning of the element byte `+0x0C`, and which kind of thing the Graveyard
 test looks for (read by AAO as a creature in state `0x4B`; another reading takes it for an object).
 
-**`00454230`** is a wall-adjacent test that returns a direction. Status: Verified statically; its use as a transfer
-target is Open.
+**`00454230`, the wall place of a room tile.** It tries north, east, south and west in this order (table `006BC370`) and
+returns the first direction that fits. A direction fits when:
+
+- the neighbour there and the two outer diagonals beside it are solid and their terrain has the flag `0x10000`: in the 1.7
+  data Impenetrable Rock, Reinforced Wall and Edge of Map;
+- the tile's two neighbours along that wall belong to the same room, so the ends of a row never fit;
+- the parity is right: x for walls to the north and south (`CRoom +0x92`), y for walls to the east and west
+  (`+0x96`). The first tile with a fitting wall sets it.
+
+The furnishing of a room (`004EDFC0`) asks once per tile and places one wall object. So every second tile of a wall carries a
+piece, and a corridor one tile wide between two such walls carries no more pieces than along one; where one wall has a gap, the
+other one still gives the place. Status: Verified statically; the places of rooms one tile wide also by running the original
+`00454230` on generated rooms against AAO's count of them. The furnishing loop was not run in it. Observed in play: rooms one tile wide had the capacity this rule gives (a Workshop one more than its wall places, a Torture Chamber as many) in the 54 steps recorded; three of them, Torture Chambers, showed one more, unexplained. A Workshop whose walls were lost fell to capacity 0 and regained it when walls stood again, without new tiles. Its use as a transfer target is Open.
 
 **`004E8210`, a random room position.** Walks the room's tile chain, counts the tiles for which `00454110` (first
 argument set) or `00454230` (second argument set; wall positions with a direction) holds, picks one at random and
@@ -695,7 +757,8 @@ AAO reading recorded it as clear). Status: Verified statically (flag test), Obse
 - **Research order.** `004C3000` / `004C30F0`: the next item has state 2 (`004BAB20` rooms, `004BACD0` doors, `004BAE30`
   traps, `004BAFA0` spells; bounded record searches over player `+0x56`/`+0x5E`/`+0x66`/`+0x6E`), or is a spell upgrade
   (state 3, upgrade flag clear, spell data `+0x4B` set; spell data through `CWorld` vtable `+0x110`, `0050DD60`). The
-  order is fixed by the map. Status: Verified statically.
+  order is one list for the level ([below](#availability-in-a-skirmish-and-the-research-order)). Status: Verified
+  statically.
 - **Completion** needs Library storage ([3.5](#35-library-storage-and-research-completion)).
 - **Research productivity.** The research step `0047B000` takes the creature data value `+0x6BB` and scales it by a
   per-level percentage from `Obj6F2550 +0x201`: 100, 125, 175, 250, 300, 350, 400, 450, 550 and 700 % for levels 1 to 10.
@@ -704,6 +767,39 @@ AAO reading recorded it as clear). Status: Verified statically (flag test), Obse
   Open.
 - **State groups.** Research is group 4 (states 53 to 59), training 13, Combat Pit 16 and 31, fight 22; job class 5 is
   idle. Status: Verified statically.
+
+#### Availability in a Skirmish and the research order
+
+A map's variable file (`<Name>Variables.kld`, records of kind 2) gives each keeper's rooms and spells a value. What a
+Skirmish makes of it:
+
+| Value | Room | Spell |
+|---|---|---|
+| 3 | available | available |
+| 2 | **available at once** | to be researched |
+| 1 or 4 | not available | not available |
+| no record | not available; Treasury, Lair, Hatchery and Library are always available | to be researched |
+
+Status: Observed at runtime at the first tick, on five stock maps and on changed copies of one of them. On Siege, whose
+file gives the two keepers different values, both had the first keeper's. **Exception:** on a map whose keepers have
+different values, the one with value 2 had its rooms closed (state 2) from the first tick in some matches and open in
+others. **Open:** what decides between the two.
+
+- **The research order** is one list for the level, `CWorld +0x72EC` (`CResearchOrder` in Flame: items of 12 bytes at
+  `+0xC`, their number at `+0x14`; item types 1 room, 2 door, 3 trap, 4 spell). It is filled only by variable records of
+  kind 17 (type, id, time; handler `0051DB00`). The 1.7 `GlobalVariables.kwd` lists 12 spells, 6 doors and 11 traps and
+  **no room**, and no stock map has such a record. Status: Verified statically.
+- **So no room is researched in 1.7.** Rooms put into state 2 during a match stayed there after every spell and upgrade
+  was complete. This is what [Flame issue 45](https://github.com/DiaLight/Flame/issues/45) asks to bring back. Status:
+  Observed at runtime.
+- **The engine still can.** With kind 17 records for rooms in a map's variable file, and the rooms in state 2, they were
+  completed one after another. Status: Observed at runtime. **Open:** which code makes a room's value 2 available at the
+  start of a Skirmish.
+- **A level's files.** `<Name>.kwd` names its data files by path, in records of 72 bytes (id, 0, 64 characters). A
+  renamed level therefore loads the files of its old name. Status: Observed at runtime.
+- **First triggers must exist.** A record of `<Name>Players.kld` names the player's first trigger. When the trigger file
+  does not hold it, the walk `004C79A0` need not end and the level stops at its first tick. Status: Verified statically,
+  observed at runtime.
 
 ### 5.3 Research-capable creatures
 
@@ -799,10 +895,40 @@ from the profile field `+0x4B6` bits 28–29, gates on the time in the Prison `+
 | The job | `0046D810` gives a worker an unconscious creature: `+0x3E6` bit `0x200000`, `+0x3B9` = 0, not dragged (vtable `+0x74`, dword `+0x3C7`), **on a tile owned by the worker's keeper**. Enemies marked for the Prison come first, then the keeper's own creatures (these need a Lair place `+0x3B7` or a Lair), then other enemies. Task id `0xD`; a nearer worker takes the job over |
 | The drag | `0046E610` starts it: an own creature goes to the Lair (state `0x2D`), an enemy to the Prison (`0x2B`). `0048B4A0` begins and `0048B500` ends the dragging |
 | Without a drop | A worker asks its jobs in the order of the table `00698658` = {14, 8, 9, 1, 3, 13, 12}; bodies (kind 13, `0046E390`, which walks the owner's rooms) come near the end |
-| After a drop | State `0x4C` (`0046EAB0`) leads to state 11 (`00463DC0` sets the state's byte `+0x99`); the idle step `00463DF0` then first scans the jobs within distance `0x2000` (two tiles; `00468D10` with the evaluator `00469240`): digging first, an unconscious creature fourth |
+| After a drop | State `0x4C` (`0046EAB0`) leads to state 11 (`00463DC0` sets the state's byte `+0x99`); the idle step `00463DF0` then first scans the jobs around it (distance argument `0x2000`; `00468D10` with the evaluator `00469240`); the nearest tile that gives a job decides (next rows) |
 | Rooms | The Workshop (10) and room types 12 and 13 give a dropped worker another order first; a Treasury and the Heart take its gold |
+| Places at a job | A task (`MyTask`, 0x24 bytes) holds twelve worker tags at `+5`: four sides of three (`00508110` reads, `00508160` writes `side × 3 + place`). The dig evaluator `0046A550` tries three places on each open side (`0046AA48` "cmp di, 3", `0046AA67` "cmp ecx, 4"), so a tile open on one side takes three workers; the claim evaluator `0046AB50` uses one (`0046ACED`). A newcomer that is clearly nearer takes a place over and sets the holder idle (`0046A9CE`, `0046A9D6`; claim `0046AE05`, `0046AE34`). The job is written into the worker's state: kind `+0x98` (1 dig, 2 mine, 3 claim), tile `+0x8C`/`+0x90` |
+| Order after a drop | **Tile by tile, not job by job.** `00468D10` asks the worker's own tile, then goes outward in diamond rings, the tiles one step away first, up to three steps; each ring begins at one of its four sides by a random draw. At each tile the evaluator `00469240` asks a dig (`0046A550`), a claim (`0046AB50`), a wall to reinforce (`0046C1A0`), a body (`0046D810`), a repair (`0046AEA0`), and the first job ends the scan. A solid tile can only give a dig and an open one only a claim, so the nearer of the two wins, and at equal distance chance decides. Status: Verified statically |
+| Marks and their lists | The dig action `0x28` (`00512A20`, `00512D20`) asks for terrain flag 8 and more than 20 free tasks. Terrain that holds gold (word `+0x185` not 0) gives a task in list 2, all other terrain one in list 1. Action `0x29` takes the same branch (`00512C41`) and frees the tile's task of either list at once (`00507EF0`), whoever marked it and whoever works at it |
+| Claims | The claim tasks are in list 3, one worker a tile (`0046AB50`). A tile can be claimed when one of its four neighbours is the keeper's own, not solid and of an ownable terrain (`00453B30`). Three kinds: a path (worker state 15, `00453FC0`), an enemy's or neutral ground of the second kind (state 19, `00454000`), a tile of a room (states 17 and 18, `00454040`, the room's flag `+0x9A` bit 1), a neutral Portal included. A room changes its owner as a whole (`004E5650`). An ally's tile is refused (`004BF3D0`) |
 
 Status: Verified statically.
+
+### 5.7.1 What a creature does where the hand sets it down
+
+| Subject | Finding |
+|---|---|
+| The stun of a drop | State 255. `004810F0` compares the ticks since the drop with the dword `+0x74C` of the creature's definition; when they have passed the creature gets up (state 257). The pause is a value of the type |
+| Set down in a Lair | State 79. A creature with a bed (`+0x3B7`) goes to it (81), lies down (82) and sleeps (83); one without makes its home there (80) when a place is free |
+| Set down in a Hatchery | State 92: it eats when it is hungry |
+| Set down in a Treasury or on the Heart | State 188, then 189: it takes its pay when it is owed any |
+| An Imp with gold set down on its own Treasury or the Heart | `0046F0D1` asks for the worker with gold (`00464360`) and enters state 29 (`00466AC0`), which hands the gold in |
+
+Status: Verified statically; the states after a drop also observed at runtime.
+
+### 5.7.2 What a slap does to a creature
+
+Action `0x3E`, handled by `0048B8A0`, on a creature that is no captive:
+
+- **Speed.** The walking speed is set to 150% (`0048BBE3` to `0048BC01`), at least a quarter of the type's own speed and at
+  most one tile a tick, for 100 seconds (`0048BBCB` to `0048BBDA`, counted in the word `+0x459`). `0048E1AA` counts it down and
+  gives the type's speed (definition `+0x5B4`) back. A further slap meanwhile adds nothing (`0048BBC1`). Only the speed
+  changes: the handler touches neither digging, training nor research.
+- **Cost.** Health: the word `+0x61A` of the definition. Anger: the word `+0x6C9` of the definition, into bucket 5
+  ([5.1](#51-needs-pay-and-anger)). A sleeping creature is woken and owes a quarter of its sleep again.
+- **No effect** on a creature that is being dropped, is leaving or is stunned (states 76, 101, 193, 209, 255).
+
+Status: Verified statically. The two costs are not decoded per type here.
 
 ### 5.8 Elite (unique creature) attraction
 
@@ -821,7 +947,9 @@ replaces unique types by their base type (`004B7917`, flag `0x08000000` of `+0x6
   a creature, **before** the ordinary choice of [4.3](#43-the-portal-generator-attraction-and-weights).
 - **Conditions the report did not record.** The check is skipped while the global byte `0075AD4B` is 1 (read in many
   places; its meaning is Open), and when `004C6DD0(owner)` is negative. `004C6DD0` is the free capacity of the owner's
-  Lairs (`+0x67 − +0x6B` of each room of type 2) less the beds of its creatures that have no Lair yet.
+  Lairs (`+0x67 − +0x6B` of each room of type 2) less the beds of its creatures that have no Lair yet. It does not ask
+  whether a creature is held captive: creatures in an enemy's or the heroes' Prison count as creatures without a bed, and
+  they never ask for a larger Lair themselves.
 - **Order.** For ids 32 to 44 in order, with the flag `CPlayer +0xFCE + id × 4` clear, the matcher `004DD130(id)` tests
   the pattern. The first match gives that elite: at most one per call.
 - **Creation and the flag: correction of the report.** The match creates the creature at the Portal
@@ -841,8 +969,13 @@ replaces unique types by their base type (`004B7917`, flag `0x08000000` of `+0x6
   are right). Rooms of the pattern other than the anchor are tested by type only, not by area.
 - **The base type.** `createCreature` (`004B7900`) replaces the type by the definition byte `+0x5B3` when the
   definition's `+0x686` has `0x08000000` (`004B7917`); in `Creatures.kwd` that flag is set exactly on the 13 unique
-  creatures. What `+0x5B3` holds is **Open**, so the report's conclusion that a live count of an elite type reads 0 is
-  not verified.
+  creatures. `+0x5B3` holds the type of the ordinary kind, which the created creature carries at `+0x36F`; its own number
+  stays in its definition's byte `+0x770`. So a live count of an elite type by `+0x36F` reads 0, as the report said, and a count of
+  the ordinary kind includes the elite.
+- **When creation fails.** `createCreature` returns nothing when the world holds `0x1C0` (448) creatures (`CWorld +0x26`).
+- **Only the first anchor room is climbed.** After a window has failed, the climb is not made again (`004DD336`): the window of every
+  further room of the anchor's type and area begins at that room's own first tile. A second room of the same type and size can
+  therefore keep a correct pattern from being found.
 
 Status: Verified statically (Native, read by AAO; not reconstructed). Provenance: located by the external report on the
 Smart AI fork; decoded, verified and corrected by AAO in the pinned EXE.
@@ -960,6 +1093,7 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
 ## Open questions of this chapter
 
 - Claiming beyond water or lava: the native rule was not traced.
+- The object of type 100 a defeated keeper's rooms get, and the other callers of the object handover `0049C850`.
 - The runtime meaning of room availability 4.
 - The element byte `+0x0C` of `00454110` and the kind of thing its Graveyard branch looks for.
 - Whether a Library sale removes a spell until its book is stored again; the effect of a Workshop sale on manufacturing.
@@ -972,7 +1106,7 @@ fork; decoded and verified by AAO in the pinned EXE and its match logs. **Open:*
 - Whether the Master Keeper preset sets the angry-creature disposal flag.
 - Needs and anger: the ticks per second (`006F2590`) read from a level file; the creature flags `0x100`, `0x200` and
   `0x8000` in the anger and self-service tests; what a picked-up rebel does after a drop.
-- The global byte `0075AD4B` and the definition byte `+0x5B3` (elite attraction).
+- The global byte `0075AD4B` (elite attraction).
 - Whether the preset table matches the map file name or the map title.
 
 ## Sources

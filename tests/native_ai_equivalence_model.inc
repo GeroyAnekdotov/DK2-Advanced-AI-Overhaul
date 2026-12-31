@@ -1187,8 +1187,11 @@ int dk2::CPlayer::GetNumberOfCreaturesOfType_SpellShot(int spell) {
 // 004BB8A0 (three stack arguments: the spell, a position, a flag): may the player cast the spell at the position.
 // MODEL: the answer is the script's (the test is engine code the test does not run): 0 or a non-zero value. In the
 // phases with the test device it sometimes changes the position, which 00503060 hands to the cast as the same object.
+// A property may give a rule of its own for the places (spellPlaceForTest).
+namespace { bool (*spellPlaceForTest)(int x, int y) = nullptr; }
 int dk2::CPlayer::sub_4BB8A0(int spell, int position, int flag) {
     auto *const at = reinterpret_cast<dk2::Vec3i *>(intptr_t(position));
+    if (spellPlaceForTest) return spellPlaceForTest(at->x >> 12, at->y >> 12);
     note(idSpellTestAt); note(anyPlayerIndex(this)); note(uint32_t(spell) & 0xFF); note(uint32_t(at->x));
     note(uint32_t(at->y)); note(uint32_t(at->z)); note(uint32_t(flag)); note(stateDigest());
     const bool refused = scripted(256) < arena.script.battleRefuse;
@@ -2159,7 +2162,7 @@ uint32_t dk2::CWorld::getGameTick() { // 00517490
         put<uint16_t>(creature, 0x453, 0);
         creature[0x46F] = uint8_t(creature[0x46F] | 9);
         if (get<uint16_t>(creature, 0x28) != ownId) put<uint16_t>(creature, 0x3CB, ownId);
-        else put<uint16_t>(creature, 0x3B9, 0);
+        else put<uint16_t>(creature, 0x3B9, 0), put<uint16_t>(creature, 0x3CB, 0);
         uint8_t *const definition = get<uint8_t *>(creature, 0x370);
         definition[0x686] = uint8_t(definition[0x686] | model::definitionPickable);
         static const uint32_t states[] = {0x88, 0x10, 0x20, 0x40, 0x90};

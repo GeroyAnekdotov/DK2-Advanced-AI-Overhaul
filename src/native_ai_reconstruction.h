@@ -223,6 +223,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "work_facts.h"
+
 namespace dk2 {
     struct MyComputerPlayer; struct CRoom; struct MyPlayerMessage; struct CPlayer; struct MyCreatureDataObj; struct Vec3i;
     struct CCreature;
@@ -280,6 +282,9 @@ namespace aao::recon {
             // [expansion] yield_ticks: no failure. The route gave the task slot to room planning; the
             // objective is chosen again after that (Development::due).
             Yielded,
+            // The way to a Portal or Mana Vault was open before, the goal was chosen again and is still not the keeper's, and
+            // its land has come no nearer: a failure, with the growing wait and a turn for the attack planner.
+            Unclaimed,
         };
         // The plot whose tile build stopped at a tile the keeper could not pay (free_room_tiles = false). The
         // fields the tile build 004FD2B0 reads: the build token +0x98, the rectangle +0x72, the cursor +0x76 and the
@@ -328,8 +333,15 @@ namespace aao::recon {
             RoomWounded,       // the Training Room path: the native rescue of the wounded (004FF260) calls it wounded
             RoomPitFull,       // the Training Room: the Combat Pit's slot search found no slab it accepts
         };
-        // One action of the budget was spent on the fighter (tag); `dropped` says whether the hand dropped it.
+        // A fighter (tag) passed the pick-up tests; `dropped` says whether the hand moved it, which spends one action.
         virtual void trainingChoice(dk2::MyComputerPlayer &computer, uint16_t creature, Training where, bool dropped) = 0;
+        // Diagnostics only (work_facts.h): the training moves are done with a fighter (its tag and type),
+        // and this is the test that stopped it, or where it was sent. Every fighter of a review is named once. The code
+        // tells what it has decided; it asks nothing for it, and no decision reads it back.
+        virtual void trainingGate(dk2::MyComputerPlayer &computer, uint16_t creature, uint8_t type, work::Gate gate) = 0;
+        // The hand is about to put an Imp to work at the tile, or (`body` not 0) beside the unconscious creature on it.
+        // Diagnostics only: nothing reads it back.
+        virtual void impSent(dk2::MyComputerPlayer &computer, uint16_t imp, uint16_t body, int x, int y) = 0;
 
         // [economy] connecting_earth_tiles: the seam dig marked these earth tiles to give an Imp access
         // to the gold tile (x, y), which the access check had refused, and then the gold tile.
@@ -339,8 +351,10 @@ namespace aao::recon {
         // Reconnect ([rooms.upkeep] restore_access) is no objective of the step: the route that restores access to
         // a room of the keeper's that its creatures cannot reach. It uses the objective route's planner and memory, and
         // is outside every table of the step's objectives (objectiveKinds).
+        // Land ([expansion] claim_land): land taken for itself while nothing else can be reached; outside the tables too.
+        // Trap ([expansion.devices] clear_threats): a device of the heroes that fires at the keeper's land; outside them too.
         enum class Objective : uint8_t { Portal = 1, InfiniteGold, FiniteGold, ManaVault, NeutralCreature, MagicItem,
-                                         Reconnect };
+                                         Reconnect, Land, Trap };
         static constexpr unsigned objectiveKinds = 6;
         enum class Ineligible : uint8_t {
             OutOfRange,          // outside the build area or farther than the objective's distance from every own room
@@ -356,6 +370,9 @@ namespace aao::recon {
             // [economy.infinite_gold_cover]: every side a gem seam could be worked from lies under fire
             NoSafeSide,
             AlliedLand,          // the target lies on land of a keeper the keeper is allied with
+            NotPayable,          // [hard_strategy.gold] payable_routes: the bridges of the way cost more than there is
+            ObstacleHeld,        // [operations.retreat]: the device that is the goal, or one that fires at the item, was given
+                                 // up for its losses less than retreat_hold_ticks ago
         };
         // The step runs at most once per `interval` ticks: true (and the check is stamped) when it is due.
         virtual bool expansionDue(dk2::MyComputerPlayer &computer, unsigned interval) = 0;
@@ -374,6 +391,11 @@ namespace aao::recon {
             bool checked = false, forced = false;
             uint32_t checkTick = 0;
             uint8_t verdict[objectiveKinds + 1] = {}, why[objectiveKinds + 1] = {};
+            // [hard_strategy.offence] attack_turn_ticks: when the attack planner had its turn the last time.
+            bool planned = false;
+            uint32_t plannedTick = 0;
+            // An objective's route has failed since the attack planner had its turn: a possible attack goes first once.
+            bool owed = false;
         };
         // Diagnostics only: what the last check said of an objective kind.
         enum class ObjectiveVerdict : uint8_t {
@@ -388,6 +410,10 @@ namespace aao::recon {
         // True while an objective at (x, y) failed less than `retryTicks` ago.
         virtual bool objectiveFailed(dk2::MyComputerPlayer &computer, Objective kind, unsigned x, unsigned y,
                                      unsigned retryTicks) = 0;
+        // The ground has changed (claim_land). `opened` has a byte for each tile of the map (width x height): not 0 where the
+        // tile, or for a tile in solid ground one beside it, could not be reached at the look before and can be reached now.
+        // The failed deposits and objectives whose own target lies there are forgotten; every other failure keeps its wait.
+        virtual void forgetFailuresAt(dk2::MyComputerPlayer &computer, const uint8_t *opened, unsigned width, unsigned height) = 0;
         virtual void objectiveIneligible(dk2::MyComputerPlayer &computer, Objective kind, unsigned x, unsigned y,
                                          Ineligible why) = 0;
         // The step started the route of an objective to (x, y); `distance` in tiles from the route's start.
@@ -434,6 +460,8 @@ namespace aao::recon {
             // Guards (counted in the guards, not here as devices): those whose walk crosses water or lava or that stand
             // in it (liquidGuards), and those that cannot walk to a judged tile but fire on one (firingGuards).
             uint8_t liquidGuards = 0, firingGuards = 0;
+            // [attack.force]: the guards' strength at their health and the covering traps' threat.
+            uint32_t strength = 0;
             bool first = false;       // the first device counted (not an alarm), for the record
             uint8_t firstKind = 0, firstType = 0;
             uint16_t firstX = 0, firstY = 0;
@@ -441,7 +469,7 @@ namespace aao::recon {
         // The army test of a guarded objective, as it was made. `creatures` and `levelSum` are the whole
         // army's; `strongestLevelSum` the level sum of its `minimumCreatures` strongest fighters (the test, guardedArmyReady),
         // `neededLevelSum` = minimumCreatures x minimumAverageLevel; `failed` the first test that failed.
-        enum class GuardedFailed : uint8_t { None, Rooms, Creatures, Levels };
+        enum class GuardedFailed : uint8_t { None, Rooms, Creatures, Levels, Strength };
         struct GuardedArmy {
             unsigned creatures = 0, levelSum = 0, minimumCreatures = 0, minimumAverageLevel = 0;
             unsigned neededLevelSum = 0, strongestLevelSum = 0, missingRoom = 0;
@@ -528,9 +556,11 @@ namespace aao::recon {
             uint8_t wanted = 0, dropped = 0, escalations = 0;
             bool callCast = false;
             uint16_t fighters[fighterSlots] = {}; // the creatures dropped for this door
+            uint8_t fighterTypes[fighterSlots] = {}; // their types: the engine reuses the tag of a dead creature
             uint8_t fighterCount = 0;
             // The record is the operation record ([operations.retreat]), for a door and for a hostile device.
-            uint8_t kind = 0;                        // 0: a door; 1: a device (x, y its tile)
+            uint8_t kind = 0;                        // 0: a door; 1: a device (x, y its tile); 2: the heroes that
+                                                     // guard land whose way is open (x, y: one of them)
             uint8_t fighterState[fighterSlots] = {}; // per fighter: 0 takes part, 1 lost, 2 brought home
             uint8_t losses = 0, recovered = 0;
             bool redrop = false;                     // the next drop may take a fighter of the list again
@@ -563,6 +593,22 @@ namespace aao::recon {
             uint8_t access = 0, nextWork = 0;
             uint16_t ownX = 0, ownY = 0;
             uint16_t dropX = 0, dropY = 0;
+            uint8_t resort = 0;                      // OperationResort: how a device nobody can be dropped under is fought
+            bool damaged = false;                    // the target has lost health since the operation began
+        };
+        // A device whose approach waits for a claim that does not come (the device kills the Imps or frightens them off): the
+        // fighters are dropped where they see it, else on the keeper's nearest ground and called to it.
+        enum OperationResort : uint8_t { ResortNone, ResortSeen, ResortCalled };
+        // The device an approach waits before: since when, the last look.
+        struct ApproachWait {
+            bool known = false;
+            uint16_t x = 0, y = 0;
+            uint32_t since = 0, seen = 0;
+        };
+        // The Calls to Arms spent on one device: kept over tries and over other devices looked at in between.
+        struct DeviceCalls {
+            uint16_t x = 0, y = 0;
+            uint8_t calls = 0;
         };
         // The access of a device removal (DoorBreach::access, for the records). Closed: no ground of the
         // keeper walks to the device; OutOfSight ([expansion.devices] drop_in_sight): the keeper's ground walks to it, but
@@ -577,7 +623,8 @@ namespace aao::recon {
             TimedOut,   // limit_ticks
             RouteEnded, // the route of the operation ended for another reason
             NoProgress, // a device defends the target, a fighter was lost and the target took
-                        // no damage for engage_ticks
+                        // no damage for engage_ticks; or retreat_after_losses fighters are lost and the target
+                        // (a door or device) has taken no damage at all
         };
         struct RouteState {
             RoutePlan plan;
@@ -596,6 +643,23 @@ namespace aao::recon {
             uint16_t callTag = 0;
             uint32_t callRemovalTick = 0;
             uint8_t callRemovals = 0;
+            // The engine makes the banner after the cast (at `callTick`): until then the player's tag names the old one.
+            bool callPending = false, callFromSave = false; // `callFromSave`: looked for after a load, perhaps there is none
+            uint32_t callTick = 0;
+            ApproachWait approach; // outlives the route: a route that gave its turn away comes back to the same device
+            static constexpr unsigned calledSlots = 16;
+            DeviceCalls called[calledSlots]; // the oldest makes room
+            uint8_t nextCalled = 0;
+            // [operations.retreat] retreat_hold_ticks: the doors and devices an operation was given up at for its losses, and
+            // until when. A route that comes to one meanwhile gives up there, and a goal behind it is not chosen. Kept apart
+            // from the memory of failed goals: new ground does not end it. Not saved with a game.
+            struct HeldObstacle {
+                uint16_t x = 0, y = 0;
+                uint32_t until = 0;
+            };
+            static constexpr unsigned heldSlots = 8;
+            HeldObstacle held[heldSlots]; // the oldest makes room
+            uint8_t nextHeld = 0;
             // This call of the route dig serves a launched attack route with the planner: the path ends at the attacked
             // keeper's border, crosses no other hostile land and breaks no door or device.
             bool attack = false;
@@ -682,9 +746,47 @@ namespace aao::recon {
             // hand starts again from a drop tile that is not nearer the front until contact_retry_ticks have passed.
             struct HandFront {
                 bool futile = false;
+                bool anyCall = false; // the offensive ended for want of a frontline: it holds for an attack with a call too
                 uint16_t x = 0, y = 0, steps = 0, attacked = 0;
                 uint32_t tick = 0;
             } handFront;
+            // [defence] heart_defence_percent: defenders are being brought home for the Heart (defendHeart). `defenders`: the
+            // fighters the hand carried home, which stay while it lasts. Not saved: after a load the next look judges anew.
+            struct HomeDefence {
+                static constexpr unsigned slots = 32;
+                bool active = false, critical = false, lacking = false;
+                uint8_t count = 0, quiet = 0;
+                int16_t heartHealth = -1; // at the last look (-1: not known)
+                uint16_t defenders[slots] = {};
+                uint32_t since = 0, lookTick = 0, askTick = 0;
+                uint32_t threat = 0, needed = 0, carried = 0;
+                // The threat is critical and the defenders do not match it: since when (0: it is not), and the looks in a row that
+                // found nobody else to carry home with every banner gone.
+                uint32_t criticalTick = 0;
+                uint8_t stranded = 0;
+                // Fighters the hand did not take when asked, and when.
+                static constexpr unsigned refusals = 4;
+                uint16_t refusedTags[refusals] = {};
+                uint32_t refusedTicks[refusals] = {};
+                uint8_t refusedNext = 0;
+                void refuse(uint16_t tag, uint32_t now) {
+                    refusedTags[refusedNext] = tag;
+                    refusedTicks[refusedNext] = now;
+                    refusedNext = uint8_t((refusedNext + 1) % refusals);
+                }
+                bool refusedNow(uint16_t tag, uint32_t now, uint32_t hold) const {
+                    for (unsigned i = 0; i < refusals; ++i)
+                        if (refusedTags[i] == tag && now - refusedTicks[i] < hold) return true;
+                    return false;
+                }
+            } homeDefence;
+            // [attack.army]: the gatherings in a row that ended without an attack, for every rival (its player number), and until when
+            // the wait after the last one lasts. A count of its own: a tunnel that was dug meanwhile says nothing about them. It
+            // ends with an offensive that begins, or when the rival's land has come within reach.
+            struct FailedMusters {
+                uint8_t count[16] = {};
+                uint32_t until = 0;
+            } failedMusters;
             // [attack.army] drop_in_sight: an attack by hand waits for ground of the keeper from which its
             // fighters see an enemy; (x, y) is the tile the Imps claim towards the front next, set at `tick`. The Imp
             // relocation carries Imps there ([creatures.imp_relocation]).
@@ -707,10 +809,13 @@ namespace aao::recon {
             // starts until holdUntil; after it, against the players it retreated from (attacked, their bits), the army
             // goes again only when its strength reaches the defence that defeated it (defence), scaled by the enemy's
             // whole strength now against then (enemyThen).
+            // [hard_strategy.offence] recovery_mode: ownThen is the fit army's strength at the retreat, lookTick the last
+            // look at the hold (0: none yet).
             struct Recovery {
                 bool active = false;
                 uint16_t attacked = 0;
                 uint32_t tick = 0, holdUntil = 0, defence = 0, enemyThen = 0;
+                uint32_t ownThen = 0, lookTick = 0;
             } recovery;
             // [attack] primary_opponent: the one rival keeper the offensives concentrate on (its player
             // number), since when, the last progress against it (a route's new least, a stored tunnel or an arrival, an
@@ -820,6 +925,113 @@ namespace aao::recon {
                 uint32_t tick = 0;
                 unsigned moved = 0;
             } impRelocation;
+            // [creatures.imp_logistics]: the Imps carried lately, each with the tile it was carried for.
+            struct ImpLogistics {
+                static constexpr unsigned slots = 64;
+                struct Sent {
+                    uint16_t imp = 0, x = 0, y = 0; // imp 0: a free slot
+                    uint32_t tick = 0;
+                } sent[slots];
+                unsigned moved = 0;
+            } impLogistics;
+            // [scheduler] park_rooms: the marked room that is built beside the task slot (`room.held`), since when, and
+            // the tiles placed. The fields are those the tile build 004FD2B0 reads.
+            struct ParkedRoom {
+                Plot room;
+                uint32_t sinceTick = 0, progressTick = 0; // progressTick: the last tile placed or the last step of the cursor
+                unsigned placed = 0;
+            } parkedRoom;
+            // [rooms.narrow]: a room one tile wide (0: the Workshop, 1: the Torture Chamber). Its tiles in the order they are
+            // built, the first `given` of them handed to the plot dig so far; per tile the side (a bit: north, east, south,
+            // west) whose wall is to carry the furniture, 0 at a corner of the Heart's ring. `asked`: a creature found the
+            // room full. The ticks: since when the wall is waited for, a tile is missing, the room is gone.
+            struct NarrowRoom {
+                static constexpr unsigned limit = 32;
+                uint8_t type = 0; // 0: none
+                uint8_t count = 0, given = 0;
+                uint8_t x[limit] = {}, y[limit] = {}, wall[limit] = {};
+                bool heart = false, asked = false;
+                unsigned steps = 0;
+                uint32_t startTick = 0, waitTick = 0, lossTick = 0, goneTick = 0;
+            } narrow[2];
+            struct NarrowSearch { // no line was found at this tick: the room is built as configured for a while
+                bool none = false;
+                uint32_t tick = 0;
+            } narrowSearch[2];
+            struct NarrowLook {
+                bool known = false;
+                uint32_t tick = 0;
+            } narrowLook;
+            // [scheduler] prepare_room: the ground dug and claimed for the next room (`room.held`; its fields are those of a
+            // parked room), the passage to it, and the work left on it. `withdrawn`: its marks were taken back for more
+            // important work, until that has had its Imps for a while (`calmTick`).
+            struct PreparedRoom {
+                static constexpr unsigned passageLimit = 64;
+                Plot room;
+                uint16_t passageX[passageLimit] = {}, passageY[passageLimit] = {};
+                uint8_t passage = 0;
+                bool withdrawn = false, ready = false;
+                uint16_t left = 0; // 2 a solid tile, 1 an open one not the keeper's
+                uint32_t sinceTick = 0, lookTick = 0, progressTick = 0, calmTick = 0, otherTick = 0;
+            } prepared;
+            struct Prepare { // the last try and the last look for its use; `planning`: the plot is being chosen now
+                bool known = false, planning = false, used = false;
+                uint32_t tick = 0, useTick = 0;
+            } prepare;
+            // The gold mined between two looks, for "payable soon".
+            struct Income {
+                bool known = false;
+                uint32_t tick = 0, perThousandTicks = 0;
+                int32_t mined = 0;
+            } income;
+            // What the last count of the waiting work found: free places the Imps on their way do not fill, spare Imps, and
+            // since when a tile more important than the prepared ground has had nobody.
+            struct Capacity {
+                bool known = false, starved = false;
+                unsigned places = 0, spare = 0;
+                uint32_t tick = 0, starvedTick = 0;
+            } capacity;
+            // [attack.force]: since when the army has waited for the strength to attack these players without its share of
+            // their strength (in percent) getting better; no gathering before `retryTick`.
+            struct ForceWait {
+                bool known = false;
+                uint16_t attacked = 0;
+                uint32_t since = 0, percent = 0, retryTick = 0;
+            } forceWait;
+            // [attack.force]: the army's stand against an enemy on its way to the Heart. While it is the army's (`tick`: the
+            // last look), the attack response sends nobody there. After a lost one (until `failedUntil`) the next needs the
+            // strength for the enemy.
+            struct HomeStand {
+                uint32_t tick = 0, failedUntil = 0;
+                uint16_t x = 0, y = 0;
+            } homeStand;
+            // [creatures.imp_logistics] gold_from_walls: room planning found no gold for the next room.
+            struct GoldShort {
+                bool known = false;
+                uint32_t tick = 0, needed = 0;
+            } goldShort;
+            // [creatures.imp_logistics] claim_objectives: the way to (x, y) is open; the tile to claim next, and since when
+            // it has been the same.
+            struct ObjectiveClaim {
+                bool active = false;
+                uint8_t kind = 0;
+                uint16_t x = 0, y = 0, frontX = 0, frontY = 0;
+                uint32_t tick = 0, progressTick = 0;
+            };
+            ObjectiveClaim claims[4];
+            // Claims that made no progress: the target rests until `until`, longer each time.
+            struct ClaimRest {
+                uint16_t x = 0, y = 0;
+                uint8_t times = 0;
+                uint32_t until = 0;
+            } claimRests[4];
+            // [scheduler] loan_after_ticks: the tile the running route waits at and since when; the last loan.
+            struct SlotWait {
+                bool known = false, lent = false;
+                uint16_t x = 0, y = 0;
+                uint32_t sinceTick = 0, loanTick = 0;
+                unsigned loans = 0, rooms = 0;
+            } slotWait;
             // [creatures.imp_relocation], trapped Imps: the Imps seen inside a Combat Pit or a Prison of
             // the keeper at every look since `since`; `hold`: no further release of this Imp before that tick.
             struct TrappedImps {
@@ -839,6 +1051,7 @@ namespace aao::recon {
                 static constexpr unsigned slots = 96;
                 struct Creature {
                     uint16_t tag = 0; // 0: a free slot
+                    uint8_t type = 0; // the creature's type: the engine reuses the tag of a dead creature
                     uint8_t need = 0; // WelfareNeed
                     bool reported = false;
                     uint32_t since = 0, seen = 0, carried = 0;
@@ -889,6 +1102,118 @@ namespace aao::recon {
                 } targets[targetSlots];
                 uint32_t soldTiles[2048] = {};
             } bridges;
+            // [creatures.elite]: the room pattern the keeper builds for an elite creature, one at a time. `id`: the elite's
+            // type (32 to 44); (x, y): the north-west corner of the pattern's window; `original`: what each tile of the
+            // window was before, by the pattern's rows of seven: a room type, eliteFloor (the keeper's open ground) or
+            // eliteGround (to be dug or claimed first). `skipped`: tiles given up while the rooms are built back.
+            // `outcome`: EliteOutcome, why the pattern is taken down. `attempts`, `retryTick`: by elite, the patterns
+            // that brought none and when the last of them ended.
+            struct Elite {
+                static constexpr unsigned patterns = 13, cells = 49, firstId = 32;
+                enum Phase : uint8_t { Idle, Preparing, Converting, Waiting, Restoring };
+                uint8_t phase = Idle, id = 0, outcome = 0, refused = 0, repairs = 0, digs = 0;
+                uint16_t x = 0, y = 0;
+                uint8_t original[cells] = {}, skipped[cells] = {};
+                bool known = false;
+                uint32_t tick = 0, startTick = 0, phaseTick = 0, progressTick = 0;
+                int goldBefore = 0;
+                unsigned sold = 0, built = 0;
+                uint16_t creature = 0; // the elite that came
+                uint8_t attempts[patterns] = {};
+                uint32_t retryTick[patterns] = {};
+                unsigned started = 0, arrived = 0, wasted = 0; // of the match
+            } elite;
+            // [hard_strategy] (hard_strategy.inc). Not kept in a saved game: after loading, the standing rooms are what the
+            // strategy goes on from.
+            struct Hard {
+                static constexpr unsigned slots = 4, side = 12, cells = side * side, passageLimit = 64, layoutLimit = 13; // one for every elite creature
+                // A room under way: the window from (x, y), and by rows of `w` what each of its tiles is to be (a room type;
+                // 0: no tile of the work). The passage leads to it from the dungeon.
+                enum Kind : uint8_t { Free, NewRoom, Growth, Layout };
+                struct Work {
+                    uint8_t kind = Free, type = 0, elite = 0, order = 0xFF; // order: the place among the primary rooms
+                    uint8_t w = 0, h = 0, passage = 0, refused = 0;
+                    bool lastTile = false; // a pattern that lacks nothing but the tile that waits for its creature, since lastTick
+                    bool repair = false;   // a pattern that stood and lost a tile: the wait for its creature goes on
+                    uint16_t x = 0, y = 0, left = 0, placed = 0; // left: 2 a tile to dig, 1 a tile to claim
+                    uint8_t want[cells] = {};
+                    uint16_t passageX[passageLimit] = {}, passageY[passageLimit] = {};
+                    uint32_t startTick = 0, progressTick = 0, lookTick = 0;
+                    uint32_t lastTick = 0, claimTick = 0, groundTick = 0, builtTick = 0; // the first tile claimed, the ground whole, the first room tile
+                } works[slots];
+                // The room patterns of elite creatures the strategy built, for good. `came`: the creature is there, or its one
+                // chance is spent; `missing`: at `tick` no ground was found for it, or it was given up. Its rooms serve on.
+                struct EliteLayout {
+                    uint8_t elite = 0, w = 0, h = 0; // elite 0: a free slot
+                    bool built = false, came = false, missing = false;
+                    uint16_t x = 0, y = 0;
+                    uint32_t tick = 0;
+                } layouts[layoutLimit];
+                // By room type: the ground kept for its growth, the last search in vain, and since when it has been full.
+                struct Ground {
+                    uint8_t w = 0, h = 0; // 0: none
+                    uint16_t x = 0, y = 0;
+                    bool failed = false;
+                    uint32_t failedTick = 0, fullTick = 0;
+                } ground[32];
+                // standingTick: since when every primary room stands (0: not); shortTick: since when the next tile has waited for
+                // its gold (0: it does not); manaTick: since when Imps have waited for the mana of an exchange.
+                bool planned = false, secondary = false, trainsFirst = false; // trainsFirst: reported
+                uint32_t planTick = 0, standingTick = 0, shortTick = 0, manaTick[3] = {}, mineTick = 0; // manaTick: one for each asker (ManaAsker)
+                // The gold for the way to the next income: the bridges of the cheapest known way to infinite gold not worked yet
+                // (`way`, seen at `wayTick`), the wages of the last payday, the finite gold within reach, and what of it is held
+                // back now.
+                struct Reserve {
+                    bool known = false, wayKnown = false, worked = false;
+                    uint32_t tick = 0, way = 0, wayTick = 0, owed = 0, wages = 0, reachable = 0, held = 0;
+                    uint32_t unpaidTick = 0, unpaidAsked = 0; // since when a way to infinite gold could not be paid
+                } reserve;
+                uint32_t bridgeTick = 0, bridgeAskTick = 0; // since when a bridge has been waited for, and when it was asked last
+                unsigned built = 0, givenUp = 0, sold = 0; // of the match
+            } hard;
+            // [hard_strategy.hand] (hand_management.inc). Not kept in a saved game: the next look finds everything again.
+            struct Hand {
+                static constexpr unsigned slots = 160, jobs = 10;
+                // A creature the hand has moved: for what and when; an Imp with gold: the ground it stood on at its mine.
+                struct Sent {
+                    uint16_t tag = 0, mineX = 0, mineY = 0;
+                    uint8_t type = 0, job = 0;
+                    bool judged = false;
+                    uint32_t tick = 0;
+                } sent[slots];
+                // Since the last summary: the moves by job, how many had arrived and how many walked again a moment later; the
+                // tiles saved, the moves the engine or a full room refused, and the errands that found no action left.
+                unsigned made[jobs] = {}, arrived[jobs] = {}, walking[jobs] = {}, tiles = 0, refused = 0, waited = 0;
+                uint32_t summaryTick = 0;
+            } hand;
+            // [expansion] claim_land: the tiles barred for good at the last look. [spells] create_gold: the gold mined at the
+            // last mark, the income since the one before (gold in 1000 ticks), and the casts. Neither is kept in a saved game.
+            // `least`: the fewest open tiles in reach that are not the keeper's, since leastTick; goldTick: when a deposit no way
+            // leads to was tried again.
+            // The Portals and Mana Vaults a route found its way open to: when, and how far the keeper's land was from them
+            // then (squared tiles). Chosen again without the land having come nearer, the goal counts as failed. Not saved.
+            struct Arrival {
+                bool used = false;
+                uint8_t kind = 0;
+                uint16_t x = 0, y = 0;
+                uint32_t tick = 0, gap = 0;
+            };
+            static constexpr unsigned arrivalSlots = 4;
+            Arrival arrivals[arrivalSlots]; // the oldest makes room
+            uint8_t nextArrival = 0;
+            struct Land {
+                bool known = false, goldTried = false;
+                bool rooms = false; // the last look counted the rooms that can be taken as the land
+                uint32_t barred = 0, reached = 0, least = 0, leastTick = 0, goldTick = 0;
+            } land;
+            struct CreateGold {
+                bool marked = false, incomeKnown = false, asked = false;
+                uint8_t waits = 0; // what the last look waited for, for the record of a change
+                uint32_t markTick = 0, askTick = 0, income = 0;
+                uint32_t madeTick = 0, made = 0; // the gold of the casts since madeTick, which the Imps may still have to carry
+                int32_t markMined = 0;
+                unsigned casts = 0;
+            } createGold;
             // [creatures.welfare] critical_recovery: the creatures in critical condition, kept out of deliberate
             // deployments until they have recovered. `cause`: CriticalCause; `since`: the tick it was first found;
             // `better`: the first tick of its recovery (0: not recovering); it is available again once it has stayed
@@ -897,6 +1222,7 @@ namespace aao::recon {
                 static constexpr unsigned slots = 48;
                 struct Creature {
                     uint16_t tag = 0; // 0: a free slot
+                    uint8_t type = 0; // the creature's type
                     uint8_t cause = 0;
                     uint32_t since = 0, better = 0, seen = 0;
                 } creatures[slots];
@@ -921,6 +1247,11 @@ namespace aao::recon {
                 uint32_t exchangeTick = 0;
                 SacrificeRing exchangeRing;
                 unsigned exchanges = 0, lapsed = 0; // of the match: exchanges begun, and those that ended unfinished
+                // [hard_strategy.exchanges] before_training: the exchange-only creature types (bits) of the exchanges that could be
+                // completed at the look of awaitedTick. Not kept in a saved game: the next look finds them again.
+                uint64_t awaited = 0;
+                uint32_t awaitedSince = 0; // since when creatures have been kept waiting without an exchange (0: none waits)
+                uint32_t awaitedTick = 0;
             } sacrifice;
             // [prisoners] kill_unwanted: the prisoner being slapped, its health at the last slap, and the slaps that did
             // nothing in a row.
@@ -931,21 +1262,26 @@ namespace aao::recon {
                 uint32_t tick = 0, holdUntil = 0;
                 unsigned slaps = 0, killed = 0;
             } cull;
-            // [training] combat_pit_pairs: the melee fighters of the Pit that fight a ranged one, each since when.
+            // [training] combat_pit_pairs: the melee fighters of the Pit that fight a ranged one, each since when, and when
+            // the hand last moved it (0: never). `seen`: at the last look; `fights`: `since` holds.
             struct PitDuel {
                 uint16_t tag = 0;
-                uint32_t since = 0;
+                bool fights = false, seen = false;
+                uint32_t since = 0, moved = 0;
             };
             static constexpr unsigned pitDuelSlots = 16;
             PitDuel pitDuels[pitDuelSlots];
             // [creatures.expel], [creatures.sacrifice]: which rules are in force at the tick of the last look (`temple`:
             // those of the Temple) and the creature types its enabled recipes use; the last removal, and how many
-            // creatures (no workers) the keeper had before it.
+            // creatures (no workers) the keeper had before it. `creature`, `type`: the creature that was sent through a Portal
+            // (0: none, or it went to the Temple). It is the keeper's for some ticks more and is not counted meanwhile.
             struct Removal {
                 bool looked = false, temple = false, removed = false;
                 uint32_t lookTick = 0, tick = 0;
                 uint64_t offered = 0;
                 unsigned populationBefore = 0;
+                uint16_t creature = 0;
+                uint8_t type = 0;
             } removal;
         };
         virtual Development &development(dk2::MyComputerPlayer &computer) = 0;
@@ -1235,9 +1571,28 @@ namespace aao::recon {
             bool moving = false;
             uint32_t moveTick = 0;
             unsigned moves = 0;
+            // [attack.army] hold_from_progress: the offensive's last gain (an enemy killed, a door or trap destroyed, a
+            // frontline nearer the front, the banner moved forward). advance_superiority_percent: since when the army
+            // at its banner has been that much stronger than the enemies there (0: it is not).
+            uint32_t gainTick = 0, superiorTick = 0;
+            // The ticks defenders were at home for the Heart since `holdRestedFrom`, the cast or the gain the hold is counted
+            // from: the hold of the offensive rested meanwhile (holdStart).
+            uint32_t holdRested = 0, holdRestedFrom = 0;
+            // The ticks of the gathering during which a Call to Arms stood that is not the army's (the battle step's): its time
+            // rested (musterTicks); and the army step's last look at it.
+            uint32_t musterRested = 0, musterTick = 0;
+            // banner_place_limit_ticks: where the army's banner stands and since when. recast_delay_ticks: not before.
+            uint16_t placeX = 0, placeY = 0;
+            uint32_t placeTick = 0, recastTick = 0;
+            // A move by the place limit restarts no clock of the offensive: the next cast keeps castTick.
+            bool keepCastTick = false;
             // The army's own call the army removed (a move or a retreat), still to be confirmed gone; when last asked.
             uint16_t callTag = 0;
             uint32_t callRemovalTick = 0;
+            // The engine makes the banner some time after the cast (at `callCastTick`): a call taken back before that is
+            // removed as soon as its banner stands.
+            bool callPending = false;
+            uint32_t callCastTick = 0;
             // The last tick the army judged its call before the native removal test, its verdict then (kept: the
             // native test did not run), and since when nothing is left to fight at the banner.
             uint32_t bannerTestTick = 0, bannerFreeTick = 0;
@@ -1249,6 +1604,7 @@ namespace aao::recon {
             // the frontline) with their value when they joined (threat at their level); lost once each.
             struct Member {
                 uint16_t tag = 0;
+                uint8_t type = 0; // the creature's type (0: a door or trap): the engine reuses the tag of a dead one
                 bool lost = false;
                 uint32_t value = 0;
             };
@@ -1266,6 +1622,26 @@ namespace aao::recon {
             unsigned losses = 0, foeLosses = 0, postsDestroyed = 0, judgedLosses = 0, judgedPosts = 0, reassessments = 0;
             uint32_t lostValue = 0, foeLostValue = 0, judgedLostValue = 0, judgedFoeLostValue = 0;
             uint16_t judgedSteps = 0;
+            // [attack.force]: the fighters chosen for the offensive (`sized`; `whole`: everybody who can go), their strength
+            // when they were last chosen and the defence expected then; the last judgement, the last look that found the
+            // army ahead, the last progress, and the looks in a row that found it hopeless; the losses and the frontline
+            // that progress is measured from.
+            struct Chosen {
+                uint16_t tag = 0;
+                uint8_t type = 0;
+            };
+            static constexpr unsigned groupSlots = 64;
+            Chosen group[groupSlots];
+            unsigned groupCount = 0, raises = 0, weakLooks = 0;
+            bool sized = false, whole = false, extended = false;
+            uint32_t groupValue = 0, expected = 0, expectedLocal = 0, judgeTick = 0, aheadTick = 0, progressTick = 0;
+            bool home = false; // [attack.force]: the enemy can walk to the keeper's Heart; no share is asked and no clock runs
+            bool danger = false; // and it is about to reach the Heart: everybody goes, nothing is waited for
+            uint32_t waveTick = 0;
+            unsigned wave = 0;   // at home the hand drops several fighters after one another: how many are still to go
+            uint32_t seenLostValue = 0, seenFoeLostValue = 0;
+            unsigned seenPosts = 0;
+            uint16_t seenSteps = 0;
             // The army retreats (its survivors are lifted home, those in a fight too, for retreat_limit_ticks).
             bool retreating = false;
         };
@@ -1276,6 +1652,7 @@ namespace aao::recon {
             static constexpr unsigned slots = 32;
             struct Sent {
                 uint16_t imp = 0, body = 0; // imp 0: a free slot
+                uint8_t bodyType = 0;       // the creature's type: the engine reuses the tag of a dead one
                 uint32_t tick = 0;
                 bool open = false;          // the creature's fate is not reported yet
             };
@@ -1337,6 +1714,10 @@ namespace aao::recon {
         bool goldDepositScan = false;   // 00501C10, called by room planning and gold search only
         bool routeDig = false;          // 004FDC50
         bool enemyLandTest = false;     // 004FDB90, called by the route dig only
+        // The line walker 00502230 never ends when a passage ends in a tile nobody can dig (a gem seam, rock): passageNeverEnds.
+        // With the guard it is not called there and the passage counts as given up, for the original route dig too. Set for every
+        // computer player of the game; false is the original, which the equivalence test compares.
+        bool endlessWalkGuard = false;
         bool armyReadiness = false;     // 004FAB10, the tick's call
         bool trainingMoves = false;     // 004FF5C0
         bool jobMoves = false;          // 00503690, the tick's call
@@ -1406,9 +1787,9 @@ namespace aao::recon {
         // [training] combat_pit_first: the training moves 004FF5C0 send a fighter of the Training Room
         // path to an available Combat Pit first, and to the Training Room when the Pit's native tests refuse it.
         bool combatPitFirst = false;
-        // [training] combat_pit_pairs: the hand puts melee fighters into the Combat Pit in pairs of their own and ranged
-        // fighters as far from them as it can (pitPlacement); a melee fighter that spars with a ranged one is taken out
-        // for a while (separatePitFighters).
+        // [training] combat_pit_pairs: the hand puts the melee and the ranged fighters into different parts of the Combat
+        // Pit, whether or not a partner is there (pitPlacement), and moves a melee fighter that spars with a ranged one over
+        // to the other melee fighters (movePitFighter). The engine chooses the opponents.
         bool pitPairing = false;
 
         // [economy]: the scattered finite gold. The defaults are the native policy.
@@ -1445,11 +1826,18 @@ namespace aao::recon {
         unsigned manaVaultMaxDistance = 50;
         unsigned expansionRetryTicks = 2400;
         unsigned expansionStallTicks = 1200;
+        // claim_land: with no objective to pursue and no way to a rival, reachable land is taken; what failed is judged
+        // again once the ground has changed (land_and_gold.inc).
+        bool claimLand = false;
         // yield_ticks: when objectives and their routes kept room planning from the task slot this long, it gets one
         // turn (0: never). Not while fighters of an operation are out.
         unsigned expansionYieldTicks = 0;
         // yield_after_wall: not while a hostile wall is being dug (at most twice yield_ticks).
         bool yieldAfterWall = false;
+        // [expansion] gold_route_yields: a planned route to gold gives the task slot up for a development turn as an
+        // objective route does (yield_ticks). It is no failure of the deposit; the gold search starts the route again.
+        // Without it nothing but the native task timeout bounds a gold route that crawls.
+        bool goldRouteYields = false;
 
         // [expansion] staged_portals with [expansion.portal_requirements.owned_N]: stage N - 1 holds the
         // rooms an additional Portal waits for while the keeper owns N Portals (the last stage: three or more).
@@ -1508,6 +1896,23 @@ namespace aao::recon {
         // bridge_to_device: a device the keeper's ground reaches only through water counts as closed, so the route goes
         // on and builds the bridge, instead of waiting for a claim that never comes.
         bool deviceBridge = false;
+        // clear_threats: a destroyable device of the heroes that reaches the keeper's land, or the open ground beside it, is an
+        // objective of its own (Objective::Trap). Never a Boulder Trap or an alarm.
+        bool clearThreats = false;
+        // [expansion.devices] approach_patience_ticks, last_resort_calls: how long a claim under a trap is waited for before
+        // the fighters are dropped where they see it, and how many calls one trap gets as the last resort.
+        // [expansion.priority] trap: the rank of such a goal among the goals (0: its fixed place before every ranked goal).
+        unsigned approachPatienceTicks = 240, lastResortCalls = 3, trapRank = 0;
+        // [expansion.guarded_objectives] guard_steps: the steps on foot within which heroes guard land or a magic item.
+        unsigned guardSteps = 8;
+        // [defence] heart_defence_percent (0: off): the defenders at home are enough when their strength reaches this share
+        // of the hostile fighters that can walk to the Heart. heart_threat_percent, heart_health_percent (0: never): such a
+        // threat is critical from this share of the keeper's whole strength, or below this health of the Heart.
+        unsigned heartDefencePercent = 0, heartThreatPercent = 0, heartHealthPercent = 0;
+        // [creatures.sacrifice] minimum_health_percent (0: none): no creature below this health is offered.
+        unsigned sacrificeMinHealthPercent = 0;
+        // [attack.army] no_frontline_ticks: how long an offensive without a frontline and without a fight goes on.
+        unsigned armyNoFrontlineTicks = 240;
         // drop_in_sight: fighters are dropped only on a tile of the keeper from which they and the device see each
         // other (creatureSightTiles, the device's reach, the native line of sight); without one no fighter is
         // committed and the route goes on: it digs and bridges, or holds its cursor for the claim.
@@ -1733,6 +2138,39 @@ namespace aao::recon {
         // never casts its own call and goes by hand. armyRetreat ([operations.retreat] retreat with the army): the
         // reassessment of a running offensive, its organised retreat, the hold and the recovery.
         bool armyCastAtFront = false, armyRetreat = false;
+        // [attack.army] advance_superiority_percent (0: never): the army's banner moves on to the frontline ahead of it
+        // although enemies still stand at it, once the keeper's fighters within remove_call_to_arms_range of the banner
+        // have that many percent of the strength of the hostile creatures there. Not at a door or trap the army still
+        // attacks, not beside the enemy Heart, not in a stand at home. Needs the frontline rule (drop_in_sight).
+        // hold_from_progress: call_to_arms_hold_ticks counts from the offensive's last gain, not from the cast, so an
+        // offensive that advances is not ended by the clock and one that stands still ends as before.
+        unsigned armyAdvancePercent = 0;
+        bool armyHoldFromProgress = false;
+        // banner_move_wait_ticks: how long a reason to move the banner must last before it moves (0: the 30 ticks of
+        // armyRetryTicks).
+        // banner_place_limit_ticks (0: none): a banner that has stood at one place so long moves on to the frontline
+        // ahead of it, whatever stands at it; without a frontline ahead it stays. recast_delay_ticks (0: at once): the
+        // time between the removal of a moved banner and its cast at the new place; the army goes by hand meanwhile.
+        // offensive_limit_ticks (0: none): an offensive ends so long after its fight began, whatever it gained.
+        unsigned armyBannerMoveWait = 0, armyBannerPlaceLimit = 0, armyRecastDelay = 0, armyOffensiveLimit = 0;
+        // [attack.army] call_removal_after, _enemy, _range, _own: the removal conditions of the army's own call in an
+        // offensive (the army fights, not in a stand at home, and its call stands), in place of the profile's values
+        // ([defence] remove_call_to_arms_after, _enemy, _range, _own). Every other call of the keeper (the defence's,
+        // a stand at home) keeps the profile's values. Each is the value plus 1; 0: the profile's value.
+        unsigned armyCallAfter = 0, armyCallEnemy = 0, armyCallRange = 0, armyCallOwn = 0;
+        // [attack.force]: an offensive starts with forceStart percent of the strength that stands around the place to attack
+        // and forceMinimum percent of the defence it expects: that strength and forceDistant percent of what the enemy has
+        // elsewhere. The strongest fighters go until they have forceSend percent of the expected defence. After
+        // forceWaitLimit ticks without a better share forceMinimum percent of it is enough, never less. An enemy that
+        // can walk to the keeper's Heart is no offensive: the group for it goes at once, whatever the strengths. The attack begins when forceGather percent of the group's strength
+        // stand at the front. Every forceReassess ticks the fight is judged again. forceContinue: an offensive that is ahead
+        // and made progress in the last forceProgress ticks does not end by the clock of the call. forceBannerAll: a part of
+        // the army goes by hand, the Call to Arms is cast for the whole army only. guardedByStrength: a guarded objective
+        // also asks for forceStart percent of its guards; guardedStrengthOnly: that test replaces the number and the level.
+        bool force = false;
+        unsigned forceStart = 150, forceSend = 200, forceMinimum = 100, forceDistant = 50, forceGather = 80, forceWaitLimit = 2400,
+            forceReassess = 30, forceProgress = 240;
+        bool forceContinue = false, forceBannerAll = false, guardedByStrength = false, guardedStrengthOnly = false;
         // [defence] response_to_threat_fix and blocking_response_to_threat_fix: the two corrections Flame's attack response
         // carries, as switches of the reconstructed one (attackResponse). False, the native policy: the original's
         // owner test, which moves no fighter, and its choice, which never gets past a creature that cannot be lifted.
@@ -1756,6 +2194,10 @@ namespace aao::recon {
         unsigned pitEvacuateBelowPercent = 0;
         bool pitHeal = true;
         bool healImps = true; // [spells] heal_imps: the battle step's Heal may choose an Imp
+        // [spells] create_gold: the spell is cast beside a Treasury (castCreateGold) and no more at the Heart's inside; the
+        // mana a cast leaves. When it is cast: hard.createGold, whose defaults are the rule of every profile.
+        bool createGold = false;
+        unsigned createGoldReserve = 0;
 
         // [creatures.rescue]: the hand drops an Imp beside an unconscious creature of the keeper; the Imp's own job search
         // (00469240, the tiles within two of where it was dropped) then takes the creature to its Lair. rescueDistance:
@@ -1811,6 +2253,10 @@ namespace aao::recon {
         // in front of the room the keeper is saving for (selectRoomAfterLoss). Natively the selection passes over the
         // room of the build slot whether or not that room is being built.
         bool orderKeepsPlanned = false;
+        // A request list of the policy ([rooms.priority] allowed_creature_requests or allowed_expansion_requests) is set.
+        // A creature's request for the room built last is taken like any other: natively it is lost, because the build slot
+        // still names that room (requestRoom).
+        bool requestsKeepLast = false;
         unsigned guardMaximum = 1, guardHeartDistance = 20, guardLairTiles = 9, guardHatcheryTiles = 9;
         unsigned guardSupportDistance = 8, guardSiteDistance = 6, guardConnectionTiles = 8;
         unsigned guardSharedValue = 40, guardDepthCost = 3, guardNarrowValue = 5, guardCrossingValue = 15;
@@ -1839,6 +2285,18 @@ namespace aao::recon {
         // profile's own, +0x97); upkeepRooms: the types that have an area.
         bool restoreRooms = false, expandRooms = false;
         bool disposeBridges = false; // [rooms.upkeep] dispose_bridges
+        // [creatures.elite]: a step of the room upkeep. An elite creature comes out of a Portal of the keeper while the
+        // keeper's rooms stand in its pattern (004DCF50, 004DD130). The step chooses the pattern of the best rank
+        // (elitePriority by type id - 32; 0: never) and the ground on which it changes least, digs what is missing through
+        // the native plot dig, turns the tiles over one by one with the keeper's own sale and building (each paid), keeps
+        // the last tile back until the creature can come, and builds the rooms back afterwards.
+        bool elite = false, eliteDuringAttack = false;
+        uint8_t elitePriority[13] = {};
+        uint32_t eliteRooms = 0;
+        unsigned eliteMinimumOrdinary = 1, eliteMinimumCreatures = 0, eliteAfterTicks = 0, eliteGoldReserve = 0;
+        unsigned eliteMaximumCost = 0, eliteMaximumDig = 49, eliteReusedPercent = 0, eliteFreeBeds = 1;
+        unsigned elitePortalWaitTicks = 0, eliteWaitLimitTicks = 2400, elitePrepareLimitTicks = 1200, eliteAttempts = 2;
+        unsigned eliteRetryTicks = 2400, eliteCheckTicks = 240;
         unsigned upkeepCheckTicks = 240, upkeepQuietTicks = 600, upkeepSafeTiles = 8;
         // [rooms.upkeep] rebuild_destroyed, restore_access, rebuild_isolated, rebuild_elsewhere_after_ticks: a room
         // lost completely is built again at its place (its whole price), elsewhere after rebuildElsewhereTicks; a room
@@ -1865,6 +2323,151 @@ namespace aao::recon {
         // dig marks) while fewer than relocationImpsAtWork Imps are within relocationWorkTiles of it.
         bool impRelocation = false;
         unsigned relocationCheckTicks = 240, relocationWorkTiles = 12, relocationImpsAtWork = 3;
+        // [creatures.imp_logistics]: in place of the relocation's one look per relocationCheckTicks, Imps are carried to
+        // every tile the keeper's work waits at while the tile has a free place, at most logisticsMoves a tick and never
+        // with the last unit of the budget. Only Imps on a walk of logisticsMinimumWalk tiles or more to that very tile,
+        // idle ones, and reinforcing ones beyond logisticsReinforcing are taken, each once per logisticsPerImpTicks.
+        bool impLogistics = false;
+        unsigned logisticsPerImpTicks = 60, logisticsMinimumWalk = 6, logisticsReinforcing = 1, logisticsMoves = 2;
+        // claimObjectives: the claim of a Portal or a Mana Vault whose way is open is work until the keeper owns it, before
+        // the route and every room. realCapacity: an idle Imp near a tile takes one of its places by itself, and an Imp
+        // leaves a wall only for a tile the hand can put it beside (two tiles, the engine's own search) where the work
+        // still lasts logisticsMinimumWork ticks. goldFromWalls: while the next room waits for its gold, marked gold takes
+        // Imps from the walls too.
+        bool claimObjectives = false, realCapacity = false, goldFromWalls = false;
+        unsigned logisticsMinimumWork = 0;
+        // [training] return_health_percent, redrop_ticks: the training moves take a fighter with that share of its health
+        // (0: never) again so many ticks after a drop, in place of the native 300 (004FF731).
+        unsigned trainingReturnHealth = 0, trainingRedropTicks = 60;
+        // [scheduler]. scheduler: a turn of the task slot that gave no order and changed nothing costs no unit and ends
+        // the slot's turns of the tick. parkRooms: a marked room leaves the slot and is built beside it, at most
+        // parkedTilesPerTick tiles a tick; no other room is begun meanwhile. loanAfterTicks (not 0): a route that has
+        // waited so long at one tile lends the slot for the choice and the marking of a room, within one tick, while at
+        // least loanMinimumImps Imps are idle or reinforce walls.
+        bool scheduler = false, parkRooms = false;
+        unsigned parkedTilesPerTick = 2, loanAfterTicks = 0, loanMinimumImps = 2;
+        // prepareRoom: while a room is parked, the passage and the plot of the next room of the order are dug and claimed,
+        // for no gold, by Imps nothing else has a place for: at least prepareMinimumImps idle or reinforcing ones, a
+        // passage of at most preparePassageTiles, and only when the room can be paid within prepareWithinTicks.
+        bool prepareRoom = false;
+        unsigned prepareMinimumImps = 3, preparePassageTiles = 12, prepareWithinTicks = 600;
+        // [rooms.narrow]: the Workshop and the Torture Chamber are built as a line one tile wide along a wall that carries
+        // furniture: narrowFirst tiles, then narrowStep more whenever the creatures the room attracts have taken its places
+        // but narrowSpare, up to narrowLength tiles; along the wall round the Dungeon Heart (narrowRing, the Workshop alone)
+        // on round the Heart up to narrowMaximum. The first tiles wait narrowWallWait ticks at most for a wall that is still
+        // to be reinforced.
+        bool narrowWorkshop = false, narrowTorture = false, narrowRing = false;
+        unsigned narrowFirst = 3, narrowStep = 2, narrowLength = 9, narrowMaximum = 32, narrowSpare = 1, narrowWallWait = 1200;
+        bool narrowRooms() const { return narrowWorkshop || narrowTorture; }
+        // [hard_strategy] (hard_strategy.inc): the competitive strategy of AAO Hard, apart from the rules above. Its rooms
+        // are developed by stages beside the task slot, in place of the room planning; every other keeper never enters it.
+        struct HardRules {
+            // rooms: primary (their order; each begins with its [rooms.size]), then the growth to the targets, then growth by
+            // need; every other room waits for secondaryFighters of secondaryLevel, or for secondaryWaitTicks.
+            bool rooms = false, eliteLayouts = false, treasuryOnGold = false, growByNeed = false;
+            uint8_t primary[15] = {}, primaryCount = 0;
+            unsigned parallelRooms = 2, tilesPerTick = 2, lairSpareBeds = 3, lairMaximum = 64;
+            unsigned pitMaximum = 100; // combat_pit_maximum_tiles
+            unsigned libraryTiles = 25, combatPitTiles = 49, templeTiles = 25;
+            // The order in which the rooms come to their targets (targetCount 0: Temple, Library, Combat Pit); the patterns of
+            // the elite creatures come after so many of them.
+            uint8_t targets[3] = {}, targetCount = 0;
+            unsigned layoutsAfter = 1;
+            // The Portal weighs a creature type by the places its room offers less those of the type the keeper has: with
+            // growByNeed the room of a wanted type grows while fewer than recruitPlaces are left.
+            unsigned recruitPlaces = 8, secondaryFighters = 8, secondaryLevel = 3, secondaryWaitTicks = 4800;
+            // The wanted types whose room grows for them, in this order (recruitCount 0: all five of the source), the tiles of
+            // Combat Pit a fighter and the creatures a tile of Hatchery is counted with; rooms (bits by type) the keeper never
+            // builds as one of no stage; how long a tile that costs more than there is keeps the cheaper ones waiting.
+            uint8_t recruits[5] = {}, recruitCount = 0;
+            unsigned pitTilesPerFighter = 3, creaturesPerHatcheryTile = 2, shortGoldTicks = 600;
+            uint32_t excludedRooms = 0;
+            // The mana a Knight's exchange has to see is not spent on Imps beyond keepManaImps; Wizards after the research.
+            // (all of it, or wizardSpells when the list is not empty).
+            bool keepMana = false, wizardsLater = false;
+            uint32_t wizardSpells = 0;
+            unsigned keepManaImps = 8;
+            // keepManaFor: the creature types whose exchanges the mana is kept for (0: Knights); keepManaSpells: the spells a
+            // battle away from home goes without meanwhile.
+            uint64_t keepManaFor = 0;
+            uint32_t keepManaSpells = 0;
+            unsigned keepManaTicks = 3600; // for so long at a time, then as long not
+            unsigned healReserve = 0, attackReserve = 0; // the mana a healing, an attacking spell of a battle away from home leaves
+            unsigned callReserve = 0; // the mana the army's own Call to Arms leaves (0: its cost again)
+            // exchangesFirst: a creature whose exchange can be completed is kept from training and jobs and taken as soon as the
+            // engine lets the hand have it, one exchange after the other. trainAfterSpells: with these spells known the Combat
+            // Pit comes before further research (0: never).
+            // exchangeReserve: how many of a type are kept waiting for it at a time, and for how long at most; interval: the
+            // least time between two exchanges.
+            bool exchangesFirst = false;
+            unsigned exchangeReserve = 64, exchangeReserveTicks = 480, exchangeInterval = 0;
+            uint32_t trainAfterSpells = 0;
+            unsigned researchersKept = 0; // so many go on researching all the same, the strongest
+            // hand (hand_management.inc): the hand saves the creatures their walks. handPriority: which kind goes first (1 before
+            // 9; 0: that kind never): wounded, home, care, training, research, gold (the Imps between a mine and a Treasury).
+            // The shortest way worth it, the moves a tick, and the pause of a creature between two of them.
+            bool hand = false;
+            uint8_t handPriority[6] = {1, 2, 3, 4, 5, 6};
+            unsigned handMoves = 2, handWalk = 3, handImpWalk = 4, handAgainTicks = 40, handImpAgainTicks = 8;
+            unsigned handReservePercent = 50; // of the tick's actions, left to the steps behind it
+            // The numbers of the rooms' work, each with the value it had as a constant.
+            unsigned stallTicks = 900, retryTicks = 600, layoutRetryTicks = 2400, loadPerImp = 4, secondLairTiles = 9;
+            unsigned treasuryFullPercent = 85, treasuryStep = 6, hatcheryStep = 3, combatPitStep = 7, libraryStep = 5, templeStep = 5;
+            unsigned recruitStep = 0;      // 0: a size for each room (hardRecruits)
+            unsigned payableWaitTicks = 0; // payable_routes: 0 waits for ever
+            unsigned urgentPercent = 0;    // guarded infinite gold for a keeper without other gold; 0: the usual rule
+            unsigned pauseTicks = 0;       // after a drop, for every step but the hand's own errands; 0: the native 300
+            // Numbers of the strategy. layoutReusePercent 0: a third of the pattern.
+            unsigned fullTicks = 240, layoutReusePercent = 0, bridgePatienceTicks = 240, mineReach = 12, mineBatch = 8, mineTicks = 30,
+                handErrandAgainTicks = 300, handHaulTicks = 120;
+            bool libraryLayoutFirst = true;
+            // [hard_strategy.offence] and [hard_strategy.scheduler]; 0 and false: the rules without them.
+            unsigned recoveryLimitTicks = 0, attackTurnTicks = 0, homeFighters = 1, homePercent = 0, homeHoldTicks = 0, reservedActions = 0;
+            // recovery_mode (0 fixed, 1 dynamic, 2 hybrid), recovery_minimum_ticks (hybrid: no look before),
+            // recovery_reassess_ticks (between two looks), recovery_strength_percent (the fit army against the defence that
+            // defeated it), recovery_gain_percent (how much better the army must stand against the rival than at the retreat).
+            unsigned recoveryMode = 0, recoveryMinimumTicks = 0, recoveryReassessTicks = 300, recoveryStrengthPercent = 100,
+                recoveryGainPercent = 10;
+            bool handGoesOn = false, everyTick = false, duringOperations = false;
+            // create_gold: below goldThreshold (0: the profile's gold_search_threshold) and, unless proactive, while the gold
+            // mined (measured over incomeTicks) will not make it up within expectedTicks; never above maximumIncome in 1000
+            // ticks (0: any); from minimumMana on, at most every intervalTicks. before...: it does not wait for the mana of
+            // an exchange, of an Imp the keeper is short of, or for the end of a fight; below firstBelow gold for none of them.
+            struct CreateGold {
+                unsigned goldThreshold = 0, minimumMana = 0, intervalTicks = 30, incomeTicks = 600, expectedTicks = 600, maximumIncome = 0,
+                         firstBelow = 0;
+                bool proactive = false, beforeExchanges = false, beforeImps = false, beforeBattle = false;
+            } createGold;
+            bool claimFirst = false, spreadOut = false; // the Imps of [creatures.imp_logistics]
+            // [hard_strategy.imps] route_imps, portal_route_imps: so many Imps are kept at the tiles of the route in the
+            // task slot (of a route to a neutral Portal: the second number, when it is set). While fewer work there, the
+            // hand also takes Imps that dig or claim other ground (rooms, marks), never one of the army's ground or of an
+            // objective's claim; with route_takes_miners also one that mines and carries nothing. 0: the route gets idle
+            // Imps and spare wall builders only, as every other tile does.
+            unsigned routeImps = 0, portalRouteImps = 0;
+            bool routeTakesMiners = false;
+            // The gold for the way to the next gold; no route that cannot be paid; a room tile sold for a bridge; the army
+            // against doors and traps alone (devicesLevel, 0: as against creatures) and against a measured danger.
+            bool reserve = false, payableRoutes = false, sellForBridges = false;
+            unsigned reachablePercent = 50, paydayPercent = 100, devicesLevel = 0, dangerPercent = 0;
+            uint32_t sellRooms = 0;
+            unsigned goldReachTiles = 24; // new tiles of a passage to finite gold that counts as within reach
+            // A guarded objective by the army's strength against its defenders: the share asked to start, by its kind (Portal,
+            // infinite gold, any other), and to go on; strengthOnly: in place of the number and the level.
+            bool guardedByStrength = false, guardedStrengthOnly = false;
+            unsigned guardedPercent[3] = {150, 150, 150}, guardedKeepPercent = 100;
+            // The share for an objective of the kind (Memory::Objective); running: its operation goes on.
+            unsigned guardedShare(unsigned kind, bool running) const {
+                return running ? guardedKeepPercent : guardedPercent[kind == 1 ? 0 : kind == 2 ? 1 : 2];
+            }
+            bool any() const {
+                return rooms || keepMana || healReserve || attackReserve || wizardsLater || exchangesFirst || trainAfterSpells || hand || claimFirst || spreadOut || reserve || payableRoutes ||
+                    sellForBridges || devicesLevel || dangerPercent || guardedByStrength;
+            }
+        } hard;
+        // [construction] start_tiles (not 0): a room is begun with the gold for so many tiles, in place of
+        // initialTilesPercent. [economy] route_width: a planned route also marks the earth beside its path.
+        unsigned startTiles = 0, routeWidth = 1;
         // [creatures.welfare]: a creature that is hungry, unpaid or on its way to food, pay or its Lair is not
         // moved by the training moves, the job moves or the research policy (welfareHold), for at most
         // welfareHoldLimitTicks; one whose need has lasted welfareNeedTicks is carried to a Hatchery with food
@@ -1921,6 +2524,22 @@ namespace aao::recon {
     // original bytes from a relocated copy, sets it.
     extern uintptr_t imageDelta;
 
+    // Would the line walker 00502230 run for ever from the keeper's cursor to its target (it changes nothing), and how often it
+    // was not called for that reason (Use::endlessWalkGuard; for the record of the caller).
+    bool passageNeverEnds(dk2::MyComputerPlayer &computer);
+    extern unsigned endlessWalksStopped;
+
+    // [creatures.elite]. The matcher 004DD130 in C++: does a pattern of the elite type stand in the keeper's rooms. The
+    // anchor is a room of the pattern's anchor type with exactly its tiles; from that room's first tile the search climbs
+    // north, else west, inside the room, and the window begins where it stops. Reads only.
+    bool elitePatternStands(dk2::MyComputerPlayer &computer, unsigned id);
+    // May a new room of the type be planned on the tile (the plot check of the site searches; none on or beside the window
+    // of a running pattern).
+    bool plotTileOpen(dk2::MyComputerPlayer &computer, const Use &use, unsigned room, int x, int y);
+    // The elite type of a creature (32 to 44), 0 for every other: an elite has the type id of its ordinary kind
+    // (CCreature +0x36F, set by 004B7900 from the definition's byte +0x5B3) and is known by its definition only.
+    unsigned eliteType(const dk2::CCreature &creature);
+
     // Call sites: exactly one implementation runs per call.
     int selectRoom(dk2::MyComputerPlayer &computer, const Use &use);
     void planRoom(dk2::MyComputerPlayer &computer, const Use &use);
@@ -1928,6 +2547,9 @@ namespace aao::recon {
     // go on with the task the slot holds is read from the saved state (the attack route, the primary opponent, the
     // objective of a route). Nothing under the native policy.
     void restoreFromSave(dk2::MyComputerPlayer &computer, const Use &use);
+    // With every loaded game, whatever its memory file holds: a Call to Arms an operation had cast is taken away, also one
+    // whose banner appears only after the load.
+    void takeBackSavedCall(dk2::MyComputerPlayer &computer, const Use &use);
     char selectRoomSite(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     void searchGold(dk2::MyComputerPlayer &computer, const Use &use);
     char digRoomPlot(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
@@ -1967,10 +2589,66 @@ namespace aao::recon {
     // no budget, as the cover scan releases its marks) and carries at most one Imp to the keeper's work for one unit of
     // the budget. The budget is unchanged with both policies off.
     char manageWorkforce(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    // [scheduler]: the task slot of the tick. Without the policy slotMark and slotWaited do nothing, no room is parked and
+    // no loan is due.
+    // slotMark: what a turn of the slot can change; slotWaited: the turn since the mark gave no order and changed
+    // nothing (never true while an operation at a door or a device runs).
+    struct SlotMark {
+        bool known = false;
+        uint32_t flags = 0, cursor = 0, target = 0;
+        int32_t money = 0, mana = 0;
+        uint16_t freeTasks = 0;
+        uint8_t token = 0;
+        uint32_t operation = 0; // the operation at a door or a device, if one runs
+    };
+    SlotMark slotMark(dk2::MyComputerPlayer &computer, const Use &use);
+    bool slotWaited(dk2::MyComputerPlayer &computer, const Use &use, const SlotMark &mark);
+    // The slot holds a marked room (task phase 3): it is written down and the slot goes on as after a finished plot.
+    bool parkRoom(dk2::MyComputerPlayer &computer, const Use &use);
+    // The end of the tick, with the units that are left: the parked room is built on; the Imps are sent where the work
+    // waits ([creatures.imp_logistics]).
+    char buildBesideSlot(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    char sendSpareImps(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    // The running route waits and a room could be begun beside it. beginLoan puts the route aside and frees the slot;
+    // endLoan keeps the room that was marked meanwhile as the parked one (else forgets the try) and puts the route back
+    // on its tile. Both within one tick.
+    struct SlotLoan {
+        uint8_t plan[0x24]{};
+        uint32_t flags = 0;
+        int32_t counter = 0;
+        uint32_t goldNeeded = 0;
+        uint8_t token = 0, nextRoom = 0;
+        Memory::Development development;    // as it was: a loan in vain leaves nothing behind
+        uint8_t asked = 0;                  // diagnostics only: the room that was judged, and why none was marked
+        const char *why = "NO_ROOM_MARKED";
+    };
+    // The task phases 0 to 2 as the tick runs them: room planning, the site search, the plot dig.
+    struct LoanPhases {
+        virtual void plan(dk2::MyComputerPlayer &computer) = 0;
+        virtual void site(dk2::MyComputerPlayer &computer) = 0;
+        virtual void mark(dk2::MyComputerPlayer &computer) = 0;
+
+    protected:
+        ~LoanPhases() = default;
+    };
+    bool loanDue(dk2::MyComputerPlayer &computer, const Use &use);
+    void beginLoan(dk2::MyComputerPlayer &computer, const Use &use, SlotLoan &loan);
+    bool endLoan(dk2::MyComputerPlayer &computer, const Use &use, const SlotLoan &loan);
+    // A whole loan: the room the order names next is chosen, its site found and its plot marked. True: it is parked.
+    bool lendSlot(dk2::MyComputerPlayer &computer, const Use &use, LoanPhases &phases);
+    // [scheduler] prepare_room, after the Imps were sent: the prepared ground is looked at, or the next room's is chosen and
+    // marked. True: ground was marked, for one unit of the budget.
+    bool prepareRoom(dk2::MyComputerPlayer &computer, const Use &use, LoanPhases &phases);
     // [creatures.welfare]: the welfare step of the tick, after the workforce step; no native
     // counterpart. It watches the needs of the keeper's creatures and carries at most one to a Hatchery or a Treasury per
     // call, for one unit of the budget. The budget is unchanged with the policy off.
     char tendCreatures(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    // [hard_strategy.hand]: the moves that save the keeper's creatures their walks, after the welfare step; no native
+    // counterpart. One unit of the budget a move; `reserve` units are left to the steps behind it.
+    char manageHand(dk2::MyComputerPlayer &computer, char actionsLeft, char reserve, const Use &use);
+    // [spells] create_gold: one cast of Create Gold beside a Treasury with room, for one unit of the budget; no native
+    // counterpart (the original's own cast 004FD619 misses).
+    char castCreateGold(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     int findAttackFront(dk2::MyComputerPlayer &computer, const Use &use);
     // Diagnostics only: what the last call of findAttackFront saw at the last attacked player it tried, for
     // ARMY_WAITS cause=NO_FRONT. The reconstruction of 004FE9C0 writes it beside its own work, from values it
@@ -2000,6 +2678,29 @@ namespace aao::recon {
     int planAttack(dk2::MyComputerPlayer &computer, const Use &use);
     dk2::CRoom *findFurthestRoom(dk2::MyComputerPlayer &computer, const Use &use);
     void positionOfTile(dk2::Vec3i &out, uint32_t x, uint32_t y, const Use &use);
+    // [rooms.narrow]: the tiles a room of the build token is begun with (its price test and its first plot); 0: as configured.
+    unsigned narrowArea(dk2::MyComputerPlayer &computer, const Use &use, unsigned token);
+    // The wall places of a line of `count` tiles by the engine's rule (00454230): `wallAt(tile, side)` says whether the
+    // neighbour of the tile on a side (north, east, south, west) is a wall that carries furniture. Every second tile of a
+    // straight run gets one; the first tile that fits decides which.
+    template <class Wall> unsigned narrowPlaces(const uint8_t *x, const uint8_t *y, unsigned count, Wall &&wallAt) {
+        int row[2] = {-1, -1};
+        unsigned places = 0;
+        for (unsigned i = 1; i + 1 < count; ++i) {
+            const bool along = y[i - 1] == y[i] && y[i + 1] == y[i], up = x[i - 1] == x[i] && x[i + 1] == x[i];
+            if (!along && !up) continue;
+            const unsigned value = (along ? x[i] : y[i]) & 1u;
+            for (unsigned side = along ? 0u : 1u; side < 4; side += 2) {
+                if (!wallAt(i, side) || !wallAt(i - 1, side) || !wallAt(i + 1, side)) continue;
+                int &phase = row[along ? 0 : 1];
+                if (phase < 0) phase = int(value);
+                if (unsigned(phase) != value) continue;
+                ++places;
+                break;
+            }
+        }
+        return places;
+    }
     int32_t threatOfLevel(const dk2::MyCreatureDataObj &definition, uint32_t level, const Use &use);
     int32_t measureLocalStrength(dk2::CPlayer *player, int32_t x, int32_t y, int32_t z, int32_t radius, int32_t traps,
                                  const Use &use);
@@ -2034,6 +2735,14 @@ namespace aao::recon {
     // now: its gates, its counted readiness ([attack] count_combat_ready), its waits for rooms, research and an attacker.
     // Reads the game state only. False without the counted readiness. A planner that starts a route was preceded by yes.
     bool attackMayLaunch(dk2::MyComputerPlayer &computer, const Use &use);
+    // The survey the upkeep of rooms and the carrying of Imps are held back by ([rooms.upkeep] safe_distance_tiles): the tiles
+    // a hostile fighter can walk to within `reach` steps or fires on. tileThreatened answers for a tile of the last survey.
+    void surveyThreatenedTiles(dk2::MyComputerPlayer &computer, unsigned reach);
+    bool tileThreatened(int x, int y);
+    // Does the hold after a retreat keep the keeper from a new offensive now ([operations.retreat]; with
+    // [hard_strategy.offence] recovery_mode the hold is looked at again here and may end early). The planner's and the
+    // army's own question.
+    bool offensiveHeld(dk2::MyComputerPlayer &computer, const Use &use);
 
     // The objective the step takes. `wanted[i]` and `found[i]` describe objectives[i]; the first wanted
     // objective with an eligible candidate is taken. finite_gold is wanted while the native gold gate is open, and it
@@ -2088,11 +2797,30 @@ namespace aao::recon {
     // goldStoreOf: the gold a keeper with a standing Heart (or none) and that many Treasury tiles can hold.
     // storableArea: the largest area from `area` down to `minimum` whose starting funds are within `capacity`; 0: none.
     constexpr unsigned heartStoreTiles = 16;
-    uint32_t roomStartFunds(uint32_t tilePrice, uint32_t area, unsigned percent);
+    uint32_t roomStartFunds(uint32_t tilePrice, uint32_t area, unsigned percent, unsigned startTiles = 0);
     uint32_t goldStoreOf(bool heart, uint32_t treasuryTiles, uint32_t heartTileGold, uint32_t treasuryTileGold);
-    unsigned storableArea(uint32_t tilePrice, unsigned area, unsigned percent, uint32_t capacity, unsigned minimum);
+    unsigned storableArea(uint32_t tilePrice, unsigned area, unsigned percent, uint32_t capacity, unsigned minimum,
+                          unsigned startTiles = 0);
     // The gold the keeper's standing Heart and Treasuries can hold now; 0 when the level's limits are not known.
     uint32_t goldStore(dk2::MyComputerPlayer &computer);
+    // [hard_strategy.exchanges] keep_mana: the tick makes no Imp now. False while the policy is off.
+    bool impsWaitForMana(dk2::MyComputerPlayer &computer, const Use &use);
+    // keep_mana_spells and [hard_strategy.mana]: the spells (bits by their number) the battle step goes without now. None with
+    // an enemy fought near the Dungeon Heart.
+    uint32_t battleSpellsHeld(dk2::MyComputerPlayer &computer, const Use &use);
+
+    // Diagnostics only (work_facts.h). Both read the keeper's state and nothing else: no random draw, no order, no
+    // record, no memory written; no decision calls them.
+    // creatureHasNeed: food, pay or a bed, as the welfare step tells a need (needOf).
+    bool creatureHasNeed(const dk2::CCreature &creature);
+    // The cursor's tile of the slot and whether its bridge cannot be paid; with `supply` also the further tiles of the
+    // marked plot that could be placed now, and the room types of the order (and the Combat Pit) that are missing and
+    // whose starting funds the keeper holds beside the rest of the plot under way.
+    struct WorkSupply {
+        bool tileKnown = false, solid = false, liquid = false, own = false, bridgeUnpaid = false, parkedRoom = false;
+        unsigned plotTiles = 0, rooms = 0;
+    };
+    WorkSupply workSupply(dk2::MyComputerPlayer &computer, const Use &use, bool supply);
     // The area the recovery plans the build token with (a Treasury no larger than the store pays for); 0: the
     // configured area. For the room area the native readers see.
     unsigned storageFittedArea(dk2::MyComputerPlayer &computer, const Use &use, unsigned token);
@@ -2234,6 +2962,10 @@ namespace aao::recon {
     // tunnel or an arrival resets the count.
     constexpr unsigned attackBackoffLimit = 4;
     unsigned attackRetryPause(unsigned waitBeforeAttackingAgain, unsigned failures);
+    // How long an objective whose route failed is left alone: retryTicks, doubled with each further failure of the same target
+    // in a row, at most objectiveBackoffLimit times that. Objectives that fail in turn would otherwise come round for ever.
+    constexpr unsigned objectiveBackoffLimit = 4;
+    unsigned objectiveRetryHold(unsigned retryTicks, unsigned failures);
     // The tunnels left after a refund: one more, never above the profile's BreachAtXPoints (+0x4B6 bits 11 to 14).
     unsigned attackRefundBudget(unsigned left, unsigned profile);
 
@@ -2310,9 +3042,9 @@ namespace aao::recon {
     // use of the hand. Returns the budget unchanged with the entry "native" or when no fighter was taken.
     char evacuatePit(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
 
-    // [training] combat_pit_pairs: takes a melee fighter that spars with a ranged one out of the Pit for a while. No
-    // native counterpart; one action per fighter.
-    char separatePitFighters(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
+    // [training] combat_pit_pairs: moves a melee fighter that spars with a ranged one to the melee fighters of the same
+    // Pit. No native counterpart; one action per fighter.
+    char movePitFighter(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     // [tick] sparring_is_no_fight: asked by the tick while the keeper's fight
     // flag is set, at its one reader (00500E8E). True: the flag stands for sparring alone, so the tick runs the Imp
     // creation instead of the fight branch 00503060. Reads only; the flag is not written. Always false with the entry
@@ -2335,7 +3067,8 @@ namespace aao::recon {
     char roomPlotDig(dk2::MyComputerPlayer &computer, char actionsLeft, const Use *use = nullptr);
     // The Use carries the policy of free room tiles.
     char roomTileBuild(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
-    int roomExpansion(dk2::MyComputerPlayer &computer, dk2::CRoom *room);
+    // `spanned`: a room whose two corner tiles span no rectangle is planned by its real extent (see the function).
+    int roomExpansion(dk2::MyComputerPlayer &computer, dk2::CRoom *room, bool spanned = false);
     int claimRouteTile(dk2::MyComputerPlayer &computer, int position, int size, uint16_t *tile);
     dk2::MyPlayerMessage *messageHandling(dk2::MyComputerPlayer &computer, const Use &use);
     int goldUntag(dk2::MyComputerPlayer &computer);
@@ -2359,7 +3092,7 @@ namespace aao::recon {
     void researcherRoom(dk2::MyComputerPlayer &computer, const Use &use);
     int angryCreatureDisposal(dk2::MyComputerPlayer &computer, uint16_t tag);
     // 00500520 returns no value its caller uses (the tick discards eax).
-    void specials(dk2::MyComputerPlayer &computer);
+    void specials(dk2::MyComputerPlayer &computer, const Use *use = nullptr);
     // The Use carries [prisoners] conversion_priorities (never under the native policy).
     char prisonerMoves(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     // [prisoners] heal_tortured: no native counterpart; see Use::prisonerHealing. Returns the budget,
@@ -2369,6 +3102,10 @@ namespace aao::recon {
     char killUnwantedPrisoner(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     // The conversion category of a creature for the keeper's policy (its owner the hero player or a keeper).
     PrisonerCategory prisonerCategory(const Use &use, const dk2::CCreature &creature);
+    // One category for a type, whoever owned the creature: the entry of the list of the type's own kind (`heroTypes`: the
+    // hero types, which [prisoners.heroes] is for; every other type is [prisoners.keepers]'), else its entry in the other
+    // list. Both tables hold it afterwards. Only a type neither list names stays unlisted.
+    void unitePrisonerCategories(uint8_t *heroCategory, uint8_t *keeperCategory, unsigned count, uint64_t heroTypes);
     // The Use carries the training level of the Combat Pit release.
     char woundedRetreat(dk2::MyComputerPlayer &computer, char actionsLeft, const Use &use);
     // The Use carries the entries of the two callees of 004FECE0.

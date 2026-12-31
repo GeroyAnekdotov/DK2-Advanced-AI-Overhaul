@@ -59,6 +59,7 @@ namespace {
     bool startedOnce = false;
     unsigned firstLabel = 0;                   // the picture of the first offered profile; 0: not drawn
     unsigned firstColourLabel = 0;             // of the first colour; 0: not drawn, and the colour button does nothing
+    bool seatsGiven = false;                   // presetSkirmish gave the seats: they count without the button
 
     // The lobby of the Skirmish started last, for the return to it (lobbyOpens).
     struct Memory {
@@ -91,7 +92,7 @@ namespace {
     // (positionOf), and the AI vs AI mode takes the local keeper over on whichever seat it has (ai_vs_ai.cpp).
     const lobby::RowSeats &seatChoice() {
         static const lobby::RowSeats none = lobby::noSeats();
-        return firstColourLabel ? seatChoices : none;
+        return firstColourLabel || seatsGiven ? seatChoices : none;
     }
     lobby::RowSeats seats(const dk2::CFrontEndComponent &component) {
         return lobby::seated(seatChoice(), occupiedRows(), mapKeepers(component));
@@ -536,6 +537,21 @@ void aao::lobby::mapSelectOpens(dk2::CFrontEndComponent &component, dk2::CButton
 
 int aao::lobby::chosenProfile(unsigned keeper) {
     return keeper >= firstKeeper && keeper - firstKeeper < slotCount ? chosen[keeper - firstKeeper] : profiles::none;
+}
+
+void aao::lobby::presetSkirmish(const wchar_t *map, const RowMemory *rows, unsigned count) {
+    memory = {};
+    memory.pending = true;
+    seatsGiven = true;
+    std::wcsncpy(memory.map, map, std::size(memory.map) - 1);
+    for (unsigned row = 0; row < slotCount && row < count; ++row) memory.rows[row] = rows[row];
+}
+
+int aao::lobby::profileNamed(const char *name) { return profiles::fromName(name); }
+
+int aao::lobby::profileChoiceNamed(const char *name) {
+    const int profile = profiles::fromName(name);
+    return profile == profiles::none ? profiles::none : profiles::positionOf(unsigned(profile));
 }
 
 const aao::lobby::Seating &aao::lobby::startedSeating() { return started; }

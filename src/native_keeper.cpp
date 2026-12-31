@@ -22,6 +22,7 @@
 #include "aao_core.h"
 #include "ai_diagnostics.h"
 #include "behavior_config.h"
+#include "setting_requirements.h"
 #include "diagnostic_room_names.h"
 #include "diagnostic_scene_objects.h"
 #include "aao_profiles.h"
@@ -29,6 +30,8 @@
 #include "lobby_keepers.h"
 #include "spell_prisoner_diagnostics.h"
 #include "strategy_view.h"
+#include "native_ai_model.h"
+#include "work_facts.h"
 
 #include <algorithm>
 #include <array>
@@ -108,7 +111,12 @@ namespace {
     };
 
     State state;
-    const TickPolicy stockPolicy{};
+    // The original computer player, with the one guard every keeper has: a passage that ends in a gem seam does not hang the game.
+    const TickPolicy stockPolicy = [] {
+        TickPolicy policy;
+        policy.reconstruction.endlessWalkGuard = true;
+        return policy;
+    }();
 
     uint32_t designatedKeepers() {
         uint32_t keepers = 0;
@@ -295,6 +303,7 @@ namespace {
         policy.reconstruction.goldDepositScan = config.reconstructed(behavior::ReGoldDepositScan);
         policy.reconstruction.routeDig = config.reconstructed(behavior::ReRouteDig);
         policy.reconstruction.enemyLandTest = config.reconstructed(behavior::ReEnemyLandTest);
+        policy.reconstruction.endlessWalkGuard = true; // as for the original computer player, whatever the profile
         policy.reconstruction.armyReadiness = config.reconstructed(behavior::ReArmyReadiness);
         policy.reconstruction.trainingMoves = config.reconstructed(behavior::ReTrainingMoves);
         policy.reconstruction.jobMoves = config.reconstructed(behavior::ReJobMoves);
@@ -373,6 +382,7 @@ namespace {
         // Room planning gets a turn of the one task slot while an objective's route is long.
         use.expansionYieldTicks = unsigned(config.policyValue(behavior::ExpYieldTicks));
         use.yieldAfterWall = config.policySwitch(behavior::ExpYieldAfterWall);
+        use.goldRouteYields = use.expansionYieldTicks && config.policySwitch(behavior::ExpGoldRouteYields);
         // Controlled expansion and dungeon development. Each branch acts only while the reconstruction it lives in
         // runs: the staged Portals in the expansion step and the room selection's dispatcher; the Heart-centred
         // placement in the site selection and room planning; the Guard Room switch in the message handler and room
@@ -549,6 +559,7 @@ namespace {
         }
         use.sacrifice = config.policySwitch(behavior::SacEnabled) && use.researcherRoom;
         use.sacrificeMaxLevel = unsigned(config.policyValue(behavior::SacMaximumLevel));
+        use.sacrificeMinHealthPercent = use.sacrifice ? unsigned(config.policyValue(behavior::SacMinimumHealthPercent)) : 0;
         // [prisoners]: branches of the reconstructed prisoner moves 005006D0; like every policy branch
         // they are off while that function runs as its original (-Reconstruction NATIVE).
         use.prisonerPriorities = config.policySwitch(behavior::PrisConversionPriorities) && use.prisonerMoves;
@@ -584,10 +595,16 @@ namespace {
                     if (type < sizeof(use.heroCategory) && !list.table[type]) list.table[type] = uint8_t(list.category);
                 }
             }
+            // One category for a type, whoever owned the creature: a rival's Knight is a Knight, its Dwarf a Dwarf.
+            uint64_t heroTypes = 0;
+            for (const auto &hero : behavior::heroNames)
+                if (hero.type < 64) heroTypes |= uint64_t(1) << hero.type;
+            recon::unitePrisonerCategories(use.heroCategory, use.keeperCategory, unsigned(sizeof(use.heroCategory)), heroTypes);
         }
         // The route planner and the door breach are branches of the reconstructed route dig. The
         // breach belongs to the planner's path of an objective route, so it needs the planner and the expansion step.
         use.routePlanner = config.policySwitch(behavior::RtPlanner) && use.routeDig;
+        use.claimLand = config.policySwitch(behavior::ExpClaimLand) && use.expansion && use.routePlanner;
         use.heartRingRoutes = config.policySwitch(behavior::PlcOpenHeartRing) && use.routePlanner;
         use.routeCosts.openGround = unsigned(config.policyValue(behavior::RtOpenGround));
         use.routeCosts.earth = unsigned(config.policyValue(behavior::RtEarth));
@@ -627,6 +644,11 @@ namespace {
         use.deviceDropSteps = unsigned(config.policyValue(behavior::DevDropSteps));
         use.deviceBridge = config.policySwitch(behavior::DevBridgeToDevice);
         use.deviceDropInSight = config.policySwitch(behavior::DevDropInSight);
+        use.clearThreats = config.policySwitch(behavior::DevClearThreats) && use.devicesRemoval;
+        use.approachPatienceTicks = unsigned(config.policyValue(behavior::DevApproachPatienceTicks));
+        use.lastResortCalls = unsigned(config.policyValue(behavior::DevLastResortCalls));
+        use.trapRank = use.clearThreats ? unsigned(config.policyValue(behavior::PrTrap)) : 0;
+        use.guardSteps = unsigned(config.policyValue(behavior::GuardedGuardSteps));
         // The retreat of an operation (a door breach, a device removal).
         use.retreat = config.policySwitch(behavior::RetEnabled) && (use.doorBreach || use.devicesRemoval);
         use.retreatAfterLosses = unsigned(config.policyValue(behavior::RetAfterLosses));
@@ -682,6 +704,37 @@ namespace {
         // the reconstructed attack management.
         use.armyDropInSight = use.army && config.policySwitch(behavior::ArmyDropInSight);
         use.armyCastAtFront = use.armyDropInSight && config.reconstructed(behavior::ReAttackManagement);
+        // The banner follows the frontline of an army that is far stronger than the enemies at it; the hold of an
+        // offensive counts from its last gain.
+        use.armyAdvancePercent = use.armyDropInSight ? unsigned(config.policyValue(behavior::ArmyAdvancePercent)) : 0;
+        use.armyHoldFromProgress = use.army && config.policySwitch(behavior::ArmyHoldFromProgress);
+        use.armyBannerMoveWait = use.armyDropInSight ? unsigned(config.policyValue(behavior::ArmyBannerMoveWait)) : 0;
+        use.armyBannerPlaceLimit = use.armyDropInSight ? unsigned(config.policyValue(behavior::ArmyBannerPlaceLimit)) : 0;
+        use.armyRecastDelay = use.armyDropInSight ? unsigned(config.policyValue(behavior::ArmyRecastDelay)) : 0;
+        use.armyOffensiveLimit = use.army ? unsigned(config.policyValue(behavior::ArmyOffensiveLimit)) : 0;
+        use.armyNoFrontlineTicks = unsigned(config.policyValue(behavior::ArmyNoFrontlineTicks));
+        // The removal conditions of the army's own call in an offensive: the value plus 1; 0 (not set): the profile's
+        // value of [defence] remove_call_to_arms_*, which every other call keeps in any case.
+        use.armyCallAfter = use.army && config[behavior::ArmyCallRemovalAfter].set ? unsigned(config.policyValue(behavior::ArmyCallRemovalAfter)) + 1 : 0;
+        use.armyCallEnemy = use.army && config[behavior::ArmyCallRemovalEnemy].set ? unsigned(config.policyValue(behavior::ArmyCallRemovalEnemy)) + 1 : 0;
+        use.armyCallRange = use.army && config[behavior::ArmyCallRemovalRange].set ? unsigned(config.policyValue(behavior::ArmyCallRemovalRange)) + 1 : 0;
+        use.armyCallOwn = use.army && config[behavior::ArmyCallRemovalOwn].set ? unsigned(config.policyValue(behavior::ArmyCallRemovalOwn)) + 1 : 0;
+        // [attack.force]: the army step with the frontline rule, and the attack by hand, which a part of the army needs.
+        use.force = use.armyDropInSight && use.armyWithoutCall && config.policySwitch(behavior::AfEnabled);
+        use.forceStart = unsigned(config.policyValue(behavior::AfStartPercent));
+        use.forceSend = unsigned(config.policyValue(behavior::AfSendPercent));
+        if (use.forceSend < use.forceStart) use.forceSend = use.forceStart;
+        use.forceMinimum = unsigned(config.policyValue(behavior::AfMinimumPercent));
+        if (use.forceMinimum > use.forceStart) use.forceMinimum = use.forceStart;
+        use.forceDistant = unsigned(config.policyValue(behavior::AfDistantPercent));
+        use.forceGather = unsigned(config.policyValue(behavior::AfGatherPercent));
+        use.forceWaitLimit = unsigned(config.policyValue(behavior::AfWaitLimitTicks));
+        use.forceReassess = unsigned(config.policyValue(behavior::AfReassessTicks));
+        use.forceProgress = unsigned(config.policyValue(behavior::AfProgressTicks));
+        use.forceContinue = use.force && config.policySwitch(behavior::AfContinueWhenAhead);
+        use.forceBannerAll = use.force && config.policySwitch(behavior::AfBannerForAllOnly);
+        use.guardedByStrength = use.force && config.policySwitch(behavior::AfGuardedByStrength);
+        use.guardedStrengthOnly = use.guardedByStrength && config.policySwitch(behavior::AfGuardedStrengthOnly);
         // [creatures.rescue]: a step of the tick of its own; it needs no reconstruction.
         use.rescue = config.policySwitch(behavior::RescueEnabled);
         use.rescueDuringCombat = config.policySwitch(behavior::RescueDuringCombat);
@@ -704,6 +757,8 @@ namespace {
             ? unsigned(config.policyValue(behavior::TrnPitEvacuateBelowPercent)) : 0;
         use.pitHeal = config.policySwitch(behavior::TrnPitHeal) || !config.reconstructed(behavior::ReBattleStep);
         use.healImps = config.policySwitch(behavior::SplHealImps) || !config.reconstructed(behavior::ReBattleStep);
+        use.createGold = config.policySwitch(behavior::SplCreateGold) && use.goldSearch; // the reconstructed search leaves its own cast out
+        use.createGoldReserve = unsigned(config.policyValue(behavior::SplCreateGoldReserve));
         // [operations.retreat] retreat covers the army's offensives too.
         use.armyRetreat = config.policySwitch(behavior::RetEnabled) && use.army;
         // Every part reads the device model of the hostile devices. Doors are devices wherever
@@ -750,6 +805,8 @@ namespace {
         // [rooms.construction] guard_room lets the keeper build one), and its strategic site and support rooms.
         // [rooms.priority] order set: a lost room does not move the room the keeper saves for behind the next one.
         use.orderKeepsPlanned = config[behavior::PriOrder].set && use.roomSelection && use.messageHandling;
+        use.requestsKeepLast = use.messageHandling &&
+            (config[behavior::PriAllowedCreatureRequests].set || config[behavior::PriAllowedExpansionRequests].set);
         use.guardInOrder = false;
         if (config[behavior::PriOrder].set && use.roomSelection && use.guardRoomConstruction)
             for (int i = 0; i < config[behavior::PriOrder].value; ++i)
@@ -792,6 +849,26 @@ namespace {
         use.disposeBridges = config.policySwitch(behavior::UpDisposeBridges) && upkeep;
         use.rebuildIsolated = upkeep ? config.roomList(behavior::UpRebuildIsolated, 0) : 0;
         use.rebuildElsewhereTicks = unsigned(config.policyValue(behavior::UpRebuildElsewhereTicks));
+        // [creatures.elite]: a step of the room upkeep's turn, with the same plot dig and the plots' own test.
+        use.elite = config.policySwitch(behavior::ElEnabled) && upkeep;
+        for (unsigned i = 0; i < 13; ++i)
+            use.elitePriority[i] = uint8_t(config.policyValue(behavior::Id(behavior::ElPriFirefly + i)));
+        use.eliteMinimumOrdinary = unsigned(config.policyValue(behavior::ElMinimumOrdinary));
+        use.eliteMinimumCreatures = unsigned(config.policyValue(behavior::ElMinimumCreatures));
+        use.eliteAfterTicks = unsigned(config.policyValue(behavior::ElAfterTicks));
+        use.eliteRooms = config.roomList(behavior::ElRequiredRooms, 0);
+        use.eliteGoldReserve = unsigned(config.policyValue(behavior::ElGoldReserve));
+        use.eliteMaximumCost = unsigned(config.policyValue(behavior::ElMaximumCost));
+        use.eliteMaximumDig = unsigned(config.policyValue(behavior::ElMaximumDigTiles));
+        use.eliteReusedPercent = unsigned(config.policyValue(behavior::ElReusedTilesPercent));
+        use.eliteFreeBeds = unsigned(config.policyValue(behavior::ElFreeBeds));
+        use.elitePortalWaitTicks = unsigned(config.policyValue(behavior::ElPortalWaitTicks));
+        use.eliteWaitLimitTicks = unsigned(config.policyValue(behavior::ElWaitLimitTicks));
+        use.elitePrepareLimitTicks = unsigned(config.policyValue(behavior::ElPrepareLimitTicks));
+        use.eliteAttempts = unsigned(config.policyValue(behavior::ElAttempts));
+        use.eliteRetryTicks = unsigned(config.policyValue(behavior::ElRetryTicks));
+        use.eliteDuringAttack = config.policySwitch(behavior::ElDuringAttack);
+        use.eliteCheckTicks = unsigned(config.policyValue(behavior::ElCheckIntervalTicks));
         use.upkeepRooms = 0;
         for (const auto &entry : behavior::descriptors) { // the rooms with a configurable size, and the size set
             if (entry.kind != behavior::Kind::RoomArea || entry.room >= 32) continue;
@@ -808,6 +885,46 @@ namespace {
         use.relocationCheckTicks = unsigned(config.policyValue(behavior::IrCheckIntervalTicks));
         use.relocationWorkTiles = unsigned(config.policyValue(behavior::IrWorkDistanceTiles));
         use.relocationImpsAtWork = unsigned(config.policyValue(behavior::IrImpsAtWork));
+        use.impLogistics = config.policySwitch(behavior::IlEnabled);
+        use.logisticsPerImpTicks = unsigned(config.policyValue(behavior::IlPerImpTicks));
+        use.logisticsMinimumWalk = unsigned(config.policyValue(behavior::IlMinimumWalkTiles));
+        use.logisticsReinforcing = unsigned(config.policyValue(behavior::IlMinimumReinforcing));
+        use.logisticsMoves = unsigned(config.policyValue(behavior::IlMovesPerTick));
+        use.claimObjectives = use.impLogistics && config.policySwitch(behavior::IlClaimObjectives);
+        use.realCapacity = use.impLogistics && config.policySwitch(behavior::IlRealCapacity);
+        use.logisticsMinimumWork = unsigned(config.policyValue(behavior::IlMinimumWorkTicks));
+        use.goldFromWalls = use.impLogistics && config.policySwitch(behavior::IlGoldFromWalls);
+        use.trainingReturnHealth = unsigned(config.policyValue(behavior::TrReturnHealthPercent));
+        use.trainingRedropTicks = unsigned(config.policyValue(behavior::TrRedropTicks));
+        use.scheduler = config.policySwitch(behavior::ScEnabled);
+        use.parkRooms = use.scheduler && config.policySwitch(behavior::ScParkRooms) && use.roomTileBuild && use.roomPlanning &&
+            use.roomPlotDig && use.roomSiteSelection;
+        use.parkedTilesPerTick = unsigned(config.policyValue(behavior::ScTilesPerTick));
+        use.loanAfterTicks = unsigned(config.policyValue(behavior::ScLoanAfterTicks));
+        use.loanMinimumImps = unsigned(config.policyValue(behavior::ScLoanMinimumImps));
+        // The prepared ground needs the parked room it goes beside, the site rules it shares with every plot, and the
+        // count of free places the Imp logistics makes.
+        use.prepareRoom = use.parkRooms && use.impLogistics && use.heartCentred && use.validatePlots &&
+            config.policySwitch(behavior::ScPrepareRoom);
+        use.prepareMinimumImps = unsigned(config.policyValue(behavior::ScPrepareMinimumImps));
+        use.preparePassageTiles = unsigned(config.policyValue(behavior::ScPreparePassageTiles));
+        use.prepareWithinTicks = unsigned(config.policyValue(behavior::ScPrepareWithinTicks));
+        // [rooms.narrow]: the site branch of the heart-centred selection, which checks its plots, and the room planning.
+        const bool narrow = use.heartCentred && use.validatePlots && use.roomPlanning && use.roomSiteSelection &&
+            use.roomTileBuild && use.roomPlotDig;
+        use.narrowWorkshop = narrow && config.policySwitch(behavior::NrWorkshop);
+        use.narrowTorture = narrow && config.policySwitch(behavior::NrTortureChamber);
+        use.narrowRing = config.policySwitch(behavior::NrHeartRing);
+        use.narrowFirst = unsigned(config.policyValue(behavior::NrFirstTiles));
+        use.narrowStep = unsigned(config.policyValue(behavior::NrStepTiles));
+        use.narrowLength = unsigned(config.policyValue(behavior::NrLengthTiles));
+        if (use.narrowLength < use.narrowFirst) use.narrowLength = use.narrowFirst;
+        use.narrowMaximum = unsigned(config.policyValue(behavior::NrMaximumTiles));
+        if (use.narrowMaximum < use.narrowFirst) use.narrowMaximum = use.narrowFirst;
+        use.narrowSpare = unsigned(config.policyValue(behavior::NrSparePlaces));
+        use.narrowWallWait = unsigned(config.policyValue(behavior::NrWallWaitTicks));
+        use.startTiles = unsigned(config.policyValue(behavior::ConStartTiles));
+        use.routeWidth = unsigned(config.policyValue(behavior::EcoRouteWidth));
         use.welfare = config.policySwitch(behavior::WfEnabled);
         use.welfareHold = use.welfare && config.policySwitch(behavior::WfHoldNeedy) && use.trainingMoves && use.jobMoves;
         use.welfareFeed = use.welfare && config.policySwitch(behavior::WfCarryHungry);
@@ -821,10 +938,154 @@ namespace {
         use.primaryOpponent = config.policySwitch(behavior::AtkPrimaryOpponent) && use.attackPlanning;
         use.primaryUnreachableTicks = unsigned(config.policyValue(behavior::AtkPrimaryUnreachableTicks));
         use.homeRadiusTiles = unsigned(config.policyValue(behavior::DefHomeRadiusTiles));
+        // The defence of the Heart behind a standing call is the army's and the attack response's: both reconstructed. It asks
+        // for no primary opponent, so that it holds in every AAO profile (AAO - Easy has none).
+        use.heartDefencePercent = use.army && config.reconstructed(behavior::ReAttackResponse)
+            ? unsigned(config.policyValue(behavior::DefHeartDefencePercent)) : 0;
+        use.heartThreatPercent = use.heartDefencePercent ? unsigned(config.policyValue(behavior::DefHeartThreatPercent)) : 0;
+        use.heartHealthPercent = use.heartDefencePercent ? unsigned(config.policyValue(behavior::DefHeartHealthPercent)) : 0;
         use.welfareCritical = use.welfare && config.policySwitch(behavior::WfCriticalRecovery);
+        // [hard_strategy]: its rooms are built beside the task slot, whose waiting turns the scheduler makes free, by the
+        // site rules of [rooms.placement]. They take the place of the room planning's own ways to more than one room at a
+        // time, and of the growth of undersized rooms.
+        if (config.policySwitch(behavior::HsEnabled)) {
+            auto &hard = use.hard;
+            hard.rooms = config.policySwitch(behavior::HsRooms) && use.scheduler && use.heartCentred && use.validatePlots &&
+                use.roomPlanning && use.roomTileBuild && use.roomSelection;
+            const behavior::Setting &primary = config[behavior::HsPrimaryRooms];
+            for (int i = 0; primary.set && i < primary.value && i < int(std::size(hard.primary)); ++i)
+                hard.primary[hard.primaryCount++] = primary.rooms[size_t(i)];
+            hard.parallelRooms = unsigned(config.policyValue(behavior::HsParallelRooms));
+            hard.tilesPerTick = unsigned(config.policyValue(behavior::HsTilesPerTick));
+            hard.eliteLayouts = hard.rooms && use.elite && config.policySwitch(behavior::HsEliteLayouts);
+            hard.treasuryOnGold = config.policySwitch(behavior::HsTreasuryOnGold);
+            hard.lairSpareBeds = unsigned(config.policyValue(behavior::HsLairSpareBeds));
+            hard.lairMaximum = unsigned(config.policyValue(behavior::HsLairMaximumTiles));
+            hard.pitMaximum = unsigned(config.policyValue(behavior::HsCombatPitMaximum));
+            hard.libraryTiles = unsigned(config.policyValue(behavior::HsLibraryTiles));
+            hard.combatPitTiles = unsigned(config.policyValue(behavior::HsCombatPitTiles));
+            hard.templeTiles = unsigned(config.policyValue(behavior::HsTempleTiles));
+            const auto listed = [&config](behavior::Id id, auto &items, uint8_t &count) {
+                const behavior::Setting &list = config[id];
+                for (int i = 0; list.set && i < list.value && i < int(std::size(items)); ++i) items[count++] = list.rooms[size_t(i)];
+            };
+            listed(behavior::HsTargetOrder, hard.targets, hard.targetCount);
+            hard.layoutsAfter = unsigned(config.policyValue(behavior::HsLayoutsAfter));
+            hard.growByNeed = config.policySwitch(behavior::HsGrowByNeed);
+            hard.recruitPlaces = unsigned(config.policyValue(behavior::HsRecruitPlaces));
+            hard.secondaryFighters = unsigned(config.policyValue(behavior::HsSecondaryFighters));
+            hard.secondaryLevel = unsigned(config.policyValue(behavior::HsSecondaryLevel));
+            hard.secondaryWaitTicks = unsigned(config.policyValue(behavior::HsSecondaryWaitTicks));
+            listed(behavior::HsRecruits, hard.recruits, hard.recruitCount);
+            hard.pitTilesPerFighter = unsigned(config.policyValue(behavior::HsPitTilesPerFighter));
+            hard.creaturesPerHatcheryTile = unsigned(config.policyValue(behavior::HsCreaturesPerHatcheryTile));
+            hard.excludedRooms = config.roomList(behavior::HsExcludedRooms, 0);
+            hard.shortGoldTicks = unsigned(config.policyValue(behavior::HsShortGoldTicks));
+            hard.keepMana = config.policySwitch(behavior::HsKeepMana) && use.sacrifice;
+            hard.keepManaImps = unsigned(config.policyValue(behavior::HsKeepManaImps));
+            if (const auto &rewards = config[behavior::HsKeepManaFor]; rewards.set)
+                for (int i = 0; i < rewards.value; ++i)
+                    if (rewards.rooms[size_t(i)] < 64) hard.keepManaFor |= uint64_t(1) << rewards.rooms[size_t(i)];
+            hard.keepManaSpells = hard.keepMana && use.battleStep ? uint32_t(config.policyValue(behavior::HsKeepManaSpells)) : 0;
+            hard.keepManaTicks = unsigned(config.policyValue(behavior::HsKeepManaTicks));
+            hard.healReserve = use.battleStep ? unsigned(config.policyValue(behavior::HsHealReserve)) : 0;
+            hard.attackReserve = use.battleStep ? unsigned(config.policyValue(behavior::HsAttackReserve)) : 0;
+            hard.callReserve = unsigned(config.policyValue(behavior::HsCallReserve));
+            hard.stallTicks = unsigned(config.policyValue(behavior::HsRmStall));
+            hard.retryTicks = unsigned(config.policyValue(behavior::HsRmRetry));
+            hard.layoutRetryTicks = unsigned(config.policyValue(behavior::HsRmLayoutRetry));
+            hard.loadPerImp = unsigned(config.policyValue(behavior::HsRmLoad));
+            hard.secondLairTiles = unsigned(config.policyValue(behavior::HsRmLairTiles));
+            hard.treasuryFullPercent = unsigned(config.policyValue(behavior::HsRmStoreFull));
+            hard.treasuryStep = unsigned(config.policyValue(behavior::HsRmTreasuryStep));
+            hard.hatcheryStep = unsigned(config.policyValue(behavior::HsRmHatcheryStep));
+            hard.combatPitStep = unsigned(config.policyValue(behavior::HsRmPitStep));
+            hard.libraryStep = unsigned(config.policyValue(behavior::HsRmLibraryStep));
+            hard.templeStep = unsigned(config.policyValue(behavior::HsRmTempleStep));
+            hard.recruitStep = unsigned(config.policyValue(behavior::HsRmRecruitStep));
+            hard.payableWaitTicks = unsigned(config.policyValue(behavior::HsGoldPayWait));
+            hard.urgentPercent = unsigned(config.policyValue(behavior::HsUrgentPercent));
+            hard.pauseTicks = unsigned(config.policyValue(behavior::HsHandPause));
+            hard.recoveryLimitTicks = unsigned(config.policyValue(behavior::HsOffRecovery));
+            hard.recoveryMode = unsigned(config.policyValue(behavior::HsOffRecoveryMode));
+            hard.recoveryMinimumTicks = unsigned(config.policyValue(behavior::HsOffRecoveryMinimum));
+            hard.recoveryReassessTicks = unsigned(config.policyValue(behavior::HsOffRecoveryReassess));
+            hard.recoveryStrengthPercent = unsigned(config.policyValue(behavior::HsOffRecoveryStrength));
+            hard.recoveryGainPercent = unsigned(config.policyValue(behavior::HsOffRecoveryGain));
+            hard.handGoesOn = config.policySwitch(behavior::HsOffHandGoesOn);
+            hard.attackTurnTicks = unsigned(config.policyValue(behavior::HsOffAttackTurn));
+            hard.homeFighters = unsigned(config.policyValue(behavior::HsOffHomeFighters));
+            hard.homePercent = unsigned(config.policyValue(behavior::HsOffHomePercent));
+            hard.homeHoldTicks = unsigned(config.policyValue(behavior::HsOffHomeHold));
+            hard.everyTick = config.policySwitch(behavior::HsSchEvery);
+            hard.reservedActions = unsigned(config.policyValue(behavior::HsSchReserved));
+            hard.duringOperations = config.policySwitch(behavior::HsSchOperations);
+            hard.fullTicks = unsigned(config.policyValue(behavior::HsRmFull));
+            hard.layoutReusePercent = unsigned(config.policyValue(behavior::HsRmLayoutReuse));
+            hard.libraryLayoutFirst = config.policySwitch(behavior::HsRmLayoutFirst);
+            hard.bridgePatienceTicks = unsigned(config.policyValue(behavior::HsGoldBridgePatience));
+            hard.mineReach = unsigned(config.policyValue(behavior::HsGoldMineReach));
+            hard.mineBatch = unsigned(config.policyValue(behavior::HsGoldMineBatch));
+            hard.mineTicks = unsigned(config.policyValue(behavior::HsGoldMineTicks));
+            hard.handErrandAgainTicks = unsigned(config.policyValue(behavior::HsHandErrandAgain));
+            hard.handHaulTicks = unsigned(config.policyValue(behavior::HsHandHaul));
+            hard.createGold.goldThreshold = unsigned(config.policyValue(behavior::HsCgThreshold));
+            hard.createGold.minimumMana = unsigned(config.policyValue(behavior::HsCgMinimumMana));
+            hard.createGold.intervalTicks = unsigned(config.policyValue(behavior::HsCgIntervalTicks));
+            hard.createGold.proactive = config.policyValue(behavior::HsCgPolicy) == 1;
+            hard.createGold.beforeExchanges = config.policySwitch(behavior::HsCgBeforeExchanges);
+            hard.createGold.beforeImps = config.policySwitch(behavior::HsCgBeforeImps);
+            hard.createGold.beforeBattle = config.policySwitch(behavior::HsCgBeforeBattle);
+            hard.createGold.incomeTicks = unsigned(config.policyValue(behavior::HsCgIncomeTicks));
+            hard.createGold.expectedTicks = unsigned(config.policyValue(behavior::HsCgExpectedTicks));
+            hard.createGold.maximumIncome = unsigned(config.policyValue(behavior::HsCgMaximumIncome));
+            hard.createGold.firstBelow = unsigned(config.policyValue(behavior::HsCgFirstBelow));
+            hard.wizardsLater = config.policySwitch(behavior::HsWizardsAfterResearch) && use.sacrifice;
+            hard.wizardSpells = uint32_t(config.policyValue(behavior::HsWizardSpells));
+            hard.exchangesFirst = config.policySwitch(behavior::HsExchangesBeforeTraining) && use.sacrifice;
+            hard.exchangeReserve = unsigned(config.policyValue(behavior::HsReservedCreatures));
+            hard.exchangeReserveTicks = unsigned(config.policyValue(behavior::HsReserveLimitTicks));
+            hard.exchangeInterval = unsigned(config.policyValue(behavior::HsExchangeIntervalTicks));
+            hard.hand = config.policySwitch(behavior::HsHand);
+            constexpr behavior::Id handKinds[] = {behavior::HsHandWounded, behavior::HsHandHome, behavior::HsHandCare,
+                behavior::HsHandTraining, behavior::HsHandResearch, behavior::HsHandGold};
+            for (size_t i = 0; i < std::size(handKinds); ++i) hard.handPriority[i] = uint8_t(config.policyValue(handKinds[i]));
+            hard.handMoves = unsigned(config.policyValue(behavior::HsHandMoves));
+            hard.handWalk = unsigned(config.policyValue(behavior::HsHandWalk));
+            hard.handImpWalk = unsigned(config.policyValue(behavior::HsHandImpWalk));
+            hard.handAgainTicks = unsigned(config.policyValue(behavior::HsHandAgainTicks));
+            hard.handImpAgainTicks = unsigned(config.policyValue(behavior::HsHandImpAgainTicks));
+            hard.handReservePercent = unsigned(config.policyValue(behavior::HsHandReservePercent));
+            hard.trainAfterSpells = use.trainingMoves && use.combatPitFirst ? uint32_t(config.policyValue(behavior::HsTrainAfterSpells)) : 0;
+            hard.researchersKept = unsigned(config.policyValue(behavior::HsResearchersKept));
+            hard.claimFirst = config.policySwitch(behavior::HsClaimFirst) && use.impLogistics;
+            hard.spreadOut = config.policySwitch(behavior::HsSpreadOut) && use.impLogistics;
+            hard.routeImps = use.impLogistics ? unsigned(config.policyValue(behavior::HsRouteImps)) : 0;
+            hard.portalRouteImps = use.impLogistics ? unsigned(config.policyValue(behavior::HsPortalRouteImps)) : 0;
+            hard.routeTakesMiners = config.policySwitch(behavior::HsRouteMiners) && use.impLogistics; // read with a number above
+            hard.reserve = config.policySwitch(behavior::HsReserve);
+            hard.reachablePercent = unsigned(config.policyValue(behavior::HsReachablePercent));
+            hard.paydayPercent = unsigned(config.policyValue(behavior::HsPaydayPercent));
+            hard.payableRoutes = config.policySwitch(behavior::HsPayableRoutes) && use.routePlanner;
+            hard.sellForBridges = config.policySwitch(behavior::HsSellForBridges) && !use.freeRoomTiles;
+            hard.sellRooms = config.roomList(behavior::HsSellRooms, 0);
+            hard.devicesLevel = unsigned(config.policyValue(behavior::HsDevicesLevel));
+            hard.dangerPercent = unsigned(config.policyValue(behavior::HsDangerPercent));
+            hard.goldReachTiles = unsigned(config.policyValue(behavior::HsGoldReachTiles));
+            hard.guardedByStrength = config.policySwitch(behavior::HsGuardedByStrength) && use.guardedObjectives;
+            hard.guardedStrengthOnly = config.policySwitch(behavior::HsGuardedStrengthOnly);
+            hard.guardedPercent[0] = unsigned(config.policyValue(behavior::HsGuardedPortalPercent));
+            hard.guardedPercent[1] = unsigned(config.policyValue(behavior::HsGuardedGoldPercent));
+            hard.guardedPercent[2] = unsigned(config.policyValue(behavior::HsGuardedOtherPercent));
+            hard.guardedKeepPercent = unsigned(config.policyValue(behavior::HsGuardedKeepPercent));
+            if (hard.rooms) {
+                use.prepareRoom = use.expandRooms = false;
+                use.loanAfterTicks = 0;
+            }
+        }
         const bool test24 = use.fullSizeSites || use.neutralClaimTicks || use.clearDevices || use.restoreRooms ||
-            use.expandRooms || use.miningRelief || use.impRelocation || use.welfare || use.rebuildDestroyed ||
-            use.restoreAccess || use.rebuildIsolated || use.disposeBridges;
+            use.expandRooms || use.miningRelief || use.impRelocation || use.impLogistics || use.scheduler || use.welfare || use.rebuildDestroyed ||
+            use.restoreAccess || use.rebuildIsolated || use.disposeBridges || use.elite || use.hard.any();
         const bool test15 = use.routePlanner || use.stagedPortals || use.heartCentred || !use.guardRoomConstruction || use.localTreasury ||
             use.expels();
         const bool mining = use.goldMarkBatchTiles || use.depositSizeWeight || use.miningRadius != 3 ||
@@ -839,7 +1100,7 @@ namespace {
             use.woundedPassUntakeable || // its record
             (use.attackResponse && use.responseSkipsBlocked) ||
             use.rescue || test23 || test24 || use.primaryOpponent;
-        use.memory = enhanced ? economy::memory(policy.economy) : nullptr;
+        use.memory = enhanced ? economy::memory(policy.economy, profile) : nullptr;
         for (const auto &entry : behavior::descriptors)
             own.anyRoomArea |= entry.kind == behavior::Kind::RoomArea && config[entry.id].set;
     }
@@ -1261,6 +1522,27 @@ namespace {
         fields += writes ? changes : "none";
         emitKeeperConfiguration("BEHAVIOR_APPLIED", cp, fields.c_str());
         recordParts(cp, "policy_branches", parts);
+        // BEHAVIOR_IDLE: what the file asks for and this keeper does not use, each with the setting it lacks or the one that has
+        // taken its place. Written for every keeper, also with nothing idle, so that its absence is never read as "none".
+        const auto idle = behavior::idleSettings(own.config);
+        std::string lacking, replaced;
+        unsigned lacks = 0, replacements = 0;
+        const auto key = [](behavior::Id id) {
+            return std::string(behavior::descriptors[id].section) + "." + behavior::descriptors[id].key;
+        };
+        for (const auto &entry : idle) {
+            std::string &list = entry.replaced ? replaced : lacking;
+            unsigned &count = entry.replaced ? replacements : lacks;
+            if (list.size() < 3000) list += (count ? "," : "") + key(entry.setting) + ":" + (entry.need == behavior::Count ? "none" : key(entry.need));
+            ++count;
+        }
+        std::string idleFields;
+        append(idleFields, "reason=SETTINGS_IDLE count=%u idle=", lacks);
+        idleFields += lacks ? lacking : "none";
+        append(idleFields, " replaced_count=%u replaced=", replacements);
+        idleFields += replacements ? replaced : "none";
+        append(idleFields, " max_imps=%u actions_per_tick=%u", unsigned(cp.maximumImps), unsigned(cp.tendancySpeed));
+        emitKeeperConfiguration("BEHAVIOR_IDLE", cp, idleFields.c_str());
     }
 
     bool validKeeper(const dk2::MyComputerPlayer &cp) {
@@ -1561,6 +1843,33 @@ bool aao::strategyView(unsigned logicalPlayer, strategy::View &view) {
     return false;
 }
 
+// Diagnostics only (work_facts.h). The slot's native fields are the same for every computer keeper; what AAO's memory
+// knows is added for a keeper AAO plays.
+bool aao::workFacts(const dk2::MyComputerPlayer &computer, bool supply, work::KeeperFacts &facts) {
+    facts = {};
+    if (!validKeeper(computer)) return false;
+    const unsigned number = unsigned(computer.cplayer->playerNumber);
+    if (number >= keeperSlots) return false;
+    const bool active = state.keepers[number].active;
+    const recon::Use &use = (active ? configurationOf(computer).configured : stockPolicy).reconstruction;
+    facts.slot.phase = (uint32_t(computer.flags) >> 22) & 0xF;
+    facts.slot.next = (uint32_t(computer.flags) >> 26) & 0xF;
+    facts.slot.allBuilt = (computer.flags & MCPF_AllRoomsBuilt) != 0;
+    facts.trainingLevel = use.trainToLevel ? use.trainToLevel : aao::model::skillLevel(computer);
+    // The reads take the keeper as the decisions do; workSupply changes nothing of it.
+    const recon::WorkSupply seen = recon::workSupply(const_cast<dk2::MyComputerPlayer &>(computer), use, supply);
+    facts.slot.tileKnown = seen.tileKnown;
+    facts.slot.solid = seen.solid;
+    facts.slot.liquid = seen.liquid;
+    facts.slot.own = seen.own;
+    facts.slot.bridgeUnpaid = seen.bridgeUnpaid;
+    facts.slot.parkedRoom = seen.parkedRoom;
+    facts.plotTiles = seen.plotTiles;
+    facts.rooms = seen.rooms;
+    if (active && use.memory) economy::workView(computer, use, computer.world->getGameTick(), facts);
+    return true;
+}
+
 aao::KeeperList aao::aaoKeeperList() { return keeperList(designatedKeepers()); }
 
 aao::KeeperList aao::keeperList(uint32_t numbers) {
@@ -1687,6 +1996,8 @@ const aao::TickPolicy &aao::nativeKeeperTick(dk2::MyComputerPlayer &computer) {
                 if (state.fromSave &&
                     (economy::restoreKeeper(computer) & economy::routeSections) != economy::routeSections)
                     recon::restoreFromSave(computer, configurationOf(computer).configured.reconstruction);
+                if (state.fromSave)
+                    recon::takeBackSavedCall(computer, configurationOf(computer).configured.reconstruction);
             }
         }
     }
@@ -1747,7 +2058,15 @@ uint8_t aao::digGoldSeam(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, c
 
 uint8_t aao::digRoute(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
     recordPilotCall(computer, RouteDigSite, policy.reconstruction);
-    return uint8_t(recon::digRoute(computer, char(actionsLeft), policy.reconstruction));
+    const unsigned stopped = recon::endlessWalksStopped, x = computer.digRoomAtX, y = computer.digRoomAtY;
+    const uint8_t left = uint8_t(recon::digRoute(computer, char(actionsLeft), policy.reconstruction));
+    if (recon::endlessWalksStopped != stopped) {
+        char fields[160];
+        std::snprintf(fields, sizeof(fields), "reason=ENDLESS_WALK_STOPPED native_function=00502230 target_x=%u target_y=%u "
+            "cursor_x=%u cursor_y=%u", x, y, unsigned(computer.digRoomAtCurrentX), unsigned(computer.digRoomAtCurrentY));
+        emitPolicyBranch("ENGINE_GUARD", computer, fields);
+    }
+    return left;
 }
 
 void aao::untagStalledGold(dk2::MyComputerPlayer &computer, const TickPolicy &policy) {
@@ -1819,17 +2138,107 @@ uint8_t aao::manageWorkforce(dk2::MyComputerPlayer &computer, uint8_t actionsLef
     return uint8_t(recon::manageWorkforce(computer, char(actionsLeft), policy.reconstruction));
 }
 
+// [scheduler]: the task slot of the tick, with no native counterpart. Off (every other keeper, the native-equivalent file)
+// a turn is never taken for a wait, no room is parked, nothing is lent and the budget comes back at once.
+aao::SlotTurn::SlotTurn(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy)
+    : mark_(recon::slotMark(computer, policy.reconstruction)), actionsLeft_(actionsLeft) {}
+
+namespace {
+    // The phases of a loan: the functions of the tick's phases 0 to 2, each with the area its room is planned with.
+    struct TickPhases final : aao::recon::LoanPhases {
+        static constexpr uint8_t enough = 64; // units of the two phases: a loan costs one unit however long they search
+        const aao::TickPolicy &policy;
+        explicit TickPhases(const aao::TickPolicy &used) : policy(used) {}
+
+        void plan(dk2::MyComputerPlayer &computer) override {
+            aao::RoomAreaScope roomArea(computer, aao::RoomAreaScope::Site::Planning);
+            aao::planRoom(computer, policy);
+        }
+        void site(dk2::MyComputerPlayer &computer) override {
+            aao::RoomAreaScope roomArea(computer, aao::RoomAreaScope::Site::Search);
+            aao::selectRoomSite(computer, enough, policy);
+        }
+        void mark(dk2::MyComputerPlayer &computer) override { aao::digRoomPlot(computer, enough, policy); }
+    };
+}
+
+bool aao::SlotTurn::waited(dk2::MyComputerPlayer &computer, uint8_t &actionsLeft, const TickPolicy &policy) const {
+    const recon::Use &use = policy.reconstruction;
+    if (!recon::slotWaited(computer, use, mark_)) return false;
+    actionsLeft = actionsLeft_;
+    if (!recon::loanDue(computer, use)) return true;
+    TickPhases phases(policy);
+    if (recon::lendSlot(computer, use, phases) && actionsLeft) --actionsLeft;
+    return true;
+}
+
+aao::BesideSlot::BesideSlot(dk2::MyComputerPlayer &computer, uint8_t &actionsLeft, TickBudget &budget, const TickPolicy &policy)
+    : computer_(computer), actionsLeft_(actionsLeft), budget_(budget), policy_(policy) {
+    const auto &use = policy.reconstruction;
+    if (!use.scheduler) return;
+    every_ = use.hard.everyTick;
+    kept_ = uint8_t(std::min<unsigned>(use.hard.reservedActions, actionsLeft ? actionsLeft - 1u : 0u)); // one is always the tick's
+    actionsLeft_ = uint8_t(actionsLeft_ - kept_);
+    budget_.counterMoved(-int(kept_)); // no step's units, in any record of the budget
+}
+
+bool aao::BesideSlot::begins() {
+    if (kept_) {
+        // The records of the budget are told: the step that ran last keeps exactly the units it took, and the share that
+        // comes back is nobody's.
+        actionsLeft_ = uint8_t(actionsLeft_ + kept_);
+        budget_.counterMoved(int(kept_));
+    }
+    kept_ = 0;
+    done_ = true;
+    return actionsLeft_ || every_;
+}
+
+aao::BesideSlot::~BesideSlot() {
+    if (done_ || (!every_ && !kept_)) return;
+    begins();
+    budget_.at(BudgetTaskPhase + 3);
+    actionsLeft_ = buildBesideSlot(computer_, actionsLeft_, policy_);
+    budget_.at(BudgetWorkforce);
+    actionsLeft_ = sendSpareImps(computer_, actionsLeft_, policy_);
+}
+
+bool aao::parkRoom(dk2::MyComputerPlayer &computer, const TickPolicy &policy) {
+    return recon::parkRoom(computer, policy.reconstruction);
+}
+
+bool aao::impsWaitForMana(dk2::MyComputerPlayer &computer, const TickPolicy &policy) {
+    return recon::impsWaitForMana(computer, policy.reconstruction);
+}
+
+uint8_t aao::buildBesideSlot(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
+    return uint8_t(recon::buildBesideSlot(computer, char(actionsLeft), policy.reconstruction));
+}
+
+uint8_t aao::sendSpareImps(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
+    const recon::Use &use = policy.reconstruction;
+    uint8_t left = uint8_t(recon::sendSpareImps(computer, char(actionsLeft), use));
+    if (!use.prepareRoom || !left) return left;
+    TickPhases phases(policy);
+    if (recon::prepareRoom(computer, use, phases)) --left;
+    return left;
+}
+
 uint8_t aao::tendCreatures(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
     // [creatures.welfare]: an AAO step of the tick with no native counterpart; off it returns the budget
     // at once.
-    return uint8_t(recon::tendCreatures(computer, char(actionsLeft), policy.reconstruction));
+    const uint8_t left = uint8_t(recon::tendCreatures(computer, char(actionsLeft), policy.reconstruction));
+    // [hard_strategy.hand]: reserve_percent of the tick's budget stays with the steps behind it.
+    const unsigned reserve = unsigned(computer.tendancySpeed) * policy.reconstruction.hard.handReservePercent / 100;
+    const char hand = recon::manageHand(computer, char(left), char(reserve), policy.reconstruction);
+    return uint8_t(recon::castCreateGold(computer, hand, policy.reconstruction)); // [spells] create_gold, off for the stock policy
 }
 
 uint8_t aao::evacuatePit(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
     // [training] combat_pit_evacuate_below_percent: an AAO step of the tick with no native counterpart; with the entry
     // "native" (every other keeper, the native-equivalent file) it returns the budget at once.
     const char left = recon::evacuatePit(computer, char(actionsLeft), policy.reconstruction);
-    return uint8_t(recon::separatePitFighters(computer, left, policy.reconstruction));
+    return uint8_t(recon::movePitFighter(computer, left, policy.reconstruction));
 }
 
 uint8_t aao::evacuateFighters(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy) {
@@ -1855,7 +2264,7 @@ aao::RoomAreaScope::RoomAreaScope(dk2::MyComputerPlayer &computer, Site site) {
     if (!record) return;
     const auto &own = configurationOf(computer);
     // Without a configured room size only the storage recovery can ask for another area (its fitted Treasury).
-    if (!own.anyRoomArea && !own.configured.reconstruction.storageRecovery) return;
+    if (!own.anyRoomArea && !own.configured.reconstruction.storageRecovery && !own.configured.reconstruction.narrowRooms()) return;
     unsigned token = computer.currentRoomToBuild;
     if (site == Site::Planning) {
         // 004FC690 begins with exactly these two steps (004FC6F1: current build token = 0; 004FC6F7: call 004F93B0)
@@ -1884,6 +2293,7 @@ aao::RoomAreaScope::RoomAreaScope(dk2::MyComputerPlayer &computer, Site site) {
     }
     const unsigned loaded = computer.defaultRoomSize;
     unsigned area = behavior::effectiveRoomArea(own.config, token, loaded);
+    if (const unsigned narrow = recon::narrowArea(computer, own.configured.reconstruction, token)) area = narrow; // [rooms.narrow]
     // [construction] storage_recovery: the Treasury the selection chose for a room the keeper cannot store the funds of
     // is planned no larger than its store pays for.
     if (const unsigned fitted = recon::storageFittedArea(computer, own.configured.reconstruction, token);

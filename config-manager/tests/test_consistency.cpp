@@ -4,7 +4,8 @@
 // Tests of the logical checks between settings (src/consistency.h): targeted cases of every check, the supplied
 // profiles, and configuration fuzzing.
 //
-// Usage: aaocm_consistency_tests <folder of the supplied configurations> [cases] [seed]
+// Usage: aaocm_consistency_tests <folder of the supplied configurations> [cases] [seed] [part]
+//        part: "cases" (everything but the fuzzing) or the name of one configuration file (its fuzzing alone); without it all
 //   The folder is the project's `config` (AAO_Behavior_Normal.toml, AAO_Behavior_Easy.toml, AAO_Behavior_MyKeeper.toml,
 //   AAO_Behavior.native-equivalent.toml). The files are only read; every configuration under test exists in memory, and
 //   the test ends by comparing the files' bytes with those it read.
@@ -283,8 +284,13 @@ namespace {
         check(has(findings, "attack.waits_for_blocked_room") == (!verdict.never.empty() && attack.valid && attack.number != 0),
               where + ": attacks that wait for all rooms are named exactly when a room never comes");
         const std::vector<int> order = consistency::effectiveRoomOrder(config.values);
-        check(has(findings, "order.treasury_not_first") == (!order.empty() && order.front() != 1),
-              where + ": the Treasury reminder exactly when it is not the first room");
+        const auto isOn = [&](EntryId id) {
+            const Value value = consistency::effective(config.values, id);
+            return value.valid && value.number != 0;
+        };
+        const bool ownRooms = isOn(B::HsEnabled) && isOn(B::HsRooms); // AAO - Hard's strategy decides when each room comes
+        check(has(findings, "order.treasury_not_first") == (!ownRooms && !order.empty() && order.front() != 1),
+              where + ": the Treasury reminder exactly when it is not the first room of an order that is used");
     }
 
     // -----------------------------------------------------------------------------------------------------------------
@@ -470,7 +476,8 @@ namespace {
             {"order", "attack.waits_for_blocked_room",
              [=](Config &c) { blockedOrder(c, false); c.number(B::AttackAfterAllRooms, 1); },
              [=](Config &c) { c.number(B::AttackAfterAllRooms, 0); }},
-            {"order", "order.treasury_not_first", [](Config &c) { c.items(B::PriOrder, {room("lair"), room("treasury")}); },
+            {"order", "order.treasury_not_first",
+             [](Config &c) { c.number(B::HsRooms, 0); c.items(B::PriOrder, {room("lair"), room("treasury")}); },
              [](Config &c) { c.items(B::PriOrder, {room("treasury"), room("lair")}); }},
             {"order", "portals.stage_room_blocked",
              [=](Config &c) {
@@ -514,6 +521,14 @@ namespace {
             check(has(findings, "order.treasury_not_first"), "and the Treasury reminder is shown");
             check(find(findings, "order.treasury_not_first")->text.rfind("The Treasury is not first in the building order.", 0) == 0,
                   "the reminder has its text");
+            {
+                Config own = c; // both switches are needed for a strategy of its own
+                own.number(B::HsRooms, 1);
+                own.number(B::HsEnabled, 0);
+                check(has(own.findings(), "order.treasury_not_first"), "the reminder stays while Hard's strategy is off");
+                own.number(B::HsEnabled, 1);
+                check(!has(own.findings(), "order.treasury_not_first"), "no reminder where Hard's strategy orders the rooms");
+            }
             // The corrections the warning names remove it.
             Config smaller = c;
             smaller.number(B::ConInitialTilesPercent, 20); // 5 tiles: 15,000
@@ -850,13 +865,14 @@ namespace {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        std::printf("usage: aaocm_consistency_tests <config folder> [cases] [seed]\n");
+        std::printf("usage: aaocm_consistency_tests <config folder> [cases] [seed] [part]\n");
         return 2;
     }
     const std::string folder = argv[1];
     const unsigned cases = argc > 2 ? unsigned(std::strtoul(argv[2], nullptr, 10)) : 400;
     const uint64_t seed = argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 20261222;
-    const char *names[] = {"AAO_Behavior_Normal.toml", "AAO_Behavior_Easy.toml", "AAO_Behavior_MyKeeper.toml",
+    const std::string part = argc > 4 ? argv[4] : "";
+    const char *names[] = {"AAO_Behavior_Normal.toml", "AAO_Behavior_Easy.toml", "AAO_Behavior_MyKeeper.toml", "AAO_Behavior_Hard.toml",
                            "AAO_Behavior.native-equivalent.toml"};
     std::vector<std::pair<std::string, std::string>> files;
     for (const char *name : names) {
@@ -868,10 +884,17 @@ int main(int argc, char **argv) {
         }
         files.emplace_back(name, std::move(bytes));
     }
-    targetedCases(files[0].second, files[2].second);
-    unconventionalCases(files[0].second, files[1].second, files[2].second);
-    suppliedProfiles(folder, files);
-    for (const auto &[name, bytes] : files) fuzz(bytes, cases, seed + std::hash<std::string>{}(name) % 1000);
+    if (!part.empty() && part != "cases" && std::find(std::begin(names), std::end(names), part) == std::end(names)) {
+        std::printf("no such part: %s\n", part.c_str());
+        return 2;
+    }
+    if (part.empty() || part == "cases") {
+        targetedCases(files[0].second, files[2].second);
+        unconventionalCases(files[0].second, files[1].second, files[2].second);
+        suppliedProfiles(folder, files);
+    }
+    for (const auto &[name, bytes] : files)
+        if (part.empty() || part == name) fuzz(bytes, cases, seed + std::hash<std::string>{}(name) % 1000);
     // The texts: every key the checks ask for exists.
     for (const auto &key : lang::missingKeys()) check(false, "a text is missing: " + key);
     // The supplied files were only read.

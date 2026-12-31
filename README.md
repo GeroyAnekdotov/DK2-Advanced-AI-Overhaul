@@ -12,8 +12,8 @@ For Dungeon Keeper II 1.7 (GOG or Steam) on Windows. The computer Keepers, their
 
 | | For whom |
 |---|---|
-| **[⬇ AAO 0.9.8.1 for the Flame Mod Loader](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/AAO-0.9.8.1-FlameModLoader-0.5.0.zip)** (recommended) | For everyone who may want other mods or resource packs beside AAO. The Mod Manager installs it, switches it on and off, and puts the game's own files back when you remove it. Needs the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0). |
-| **[⬇ AAO 0.9.8.1 standalone](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/DK2_Advanced_AI_Overhaul_0.9.8.1.zip)** | Everything in one archive with its own launcher, and nothing else to download. It brings its own Flame, so it cannot be combined with other code mods. |
+| **[⬇ AAO 0.9.9 for the Flame Mod Loader](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.9/AAO-0.9.9-FlameModLoader-0.5.0.zip)** (recommended) | For everyone who may want other mods or resource packs beside AAO. The Mod Manager installs it, switches it on and off, and puts the game's own files back when you remove it. Needs the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0). |
+| **[⬇ AAO 0.9.9 standalone](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.9/DK2_Advanced_AI_Overhaul_0.9.9.zip)** | Everything in one archive with its own launcher, and nothing else to download. It brings its own Flame, so it cannot be combined with other code mods. |
 
 [How to install](#installation) · [All releases](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases)
 
@@ -21,12 +21,12 @@ For Dungeon Keeper II 1.7 (GOG or Steam) on Windows. The computer Keepers, their
 
 ## What the computer Keepers do better
 
-- **Economy.** They mine gold and gem seams sensibly, build a Treasury next to distant mines, expand their gold storage when needed to keep construction moving, and keep their Imps on the work that matters.
+- **Economy.** They mine gold and gem seams sensibly, build a Treasury next to distant mines, expand their gold storage when needed to keep construction moving, and keep their Imps on the work that matters. When gold runs short and mana is plentiful, they cast Create Gold.
 - **Dungeon building.** They build compact dungeons around the Heart in a sensible order. They repair, rebuild and enlarge their rooms, reconnect the ones that were cut off, and put Guard Rooms where enemies come in.
-- **Expansion.** They go after Portals, gem seams, Mana Vaults, magic items and neutral creatures, and wait until their army is ready before taking on a guarded one. They build bridges over water and lava and break through doors and traps on the way.
+- **Expansion.** They go after Portals, gem seams, Mana Vaults, magic items and neutral creatures, and wait until their army is ready before taking on a guarded one. They build bridges over water and lava and break through doors and traps on the way. Hero traps that fire at their land are cleared, and when there is no way to any goal, they claim free land until a new one opens.
 - **Creatures.** They rescue unconscious creatures and trapped Imps, pull wounded fighters out of the Combat Pit, keep an eye on hunger, pay and mood, and convert the prisoners worth keeping. Unwanted creatures are removed gradually, one at a time, or offered in the Temple for more useful ones. Exchange only protects selected creatures from being sacrificed unless an enabled recipe can be completed, with an optional minimum number kept in the army.
 - **Training and research.** They prefer the Combat Pit, train up to a target level and research the spells and rooms they need.
-- **Attacks.** They take on one enemy at a time. They gather the army before an attack, drop it at the front with the Hand of Evil and send reinforcements. They use Call to Arms where the fighting is. When a battle is lost they pull back instead of sending in more creatures, then rebuild and come back. Between battles they carry fighters home to recover and prioritise healthy, content creatures for the next attack.
+- **Attacks.** They take on one enemy at a time. They gather the army before an attack, drop it at the front with the Hand of Evil and send reinforcements. They use Call to Arms where the fighting is. When a battle is lost they pull back instead of sending in more creatures, then rebuild and come back. If their Dungeon Heart is attacked meanwhile, they bring home as many defenders as it needs and carry on with the attack when they can. Between battles they carry fighters home to recover and prioritise healthy, content creatures for the next attack.
 - **Fair play, if you want it.** The original AI's built-in advantages, such as free room tiles and free creature levels, can be switched off.
 
 ## Keeper profiles
@@ -35,8 +35,10 @@ Pick a profile for each computer opponent in the Skirmish lobby. Different oppon
 
 - **AAO - Normal**: the full AAO experience and the one to try first. It plays two actions per game turn, where the original plays one.
 - **AAO - Easy**: AAO's smarter play with a familiar dungeon: the original building order, standard 5×5 rooms and one action per game turn. It only throws Flies out of its dungeon, and it waits for a bigger army before it attacks.
-- **My Keeper**: build your own opponent. It starts out as the original Master Keeper, and you change what you like in the launcher. Resetting it brings back the original behaviour.
-- **AAO - Hard (in development)**: a more challenging profile inspired by the strategies of experienced DK2 players, featuring optimized dungeon layouts, advanced creature management, efficient training and stronger armies. Not yet available.
+- **My Keeper**: build your own opponent. It starts out as the original Master Keeper, and you change what you like in the launcher. You can also start from a copy of AAO - Easy or AAO - Normal. A reset returns it to the starting point you chose.
+- **AAO - Hard** (new): the competitive difficulty, for players who beat AAO - Normal. It plays a strategy of its own, inspired by experienced DK2 players: a fast opening with several rooms at once, rooms laid out to attract elite creatures, creatures exchanged in the Temple for Knights and Wizards, and a Hand of Evil that never rests. It acts up to four times per game turn, but gets no free room tiles and no free creature levels. Its settings are tuned together, so the launcher shows an overview of them instead of letting you change them. This first configuration was chosen in test matches, and its strategy will be improved in later versions.
+
+![The overview of AAO - Hard in the launcher](images/hard.png)
 
 In the lobby you can also choose your own colour, which is your starting position on the map (the Colour button, for the selected player), and put players into teams (click a cell of the Team column). Maps with up to five Keepers are supported. Team mates are allied from the start and win together; AAO Keepers leave an ally's dungeon alone. Colour selection works in AI vs AI too. After a match the lobby remembers your set-up, including the selected game speed.
 
@@ -48,7 +50,7 @@ Each save with an AAO Keeper has a companion `<save file>.aao` file. Copy, renam
 
 ## The launcher
 
-`Advanced_AI_Overhaul.exe` starts the game and lets you change over 500 settings for each profile. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. When settings contradict each other so that a Keeper would get stuck, the launcher says so beside them; it never changes them for you. The launcher also sets the display mode, window size, resolution and sound. With the Flame Mod Loader the same program only holds the settings of AAO: the Mod Manager starts the game.
+`Advanced_AI_Overhaul.exe` starts the game and lets you change over 500 settings of AAO - Normal, AAO - Easy and My Keeper. Among them are room sizes and building order, expansion goals, which creatures to keep or convert, and how to attack. Settings can be searched, reset one by one or by section, and are backed up automatically, so you never have to edit a config file. You can export a profile to a file, or copy all its settings to another profile and adjust them there. When settings contradict each other so that a Keeper would get stuck, the launcher says so beside them; it never changes them for you. A setting that has no effect because another one is off is marked, with what it needs. The launcher also sets the display mode, window size, resolution and sound. With the Flame Mod Loader the same program only holds the settings of AAO: the Mod Manager starts the game.
 
 Testing mode lets you watch the computer play against itself (AI vs AI) with the Observer view and a live overview of every Keeper (F11 shows or hides it; F8 opens the Strategy Inspector, which shows what one Keeper is doing and why), start every match from a new random state, and write detailed AI logs. It is off unless you switch it on.
 
@@ -62,8 +64,8 @@ Use one of the two ways in a game folder, not both.
 
 1. Download the [Flame Mod Loader & Mod Manager 0.5.0](https://github.com/GeroyAnekdotov/Flame-Mod-Loader/releases/tag/v0.5.0), extract it into a folder of its own, not into the game, and start `FlameModManager.exe`.
 2. Choose your Dungeon Keeper II. Installations from Steam and GOG are found by themselves; **Browse...** takes any other folder. The Mod Loader is installed into the game you choose, and the files it replaces are kept.
-3. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/AAO-0.9.8.1-FlameModLoader-0.5.0.zip) `AAO-0.9.8.1-FlameModLoader-0.5.0.zip`. Do not extract it: click **Install Mod...** and pick the ZIP file, then enable the mod.
-4. Click **Start Game**, or make a desktop shortcut with **Create Shortcut**. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
+3. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.9/AAO-0.9.9-FlameModLoader-0.5.0.zip) `AAO-0.9.9-FlameModLoader-0.5.0.zip`. Do not extract it: click **Install Mod...** and pick the ZIP file, then enable the mod.
+4. Click **Start Game**, or make a desktop shortcut with **Create Shortcut**. In Skirmish, choose AAO - Normal, AAO - Easy, AAO - Hard or My Keeper for your computer opponents.
 
 **Settings:** choose **Configure...** in the **Actions** menu of AAO. The same program as in the standalone version opens, without starting the game and without the display settings; those are under **Configure Flame...** in the Mod Manager.
 
@@ -77,14 +79,14 @@ Use one of the two ways in a game folder, not both.
 
 ### Standalone
 
-1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.8.1/DK2_Advanced_AI_Overhaul_0.9.8.1.zip) `DK2_Advanced_AI_Overhaul_0.9.8.1.zip`.
+1. [Download](https://github.com/GeroyAnekdotov/DK2-Advanced-AI-Overhaul/releases/download/v0.9.9/DK2_Advanced_AI_Overhaul_0.9.9.zip) `DK2_Advanced_AI_Overhaul_0.9.9.zip`.
 2. Extract the whole archive into your Dungeon Keeper II folder, where `DKII-DX.exe` is, keeping its folders. Allow it to replace `patch.dll`.
 3. Start `Advanced_AI_Overhaul.exe` and select **Launch game**.
-4. In Skirmish, choose AAO - Normal, AAO - Easy or My Keeper for your computer opponents.
+4. In Skirmish, choose AAO - Normal, AAO - Easy, AAO - Hard or My Keeper for your computer opponents.
 
 If you already use Flame or another mod, back up your game folder first.
 
-**Updating:** extract the new version over the old one and open `Advanced_AI_Overhaul.exe` once. The settings you changed are kept and your earlier file is backed up; settings you never touched take the new version's defaults. You can also bring settings over from another AAO installation with **More... > Import settings...**.
+**Updating:** extract the new version over the old one and open `Advanced_AI_Overhaul.exe` once. The settings you changed are kept and your earlier file is backed up; settings you never touched take the new version's defaults. AAO - Hard always comes as the new version supplies it, unless you edited its file yourself. You can also bring settings over from another AAO installation with **More... > Import settings...**.
 
 **Uninstalling:** delete `Advanced_AI_Overhaul.exe` and the `AAO` and `flame` folders, then restore the original `patch.dll` from your backup or with GOG Galaxy's Verify / Repair (on Steam: "Verify integrity of game files"). Keep the `AAO` folder somewhere if you want your settings later.
 
@@ -101,7 +103,9 @@ If you already use Flame or another mod, back up your game folder first.
 ## Known limitations
 
 - Only computer Keepers in Skirmish use AAO. The campaign, My Pet Dungeon and multiplayer keep the original computer players.
-- In AAO - Normal and AAO - Easy the computer does not place traps and doors by itself, and does not cast Sight of Evil, which used up much of its mana. Both can be switched back on in the launcher.
+- In AAO - Normal, AAO - Easy and AAO - Hard the computer does not place traps and doors by itself, and does not cast Sight of Evil, which used up much of its mana. In AAO - Normal and AAO - Easy both can be switched back on in the launcher.
+- AAO - Hard is at its best on maps with ordinary Portals. On maps with Hero Portals only, no elite creatures can come, and it does without that part of its strategy.
+- When you watch AI vs AI, do not click inside the dungeon of your own colour. In one test such a click left something in the Hand of that Keeper, which then stopped developing for the rest of the match. Playing against the computer yourself is not affected.
 - My Keeper's "Original" values are the Master Keeper's. A map that gives its computer players other values may play differently.
 - The game's menus only work reliably at 640 × 480, so the launcher offers no larger menu size. The gameplay resolution is up to you.
 - The recommended maximum full screen resolution is **1920 × 1440** (4:3), the highest we tested that shows the whole interface. Above it the bottom of the in-game panel is partly cut off. 4K (3840 × 2160) starts, but is not stable: the game can crash during play in Flame's software renderer, whose texture cache runs out. This happens with Flame alone as well.

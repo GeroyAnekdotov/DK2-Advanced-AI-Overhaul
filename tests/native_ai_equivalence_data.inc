@@ -2086,8 +2086,12 @@ EQ_KEEP(job_test_one, 0x004B4C20, 0x004B4C26)
 EQ_KEEP(job_test_zero, 0x00484940, 0x00484943)
 EQ_KEEP(temple_record, 0x004F1600, 0x004F1656)
 EQ_KEEP(temple_match, 0x004F1660, 0x004F1776)
+EQ_KEEP(map_element_room, 0x004559B0, 0x004559C5)
+EQ_KEEP(elite_matcher, 0x004DD130, 0x004DD39C)
+EQ_KEEP(room_player, 0x004E52F0, 0x004E52FE)
+EQ_KEEP(room_wall_piece, 0x00454230, 0x004545B6)
 EQ_KEEP(asm_fast_sqrt, 0x0065FAE0, 0x0065FB54)
 EQ_KEEP(message_switch_tables, 0x004FA744, 0x004FA7BC)
 EQ_KEEP(specials_switch_tables, 0x00500638, 0x005006C2)
 EQ_KEEP(planner_switch_tables, 0x004FBD54, 0x004FBD74)
-// Absolute addresses inside the functions: 3073, all listed as VA32 by the reference map.
+// Absolute addresses inside the functions: 3118, all listed as VA32 by the reference map.

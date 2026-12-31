@@ -93,6 +93,28 @@ namespace aaocm {
                 "The original keeper treats sparring as fighting: while its creatures spar it creates no Imps and "
                 "replaces none it has lost. On: Imps are created as usual unless a creature fights a real enemy.");
 
+            // Experimental: the Developer tier until the settings have shown their effect in matches.
+            b.G("scheduler", Page::General, Layout::Rows, "Several tasks at once (experimental)",
+                "Natively a Keeper has one task at a time, and everything else waits while its Imps work on it. These settings let it use that time.");
+            b.S(B::ScEnabled, D, "Work while other work waits",
+                "A task that only waits for the Imps costs no action, and the actions left go to other work.", "Without it the Keeper spends its actions on waiting. Experimental.").native("Off");
+            b.S(B::ScParkRooms, D, "Build a room beside other tasks",
+                "A marked room is built on its own, so the Keeper can dig routes and mine at the same time.", "One room at a time: no other room is begun, enlarged or repaired until it is finished.").native("Off").dep(B::ScEnabled);
+            b.S(B::ScTilesPerTick, D, "Room tiles in a turn",
+                "The most tiles of that room placed in one game turn.", "Each costs one action and its price. Gold the running route needs for bridges is left alone.", "tiles").dep(B::ScEnabled);
+            b.S(B::ScLoanAfterTicks, D, "Begin a room while a route waits",
+                "When a route has waited this long at one tile, the Keeper may begin a room beside it.", "0: never. Not while the army is out, and not with gold the route needs for bridges.", "ticks").dep(B::ScEnabled);
+            b.S(B::ScLoanMinimumImps, D, "Spare Imps for a second task",
+                "A room is begun beside a route only with this many Imps idle or reinforcing walls.", {}, "Imps").dep(B::ScEnabled);
+            b.S(B::ScPrepareRoom, D, "Prepare the ground of the next room",
+                "While one room is built, spare Imps dig and claim the ground of the next one, for no gold.", "Only the next room of the order. Portals, routes, the room being built, gold and the army go first. Needs \"Send Imps where work waits\", \"Build a room beside other tasks\" and the room placement around the Heart.").native("Off").dep(B::ScParkRooms);
+            b.S(B::ScPrepareMinimumImps, D, "Spare Imps for preparing ground",
+                "Ground is prepared only with this many Imps idle or reinforcing walls.", {}, "Imps").dep(B::ScPrepareRoom);
+            b.S(B::ScPreparePassageTiles, D, "Longest passage to prepared ground",
+                "The most tiles dug or claimed to reach it.", {}, "tiles").dep(B::ScPrepareRoom);
+            b.S(B::ScPrepareWithinTicks, D, "Prepare only what can be paid within",
+                "The next room must be payable from the gold at hand and the present income of this time.", {}, "ticks").dep(B::ScPrepareRoom);
+
             b.G("general.advantages", Page::General, Layout::Rows, "Built-in advantages",
                 "The original computer player has advantages a human player does not. They stay unless you switch "
                 "them off here.");
@@ -172,6 +194,8 @@ namespace aaocm {
                 "How many tiles of a tunnel to gold, a Portal or a vault are marked at once.",
                 "Original 1: one tile is marked and the keeper waits until it is dug. Higher: several Imps dig one "
                 "tunnel together. Not used in attacks.", "tiles");
+            b.S(B::EcoRouteWidth, D, "Width of the tunnels",
+                "A tunnel to gold, a Portal or a vault is dug this many tiles wide while at least three Imps are spare.", "Earth only. Not used in attacks. Experimental.", "tiles");
 
             b.G("economy.fixes", Page::Economy, Layout::Rows, "Mining corrections",
                 "Corrections of defects of the original computer player's mining.");
@@ -300,6 +324,8 @@ namespace aaocm {
                 "The share of a room's price the keeper must hold before it starts building.",
                 "Original 100: the whole room. 50: a room is started with half its price and finished from the "
                 "income that follows. With free room tiles (General) a lower share is a larger advantage.", "%");
+            b.S(B::ConStartTiles, D, "Start a room with the gold for so many tiles",
+                "A room is begun as soon as this many of its tiles can be paid; the rest follows with the gold.", "0: the share above decides. Experimental.", "tiles");
             b.S(B::ConStorageRecovery, E, "Recover from gold storage deadlocks",
                 "Build or enlarge the Treasury first when a room needs more gold than the keeper can store.",
                 "Gold is kept only in the Dungeon Heart and on Treasury tiles. A room whose starting cost is above "
@@ -353,6 +379,36 @@ namespace aaocm {
             b.S(B::PlcClearOwnDevices, E, "Sell own doors and traps in the way",
                 "A door or trap of the keeper standing on a planned room tile is sold, and the tile is built.",
                 "Off: such a tile is never built and cannot be part of a room site.");
+
+            b.G("rooms.narrow", Page::Rooms, Layout::Rows, "Rooms one tile wide (experimental)",
+                "Furniture stands along reinforced walls and rock. A room one tile wide along such a wall gives places for a fraction of the gold.");
+            b.S(B::NrWorkshop, D, "Workshop one tile wide",
+                "Built along the outside of the wall around the Dungeon Heart where there is room, else in a straight line along another good wall.",
+                "Without such a place the Workshop is built in its usual size. Needs the room placement around the Heart. Experimental.").native("Off");
+            b.S(B::NrTortureChamber, D, "Torture Chamber one tile wide",
+                "Built in a straight line along a good wall, never at the Dungeon Heart.",
+                "Without such a place it is built in its usual size. Needs the room placement around the Heart. Experimental.").native("Off");
+            b.S(B::NrHeartRing, D, "Workshop around the Heart",
+                "The Workshop may go on around the corners of the Heart wall.",
+                "Off: it stays on one side.").dep(B::NrWorkshop);
+            b.S(B::NrFirstTiles, D, "Tiles to begin with",
+                "So many tiles are paid for and built first.",
+                {}, "tiles");
+            b.S(B::NrStepTiles, D, "Tiles in a step",
+                "The room grows by this many tiles at a time.",
+                {}, "tiles");
+            b.S(B::NrLengthTiles, D, "Length of a straight room",
+                "The most tiles of a straight one.",
+                {}, "tiles");
+            b.S(B::NrMaximumTiles, D, "Length around the Heart",
+                "The most tiles of a Workshop around the Heart.",
+                "32 is the whole way round.", "tiles").dep(B::NrHeartRing);
+            b.S(B::NrSparePlaces, D, "Free places to keep",
+                "The room grows when it has fewer free places than this for the creatures it attracts.",
+                "Trolls and Bile Demons for the Workshop, Mistresses for the Torture Chamber. Also when a creature finds the room full.", "places");
+            b.S(B::NrWallWaitTicks, D, "Wait for the wall",
+                "The third tile waits this long for Imps to reinforce the wall behind the room.",
+                "A wall that is ready needs no wait.", "ticks");
 
             b.G("rooms.upkeep", Page::Rooms, Layout::Rows, "Repairs and completion",
                 "The original keeper never looks at a room again once it is built. With these settings it repairs "
@@ -789,6 +845,28 @@ namespace aaocm {
                 "One Imp is carried per look. Lower: Imps arrive faster, the hand is busier.", {}, "ticks")
                 .dep(B::IrEnabled);
 
+            // Experimental: the Developer tier until the settings have shown their effect in matches.
+            b.G("creatures.imp_logistics", Page::Creatures, Layout::Rows, "Imps where work waits (experimental)",
+                "The hand fills the free places at every tile that waits for the Imps.");
+            b.S(B::IlEnabled, D, "Send Imps where work waits",
+                "The hand carries Imps to every tile that waits to be dug or claimed and has room for one more.", "Takes the place of \"Carry Imps to work\". Only idle Imps, Imps on a long way to that tile and spare wall builders are taken. One action of each turn is left for other work. Experimental.").native("Off");
+            b.S(B::IlPerImpTicks, D, "Leave a carried Imp alone for",
+                "The same Imp is not carried again before this time has passed.", {}, "ticks").dep(B::IlEnabled);
+            b.S(B::IlMinimumWalkTiles, D, "Shortest way worth a lift",
+                "An Imp nearer to the work than this walks.", {}, "tiles").dep(B::IlEnabled);
+            b.S(B::IlMinimumReinforcing, D, "Imps left at the walls",
+                "This many Imps go on reinforcing walls.", {}, "Imps").dep(B::IlEnabled);
+            b.S(B::IlMovesPerTick, D, "Imps carried in a turn",
+                "The most Imps the hand carries in one game turn.", "Each costs one action.", "Imps").dep(B::IlEnabled);
+            b.S(B::IlClaimObjectives, D, "Claim Portals to the end",
+                "Once the way to a Portal or a Mana Vault is open, Imps are sent to claim it before any other work, until it is taken.", "Without it nobody asks for the claim once the way is open. Only ground an attack waits for goes first.").native("Off").dep(B::IlEnabled);
+            b.S(B::IlRealCapacity, D, "Count the work that is really there",
+                "An Imp leaves a wall only for work with a free place, close enough to be found at once and not nearly done.", "Idle Imps near the work are left to come by themselves.").native("Off").dep(B::IlEnabled);
+            b.S(B::IlMinimumWorkTicks, D, "Least work worth leaving a wall for",
+                "The time the work must still last, as estimated from its tiles and the Imps at it.", {}, "ticks").dep(B::IlRealCapacity);
+            b.S(B::IlGoldFromWalls, D, "Mine instead of reinforcing when short of gold",
+                "While the next room waits for its gold, marked gold takes Imps from the walls as well.", {}).native("Off").dep(B::IlEnabled);
+
             b.G("creatures.welfare", Page::Creatures, Layout::Rows, "Hunger and pay",
                 "A creature eats and takes its pay by itself, but only when it is not busy. Creatures the hand keeps "
                 "lifting into training go hungry and unpaid, grow angry and leave. No food, gold or happiness is "
@@ -825,6 +903,51 @@ namespace aaocm {
                 "Ordinary dissatisfaction does not count. Off: such creatures are deployed like any other.")
                 .dep(B::WfEnabled);
 
+            // A standard mechanic of every profile, off until the player turns it on: the switch and one switch for each
+            // elite creature on the page, the conditions among the Advanced settings. The file holds a number for each
+            // creature, the order of recruitment; the page sets it by itself (eliteRank).
+            b.G("creatures.elite", Page::Creatures, Layout::Rows, "Elite creatures",
+                "The game sends one elite creature of each kind to a Keeper whose rooms stand in a certain pattern.");
+            b.S(B::ElEnabled, E, "Recruit elite creatures",
+                "Arrange rooms in the pattern of each elite creature selected below, and restore them afterwards.",
+                "The Keeper pays for every tile, and first needs an ordinary creature of the same kind.").native("Off");
+            b.S(B::ElMinimumOrdinary, A, "Ordinary creatures first",
+                "Ordinary creatures of the same kind the Keeper has before it builds the pattern.", {}, "creatures").dep(B::ElEnabled);
+            b.S(B::ElMinimumCreatures, A, "Smallest army",
+                "Creatures the Keeper has before it builds a pattern. Imps do not count.", {}, "creatures").dep(B::ElEnabled);
+            b.S(B::ElAfterTicks, A, "Not before",
+                "No pattern is begun before this time of the match.", {}, "ticks").dep(B::ElEnabled);
+            b.S(B::ElRequiredRooms, A, "Rooms first",
+                "Rooms the Keeper has before it builds a pattern.", "A room it may not build on the map is not waited for.").native("none").dep(B::ElEnabled);
+            b.S(B::ElGoldReserve, A, "Gold to keep",
+                "Gold that must be left after the pattern and the rebuilding are paid.", {}, "gold").dep(B::ElEnabled);
+            b.S(B::ElMaximumCost, A, "Highest cost",
+                "The most gold a pattern and the rebuilding may cost, refunds counted.", "0: no limit.", "gold").native("no limit").dep(B::ElEnabled);
+            b.S(B::ElMaximumDigTiles, A, "Tiles to dig",
+                "The most tiles that may have to be dug or claimed for a pattern.", {}, "tiles").dep(B::ElEnabled);
+            b.S(B::ElReusedTilesPercent, A, "Existing rooms in the pattern",
+                "How much of the pattern must already stand as rooms of its kinds.", {}, "%").dep(B::ElEnabled);
+            b.S(B::ElFreeBeds, A, "Free Lair places",
+                "Free Lair places there must be while the pattern stands.", "With more creatures without a bed than free places the game sends nobody.", "tiles").dep(B::ElEnabled);
+            b.S(B::ElPortalWaitTicks, A, "Portal due within",
+                "A pattern is begun only when a Portal is due within this time.", "0: no limit.", "ticks").native("no limit").dep(B::ElEnabled);
+            b.S(B::ElWaitLimitTicks, A, "Wait for the creature",
+                "How long a finished pattern waits before the rooms are built back.", {}, "ticks").dep(B::ElEnabled);
+            b.S(B::ElPrepareLimitTicks, A, "Wait for digging or gold",
+                "How long digging, or waiting for gold, may go on without progress.", {}, "ticks").dep(B::ElEnabled);
+            b.S(B::ElAttempts, A, "Attempts",
+                "Patterns without success that are tried for one elite creature.", {}, "patterns").dep(B::ElEnabled);
+            b.S(B::ElRetryTicks, A, "Try again after",
+                "The wait before the same pattern is tried again.", {}, "ticks").dep(B::ElEnabled);
+            b.S(B::ElDuringAttack, A, "Also during attacks",
+                "Begin a pattern also while the army attacks.", {}).native("Off").dep(B::ElEnabled);
+            b.S(B::ElCheckIntervalTicks, A, "Look every",
+                "How often the Keeper looks for a pattern to build.", {}, "ticks").dep(B::ElEnabled);
+            for (const auto &d : B::descriptors)
+                if (sectionOf(d.id) == "creatures.elite.priority")
+                    b.S(d.id, E, std::string("Elite ") + d.key, "The rooms of its pattern.", "The order of recruitment is set "
+                        "automatically.").native("Off").dep(B::ElEnabled).item(d.room);
+
             b.G("creatures.care", Page::Creatures, Layout::Rows, "Care and discipline");
             b.S(B::FnMakeHappy, E, "Look after unhappy creatures",
                 "The keeper answers an unhappy creature by paying, feeding or moving it.",
@@ -857,6 +980,10 @@ namespace aaocm {
             b.S(B::TrnPitHeal, E, "Heal fighters in Combat Pit",
                 "Cast Heal on wounded fighters during Combat Pit training.",
                 "Off: Heal is kept for real combat and prisoners.");
+            b.S(B::TrReturnHealthPercent, D, "Return healthy fighters sooner",
+                "A fighter with at least this share of its health may be carried to training again before the usual 300 ticks have passed.", "0: never. Experimental.", "% HP");
+            b.S(B::TrRedropTicks, D, "Time between two training drops",
+                "How long such a fighter is left alone after a drop.", {}, "ticks").dep(B::TrReturnHealthPercent);
 
             b.G("training.research", Page::Training, Layout::Rows, "Research before training",
                 "Researchers train a little, then study until the spells and rooms the keeper needs are known. "
@@ -998,6 +1125,47 @@ namespace aaocm {
             b.S(B::ArmyReturn, E, "Carry survivors home", "Off: survivors walk home by themselves.")
                 .dep(B::ArmyEnabled);
             b.S(B::ArmyReturnLimitTicks, A, "Collect survivors for at most", {}, {}, "ticks").dep(B::ArmyReturn);
+
+            b.G("military.force", Page::Military, Layout::Rows, "Size of the army (experimental)",
+                "The Keeper sends as many fighters as the enemy's defence calls for and leaves the others at home to train, study and recover.");
+            b.S(B::AfEnabled, D, "Send only as many fighters as needed",
+                "The Keeper compares its army with the enemy's defence, chooses a group for the attack and judges it all through the battle.",
+                "Needs \"Lead the army by hand\", \"Attack without Call to Arms\" and \"Drop the army only at a frontline\". The defence of the dungeon never waits for it: an enemy that can walk to the Heart is met at once. Experimental.").native("Off");
+            b.S(B::AfStartPercent, D, "Attack when the army has",
+                "The strength of all fighters that can go, as a share of the defence at the point of attack. 100 is as strong as the defence.",
+                "Strength counts a creature's type, level and health. That defence is the enemy's fighters and traps near the front.", "%").dep(B::AfEnabled);
+            b.S(B::AfSendPercent, D, "Send up to",
+                "Fighters are chosen until the group has this share of the whole defence expected, the strongest and most content first.",
+                "Everybody who is content goes when the target is beside the enemy Heart, or when the army started below the share above.", "%").dep(B::AfEnabled);
+            b.S(B::AfMinimumPercent, D, "Never attack below",
+                "The Keeper never attacks with less than this share of the whole defence it expects, however long it has waited.",
+                "The whole defence is the one at the front and a part of the enemy's other fighters. An attack under way is given up when even the fighters at home could not bring it back to this share.", "%").dep(B::AfEnabled);
+            b.S(B::AfDistantPercent, D, "Count distant enemies as",
+                "The share of the enemy's fighters away from the front that is expected to join the battle.",
+                "The fighters and traps near the front always count in full. 100: the enemy's whole army is expected.", "%").dep(B::AfEnabled);
+            b.S(B::AfGatherPercent, D, "Gathered before the attack begins",
+                "This share of the group's strength must stand at the front first.",
+                "Takes the place of the number gathered before the call.", "%").dep(B::AfEnabled);
+            b.S(B::AfWaitLimitTicks, D, "Accept less after waiting",
+                "When the army has not become stronger against the defence for this long, the lowest share is enough.",
+                {}, "ticks").dep(B::AfEnabled);
+            b.S(B::AfReassessTicks, D, "Judge the battle every",
+                "How often the group is compared with the defenders at the front.",
+                "Too weak: more fighters are sent together. Hopeless twice in a row and without progress: the army retreats.", "ticks").dep(B::AfEnabled);
+            b.S(B::AfProgressTicks, D, "Progress must be this recent",
+                "Progress is an enemy loss as great as the own, a door or trap destroyed, or ground gained.",
+                {}, "ticks").dep(B::AfEnabled);
+            b.S(B::AfContinueWhenAhead, D, "Keep a successful attack going",
+                "An attack that is ahead and makes progress is not ended by the clock.").dep(B::AfEnabled);
+            b.S(B::AfBannerForAllOnly, D, "Call to Arms only for the whole army",
+                "The spell calls every fighter that can reach it, so a group attacks without it.",
+                "Off: it is cast for a group too and calls those left at home.").dep(B::AfEnabled);
+            b.S(B::AfGuardedByStrength, D, "Judge guarded goals by strength",
+                "A guarded goal also needs an army as strong against its guards as an attack does.",
+                "Only the guards that can reach the goal or the way to it count.").dep(B::AfEnabled);
+            b.S(B::AfGuardedStrengthOnly, D, "Strength alone decides for guarded goals",
+                "The number of creatures and their average level are not asked.",
+                "The rooms the goal needs still are.").dep(B::AfGuardedByStrength);
         }
 
         // ---------------------------------------------------------------------------------------------------------
@@ -1340,6 +1508,12 @@ namespace aaocm {
             prisoners(b);
             developer(b);
             applyTexts(b.c);
+            for (auto &setting : b.c.settings) {
+                const std::string_view section = sectionOf(setting.id);
+                setting.advancedAi = section == "scheduler" || section == "creatures.imp_logistics" ||
+                    section == "rooms.narrow" || section == "attack.force" || setting.id == B::ConStartTiles ||
+                    setting.id == B::EcoRouteWidth || setting.id == B::TrReturnHealthPercent || setting.id == B::TrRedropTicks;
+            }
             b.c.index.fill(-1);
             for (size_t i = 0; i < b.c.settings.size(); ++i)
                 if (b.c.index[b.c.settings[i].id] < 0) b.c.index[b.c.settings[i].id] = int(i);

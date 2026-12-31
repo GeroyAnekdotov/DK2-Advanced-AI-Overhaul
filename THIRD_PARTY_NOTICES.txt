@@ -1,4 +1,4 @@
-Dungeon Keeper II - Advanced AI Overhaul 0.9.8.1
+Dungeon Keeper II - Advanced AI Overhaul 0.9.9
 THIRD-PARTY NOTICES
 
 Advanced AI Overhaul was created and is maintained by GeroyAnekdotov. Copyright (c) 2026 GeroyAnekdotov. Its source
@@ -41,7 +41,7 @@ Editor: two of TerrainIcons.bmp (gem seams, Mana Vaults), one of ObjectIcons.bmp
 level marker, shown for neutral creatures, in the style of the game's own level indicator. These pictures are original
 Dungeon Keeper II artwork, credited to Bullfrog Productions and Electronic Arts; they are not artwork of Advanced AI
 Overhaul and no licence to them is given with it. The pictures of rooms and creatures are read from your installed
-game. The program icon and the pictures of AAO\Launcher\art (the Launch game, AAO - Easy and My Keeper chips and the
+game. The program icon and the pictures of AAO\Launcher\art (the Launch game, AAO - Easy, AAO - Hard and My Keeper chips and the
 pictures shown where no original is available) are original artwork of Advanced AI Overhaul.
 
 == Dear ImGui 1.92.3 (https://github.com/ocornut/imgui), MIT licence

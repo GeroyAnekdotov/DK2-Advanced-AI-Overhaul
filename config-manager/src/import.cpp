@@ -3,10 +3,14 @@
 #include "import.h"
 
 #include "app_version.h"
+#include "catalog.h"
 #include "lang.h"
 #include "launcher.h"
+#include "value_codec.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 
@@ -210,13 +214,91 @@ namespace aaocm {
         }
     }
 
+    std::string officialKey(unsigned profile) {
+        return "official." + toUtf8(fs::path(aao::profiles::table[profile].file).stem().wstring());
+    }
+    std::string settingsMark(const ConfigDocument &document) { // FNV-1a over every setting and its value
+        uint64_t hash = 0xCBF29CE484222325u;
+        for (int i = 0; i < B::Count; ++i)
+            for (const char c : entryName(EntryId(i)) + "=" + document.valueText(EntryId(i)) + "\n")
+                hash = (hash ^ static_cast<unsigned char>(c)) * 0x100000001B3u;
+        char text[17];
+        std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
+        return text;
+    }
+    OfficialState officialState(const ConfigDocument &active, const ConfigDocument &defaults) {
+        OfficialState state;
+        for (int i = 0; i < B::Count; ++i)
+            state.differing += !(decode(EntryId(i), active.valueText(EntryId(i))) == decode(EntryId(i), defaults.valueText(EntryId(i))));
+        state.rejected = !active.validate().empty();
+        return state;
+    }
+    TransferResult restoreOfficial(const Install &install, unsigned profile) {
+        TransferResult result;
+        std::string bytes;
+        if (profile >= aao::profiles::count) {
+            result.error = lang::text("message.install.unknown_profile");
+            return result;
+        }
+        if (!readFile(profileFiles(install, profile).defaults, bytes, result.error)) {
+            result.error = lang::format("message.import.default_missing", {profileLabel(profile)});
+            return result;
+        }
+        bool ran = false;
+        result.rejected = !acceptedByChecker(install, bytes, ran, result.error);
+        if (result.rejected) return result;
+        result.backup = backupProfileFile(install, profile, result.error).has_value();
+        if (!result.backup && !result.error.empty()) {
+            result.error = lang::format("message.import.no_backup", {profileLabel(profile), result.error});
+            return result;
+        }
+        if (!writeProfileFile(install, profile, bytes, result.error)) return result;
+        writeSettings({{schemaKey(profile), schemaVersion()}, {officialKey(profile), settingsMark(ConfigDocument::fromBytes(bytes))}});
+        result.ok = true;
+        return result;
+    }
+
+    namespace {
+        // A profile the launcher does not edit: true when its file is the supplied one, or was the supplied one of an earlier
+        // version and is replaced now. False: the player's own file, which is never replaced without the player's word.
+        bool followsOfficial(const Install &install, unsigned profile, const std::map<std::string, std::string> &settings,
+                             std::map<std::string, std::string> &records, std::vector<std::string> &lines) {
+            const ProfileFiles own = profileFiles(install, profile);
+            std::string supplied, present, error;
+            std::error_code code;
+            if (!readFile(own.defaults, supplied, error)) return false;
+            const std::string mark = settingsMark(ConfigDocument::fromBytes(supplied));
+            const auto seen = settings.find(officialKey(profile));
+            if (fs::exists(own.active, code)) {
+                if (!readFile(own.active, present, error)) return false;
+                const ConfigDocument active = ConfigDocument::fromBytes(present);
+                if (!officialState(active, ConfigDocument::fromBytes(supplied)).official()) {
+                    if (seen == settings.end() || seen->second != settingsMark(active)) return false;
+                    const TransferResult result = restoreOfficial(install, profile);
+                    if (!result.ok) {
+                        lines.push_back(lang::format("message.import.write_failed", {profileLabel(profile), result.error}));
+                        return false;
+                    }
+                    lines.push_back(lang::format("message.import.official_updated", {profileLabel(profile), schemaVersion()}));
+                }
+            }
+            if (seen == settings.end() || seen->second != mark) records[officialKey(profile)] = mark;
+            return true;
+        }
+    }
+
     std::vector<std::string> upgradeProfiles(const Install &install, const std::map<std::string, std::string> &settings) {
         std::vector<std::string> lines;
         std::map<std::string, std::string> records;
         for (unsigned profile = 0; profile < aao::profiles::count; ++profile) {
             const std::string key = schemaKey(profile);
             const auto record = settings.find(key);
-            if (record != settings.end() && record->second == schemaVersion()) continue;
+            const bool current = record != settings.end() && record->second == schemaVersion();
+            if (keepsItsStrategy(profile) && followsOfficial(install, profile, settings, records, lines)) {
+                if (!current) records[key] = schemaVersion();
+                continue;
+            }
+            if (current) continue;
             const ProfileFiles own = profileFiles(install, profile);
             std::error_code code;
             std::string bytes, error;
@@ -272,10 +354,21 @@ namespace aaocm {
                 }
             std::string bytes, oldDefault, problem;
             if (!fs::is_regular_file(active, code) || !readFile(active, bytes, problem)) continue;
+            if (keepsItsStrategy(profile)) {
+                lines.push_back(lang::format("message.import.not_edited_here", {profileLabel(profile)}));
+                continue;
+            }
             const bool hasDefault = fs::is_regular_file(defaults, code) && readFile(defaults, oldDefault, problem);
             bool ok = false;
             lines.push_back(carryProfile(install, profile, bytes, hasDefault ? &oldDefault : nullptr, ok));
             if (ok) records[schemaKey(profile)] = schemaVersion();
+            // My Keeper's starting point belongs to its settings: the other installation's comes too, or none does.
+            if (ok && profile == myKeeper()) {
+                const fs::path start = source / startFile(install).filename();
+                std::string record;
+                if (fs::is_regular_file(start, code) && readFile(start, record, problem)) writeStartFile(install, record, problem);
+                else removeStartFile(install, problem);
+            }
         }
         if (lines.empty()) {
             error = lang::text("message.import.no_profile_file");
@@ -290,7 +383,7 @@ namespace aaocm {
             const size_t equals = line.find('=');
             if (equals == std::string::npos || equals == 0) continue;
             const std::string key = line.substr(0, equals);
-            if (key == "install" || key.rfind("schema.", 0) == 0) continue;
+            if (key == "install" || key.rfind("schema.", 0) == 0 || key.rfind("official.", 0) == 0) continue;
             records[key] = line.substr(equals + 1);
             ++preferences;
         }
@@ -301,8 +394,31 @@ namespace aaocm {
         return true;
     }
 
+    namespace {
+        // The settings the launcher shows in no profile (the strategy of AAO - Hard among them) at the values of `own`. Returns
+        // how many were others.
+        unsigned withoutUnseen(ConfigDocument &document, const ConfigDocument &own) {
+            std::vector<bool> shown(B::Count, false);
+            for (const auto &info : settings()) shown[size_t(info.id)] = true;
+            unsigned changed = 0;
+            for (int i = 0; i < B::Count; ++i)
+                if (!shown[size_t(i)] && document.valueText(EntryId(i)) != own.valueText(EntryId(i)))
+                    changed += document.setValueText(EntryId(i), own.valueText(EntryId(i)));
+            return changed;
+        }
+        // The advanced AI settings of `document` at the values of `own`, for a profile that does not offer them. Returns how
+        // many were others.
+        unsigned withoutAdvancedAi(ConfigDocument &document, const ConfigDocument &own) {
+            unsigned changed = 0;
+            for (const auto &info : settings())
+                if (info.advancedAi && document.valueText(info.id) != own.valueText(info.id))
+                    changed += document.setValueText(info.id, own.valueText(info.id));
+            return changed;
+        }
+    }
+
     bool importFile(const fs::path &file, const std::string &templateBytes, std::string &bytes, CarryReport &report,
-                    std::string &error) {
+                    std::string &error, bool advancedAi) {
         std::string old;
         if (!readFile(file, old, error)) return false;
         const ConfigDocument document = ConfigDocument::fromBytes(old);
@@ -313,6 +429,14 @@ namespace aaocm {
             return false;
         }
         bytes = carrySettings(old, nullptr, templateBytes, report);
+        if (!advancedAi) {
+            ConfigDocument result = ConfigDocument::fromBytes(bytes);
+            const ConfigDocument own = ConfigDocument::fromBytes(templateBytes);
+            if (const unsigned left = withoutAdvancedAi(result, own) + withoutUnseen(result, own)) {
+                bytes = result.toBytes();
+                report.notes.push_back(lang::format("message.import.advanced_left_out", {std::to_string(left)}));
+            }
+        }
         if (ConfigDocument::fromBytes(bytes).validate().empty()) return true;
         error = lang::format("message.import.result_invalid", {toUtf8(file.filename().wstring())});
         return false;
@@ -366,10 +490,14 @@ namespace aaocm {
         return result;
     }
 
-    TransferResult copySettings(const Install &install, const ConfigDocument &source, unsigned target) {
+    TransferResult copySettings(const Install &install, const ConfigDocument &source, unsigned target, unsigned from) {
         TransferResult result;
         if (target >= aao::profiles::count) {
             result.error = lang::text("message.install.unknown_profile");
+            return result;
+        }
+        if (keepsItsStrategy(target)) {
+            result.error = lang::format("message.import.not_edited_here", {profileLabel(target)});
             return result;
         }
         std::string templateBytes;
@@ -377,8 +505,13 @@ namespace aaocm {
             result.error = lang::format("message.import.default_missing", {profileLabel(target)});
             return result;
         }
-        const std::string bytes = completeSettings(source, templateBytes);
-        if (!verified(install, source, bytes, result)) return result;
+        ConfigDocument wanted = ConfigDocument::fromBytes(completeSettings(source, templateBytes));
+        const bool strategy = keepsItsStrategy(from); // AAO - Hard's strategy does not leave its profile unseen
+        const ConfigDocument own = ConfigDocument::fromBytes(templateBytes);
+        if (!offersAdvancedAi(target) || strategy) result.leftOut = withoutAdvancedAi(wanted, own);
+        if (strategy) result.leftOut += withoutUnseen(wanted, own);
+        const std::string bytes = wanted.toBytes();
+        if (!verified(install, wanted, bytes, result)) return result;
         result.backup = backupProfileFile(install, target, result.error).has_value();
         if (!result.backup && !result.error.empty()) {
             result.error = lang::format("message.import.no_backup", {profileLabel(target), result.error});
@@ -388,5 +521,96 @@ namespace aaocm {
         writeSettings({{schemaKey(target), schemaVersion()}});
         result.ok = true;
         return result;
+    }
+
+    namespace {
+        // The first line of the record names the profile and the version; the settings follow.
+        constexpr std::string_view startMark = "# AAO starting point of My Keeper: ";
+
+        std::string startHeader(unsigned from) {
+            return std::string(startMark) + aao::profiles::table[from].name + ", AAO " + schemaVersion() +
+                   ". Written by the launcher; the game does not read it.\n";
+        }
+        // The supplied settings of a profile. False when the file is missing or leaves a setting out.
+        bool suppliedSettings(const Install &install, unsigned profile, std::string &bytes) {
+            std::string error;
+            if (!readFile(profileFiles(install, profile).defaults, bytes, error)) return false;
+            const ConfigDocument document = ConfigDocument::fromBytes(bytes);
+            for (int i = 0; i < B::Count; ++i)
+                if (!document.present(EntryId(i))) return false;
+            return document.validate().empty();
+        }
+    }
+
+    std::vector<unsigned> startingProfiles() {
+        std::vector<unsigned> result;
+        for (const unsigned profile : offeredProfiles())
+            if (profile != myKeeper() && !keepsItsStrategy(profile)) result.push_back(profile);
+        return result;
+    }
+
+    StartingPoint readStartingPoint(const Install &install) {
+        StartingPoint start;
+        std::string bytes, error;
+        std::error_code code;
+        if (!fs::is_regular_file(startFile(install), code) || !readFile(startFile(install), bytes, error)) return start;
+        const size_t line = bytes.find('\n');
+        if (!bytes.starts_with(startMark) || line == std::string::npos) return start;
+        const std::string header = bytes.substr(startMark.size(), line - startMark.size());
+        const size_t comma = header.find(", AAO ");
+        const int profile = aao::profiles::fromName(header.substr(0, comma).c_str());
+        if (comma == std::string::npos || profile < 0 || unsigned(profile) == myKeeper()) return start;
+        start.values = ConfigDocument::fromBytes(bytes.substr(line + 1));
+        start.profile = profile;
+        const size_t from = comma + 6;
+        start.version = header.substr(from, header.find(". ", from) - from);
+        return start;
+    }
+
+    TransferResult startMyKeeper(const Install &install, int from) {
+        TransferResult result;
+        const unsigned target = myKeeper();
+        const unsigned source = from == fromOriginal ? target : unsigned(from);
+        if (target >= aao::profiles::count || source >= aao::profiles::count || (from != fromOriginal && source == target)) {
+            result.error = lang::text("message.install.unknown_profile");
+            return result;
+        }
+        std::string own, reference;
+        if (!suppliedSettings(install, target, own) || !suppliedSettings(install, source, reference)) {
+            result.error = lang::format("message.start.incomplete", {profileLabel(source)});
+            return result;
+        }
+        const ConfigDocument settings = ConfigDocument::fromBytes(reference);
+        const std::string bytes = completeSettings(settings, own); // My Keeper's comments and order, the reference's values
+        if (!verified(install, settings, bytes, result)) return result;
+        result.backup = backupProfileFile(install, target, result.error).has_value();
+        if (!result.backup && !result.error.empty()) {
+            result.error = lang::format("message.import.no_backup", {profileLabel(target), result.error});
+            return result;
+        }
+        // The record first: with it a failure of the second write can be taken back, so that the two always agree.
+        std::string before, ignored;
+        std::error_code code;
+        const bool recorded = fs::is_regular_file(startFile(install), code) && readFile(startFile(install), before, ignored);
+        if (from == fromOriginal ? !removeStartFile(install, result.error)
+                                 : !writeStartFile(install, startHeader(source) + bytes, result.error))
+            return result;
+        if (!writeProfileFile(install, target, bytes, result.error)) {
+            if (recorded) writeStartFile(install, before, ignored);
+            else removeStartFile(install, ignored);
+            return result;
+        }
+        writeSettings({{schemaKey(target), schemaVersion()}});
+        result.ok = true;
+        return result;
+    }
+
+    unsigned changedSince(const Install &install, const StartingPoint &start) {
+        std::string bytes;
+        if (start.profile == fromOriginal || !suppliedSettings(install, unsigned(start.profile), bytes)) return 0;
+        const ConfigDocument now = ConfigDocument::fromBytes(bytes);
+        unsigned changed = 0;
+        for (int i = 0; i < B::Count; ++i) changed += now.valueText(EntryId(i)) != start.values.valueText(EntryId(i));
+        return changed;
     }
 }

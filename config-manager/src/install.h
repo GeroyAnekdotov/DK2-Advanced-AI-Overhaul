@@ -17,6 +17,7 @@
 // AAO_Config_Backups beside it, and AAO_ConfigManager.ini (the game folder chosen last, Developer options, the launch
 // options). Starting the game writes nothing here; the game writes its own files and, with diagnostics, its logs.
 // Export settings writes one more file, where the user chose, and only a keeper configuration's (writeExportFile()).
+// The record of My Keeper's starting point, AAO_Behavior_MyKeeper.start.toml, is written beside its file.
 // Never written: a file of an earlier version's name (AAO_Behavior.toml, read once and left as it is), the supplied
 // reference configurations (*.default.toml, AAO_Behavior.native-equivalent.toml),
 // SHA256SUMS.txt, BUILD_INFO.txt, TEST_RESULTS.json, the game's executables and data. writeProfileFile() refuses every
@@ -117,6 +118,19 @@ namespace aaocm {
         fs::path active, defaults;
     };
     ProfileFiles profileFiles(const Install &install, unsigned profile);
+    // My Keeper's row of aao::profiles::table, the player's own profile.
+    unsigned myKeeper();
+    // Whether the advanced AI features (SettingInfo::advancedAi) are offered for editing in a profile: My Keeper only.
+    bool offersAdvancedAi(unsigned profile);
+    // AAO - Hard: its strategy is tuned as a whole. The launcher shows a description in place of its settings, changes none of
+    // them by an edit, an import or a copy, and restores the supplied file on the player's word (import.h, restoreOfficial). What
+    // is copied from it into another profile comes without the settings that profile does not show.
+    bool keepsItsStrategy(unsigned profile);
+    // The record of what My Keeper was started from (import.h, StartingPoint), beside its file:
+    // AAO_Behavior_MyKeeper.start.toml. The game never reads it. Written and removed by these two only.
+    fs::path startFile(const Install &install);
+    bool writeStartFile(const Install &install, const std::string &bytes, std::string &error);
+    bool removeStartFile(const Install &install, std::string &error);
     // The file of the profile's earlier name in a folder and the default supplied with it (aao::profiles::Profile::
     // legacyFile); empty paths for a profile that never had another name. Only read.
     ProfileFiles legacyFiles(const fs::path &dir, unsigned profile);
@@ -124,7 +138,7 @@ namespace aaocm {
     std::vector<unsigned> offeredProfiles();
     std::string profileLabel(unsigned profile);
     // The profile's picture: the manager's own artwork, the application icon ("@AAO_APP_SMALL") for
-    // AAO - Normal, the older chip ("@AAO_EASY") for AAO - Easy, the chip with two gears ("@AAO_MYKEEPER") for My Keeper.
+    // AAO - Normal, the older chip ("@AAO_EASY") for AAO - Easy, the chip with crossed swords ("@AAO_HARD") for AAO - Hard, the chip with two gears ("@AAO_MYKEEPER") for My Keeper.
     std::string profileIcon(unsigned profile);
 
     bool readFile(const fs::path &path, std::string &bytes, std::string &error);

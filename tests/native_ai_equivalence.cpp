@@ -72,11 +72,16 @@
 #include <intrin.h>
 #include <iterator>
 #include <queue>
+#include <set>
 #include <string>
 #include <vector>
 
+#include "aao_core.h"
+#include "ai_diagnostics.h"
 #include "behavior_config.h"
+#include "economic_stability.h"
 #include "engine_guards.h"
+#include "instrumentation.h"
 #include "native_ai_model.h"
 #include "native_ai_reconstruction.h"
 
@@ -107,7 +112,9 @@ void *eq_imp_levelTables = nullptr;
 void *eq_imp_jobRooms = nullptr;
 // Batch DF2: sceneObjectsPresent (006ED540), the byte table the battle step 00503060 reads beside the object table.
 void *eq_imp_sceneObjectsPresent = nullptr;
+void *eq_imp_worldInstance = nullptr; // read by gameSaved only, which no test calls
 }
+#pragma comment(linker, "/alternatename:__imp_?CWorld_instance@dk2@@3UCWorld@1@A=_eq_imp_worldInstance")
 #pragma comment(linker, "/alternatename:__imp_?sceneObjects@dk2@@3PAPAUCTag@1@A=_eq_imp_sceneObjects")
 #pragma comment(linker, "/alternatename:__imp_?g_neutralPlayerId@dk2@@3GA=_eq_imp_neutralPlayerId")
 #pragma comment(linker, "/alternatename:__imp_?g_goodPlayerId@dk2@@3GA=_eq_imp_goodPlayerId")
@@ -410,6 +417,17 @@ namespace {
         }
     };
 
+    // The start of a random sequence for a seed. The generator adds a constant at every draw, so seeds multiplied by that constant
+    // give one sequence, shifted: until 2026-12-27 runs with other seeds repeated mostly the same scenes. The default seed
+    // keeps its sequence; every other one is mixed first.
+    constexpr uint64_t defaultSeed = 20261210;
+    uint64_t sequenceOf(uint64_t seed) {
+        if (seed == defaultSeed) return seed * 0x9E3779B97F4A7C15ull;
+        Rng mix{seed ^ 0x5DEECE66D1CE4E5Bull};
+        mix.next();
+        return mix.next();
+    }
+
     uint32_t scripted(uint32_t bound) {
         Rng rng{arena.script.answers};
         const uint32_t value = rng.below(bound);
@@ -434,12 +452,23 @@ namespace {
     // (the tile build asks for a tile's price under the enhanced policy), and the action handler logs the position and
     // the kind of every action it is handed.
     bool quietRoomData = false;
+    // Room types the engine does not have (its table ends at 26), asked for by AAO's code while a room scene is on. The
+    // engine reads past the table then (the crash on AToughRoad, 2026-12-27); the stubs only count.
+    bool roomTypesJudged = false;
+    unsigned wrongRoomTypes = 0;
+    void judgeRoomType(uint32_t type) { wrongRoomTypes += roomTypesJudged && ((type & 0xFF) == 0 || (type & 0xFF) > 26); }
     bool logActions = false;
     uint32_t refusedDigForTest = 0; // room_site: the tile whose dig action is always refused; 0: none
     bool slapBannersForTest = false; // the action handler slaps a Call to Arms banner (0049C582)
     // [rooms.captured]: the action handler sells a room tile for action 0x30 (sellTileForTest), refusing
     // saleRefusals of 256 sales its opening test would take; every sale it is handed is recorded.
     bool sellTilesForTest = false;
+    // [creatures.elite]: the property elite_recruitment plays on a model of the engine's rooms; the sale and the building
+    // of a room tile go to it while it is set.
+    struct EliteEngine;
+    EliteEngine *eliteEngine = nullptr;
+    void eliteSells(uint32_t position);
+    void eliteBuilds(uint32_t x, uint32_t y, int type);
     uint32_t saleRefusals = 0;
     // [rooms.placement] clear_own_devices: world slot 0x22C refuses a tile on which a door or a trap
     // stands, as 0044F800 does; the action handler takes the device of a sale (0x33, 0x35) off its tile and pays the
@@ -530,6 +559,7 @@ namespace {
         return arena.terrain[inMap(x, y) ? element(x, y)[0xA] & 7 : tileHash(x, y, 3) & 7];
     }
     uint8_t *__fastcall worldRoomData(void *, void *, uint8_t type) { // slot 0x98, 0050D0B0
+        judgeRoomType(type);
         if (!quietRoomData) {
             note(idRoomData);
             note(type);
@@ -607,7 +637,9 @@ namespace {
     // Slot 0x22C, 00509280: can a room of the type be placed for the player at the tile. The original pushes the tag
     // with the high word of the player pointer and the type with the upper bytes of the world pointer above them; the
     // real callee (0044F630 and its callees) reads the tag as a word and the type as a byte, so only those are recorded.
+    bool bridgesOnLiquid = false; // a property's scene takes bridges: on a liquid tile beside the keeper's ground
     BOOL __fastcall worldPlaceRoom(void *, void *, int x, int y, int tag, int type) {
+        judgeRoomType(uint32_t(type));
         note(idPlaceRoom); note(uint32_t(x)); note(uint32_t(y)); note(uint32_t(tag) & 0xFFFF);
         note(uint32_t(type) & 0xFF); note(stateDigest());
         if (arena.script.sceneWorld) {
@@ -616,6 +648,12 @@ namespace {
                 for (const uint8_t *thing = sceneObject(get<uint16_t>(element(x, y), 0)); thing && walked < 64;
                      thing = sceneObject(get<uint16_t>(thing, 0xC)), ++walked)
                     if (get<uint32_t>(thing, 0x12) == 3 || get<uint32_t>(thing, 0x12) == 4) return FALSE;
+            }
+            if (bridgesOnLiquid && ((type & 0xFF) == 8 || (type & 0xFF) == 0x11)) {
+                const auto mine = [](int bx, int by) { return inMap(bx, by) && (get<uint16_t>(element(bx, by), 8) & 0xFFF) == ownId; };
+                const uint32_t liquid = inMap(x, y) ? get<uint32_t>(arena.terrain[element(x, y)[0xA] & 7], 0x17B) & 0x181 : 0u;
+                return (liquid == 0x80 || (liquid == 0x100 && (type & 0xFF) == 0x11)) && !(get<uint16_t>(element(x, y), 2) & 0xFFF) &&
+                    (mine(x + 1, y) || mine(x - 1, y) || mine(x, y + 1) || mine(x, y - 1));
             }
             return inMap(x, y) && !(get<uint32_t>(arena.terrain[element(x, y)[0xA] & 7], 0x17B) & 0x181) &&
                 (get<uint16_t>(element(x, y), 8) & 0xFFF) == ownId && !(get<uint16_t>(element(x, y), 2) & 0xFFF);
@@ -805,6 +843,14 @@ int dk2::CPlayer::fun_4BAFA0(uint8_t spell) { // keeper spell state
 namespace {
     uint32_t castSpellCalls = 0, lineWalkerCalls = 0;
     uint16_t castTagForTest = 0;
+    bool castTagLate = false; // as in the game: neither the call stands nor its banner's tag is there before the banner is made
+    bool castDue = false;     // cast, and the banner still to be made
+    int castAnswer = -1;      // what the engine answers to a cast; -1: as the script says
+    void bannerMade() {
+        castDue = false;
+        put<uint16_t>(arena.player, 0x138, castTagForTest);
+        put<uint32_t>(arena.player, 0x76, get<uint32_t>(arena.player, 0x76) | 0x4u);
+    }
 }
 
 // Batch DF2: the spell is recorded as its low byte. 00503060 pushes a dword whose upper bytes it never wrote (00503606
@@ -818,17 +864,34 @@ int dk2::CPlayer::fun_4BBD30(int spell, Vec3i *target, CShot *shot) { // cast a 
         note(reinterpret_cast<uint8_t *>(target) == arena.computer + 0x4E);
     }
     ++castSpellCalls;
-    const int cast = int(scripted(2));
+    const int cast = castAnswer < 0 ? int(scripted(2)) : castAnswer;
     if (arena.script.attackMutate) mutateForAttack(); // batch O1: a test device of its phases
     if (arena.script.battleMutate) mutateForBattle(); // batch DF2 likewise
     if (cast && castTagForTest) { // the call then stands (bit 0x4 of +0x76), as the engine's does
-        put<uint16_t>(reinterpret_cast<uint8_t *>(this), 0x138, castTagForTest);
-        put<uint32_t>(reinterpret_cast<uint8_t *>(this), 0x76, get<uint32_t>(reinterpret_cast<uint8_t *>(this), 0x76) | 0x4u);
+        if (castTagLate) castDue = true;
+        else bannerMade();
     }
     return cast;
 }
 
+// What the memory the game uses (economic_stability.cpp, linked for the property goal_life) asks of the rest of the game.
+namespace { std::vector<std::string> *memoryLog = nullptr; }
+void aao::emitPolicyBranch(const char *event, const dk2::MyComputerPlayer &, const char *fields) {
+    if (memoryLog) memoryLog->push_back(std::string(event) + " " + fields);
+}
+void aao::emitSkirmishSetupEvent(unsigned, unsigned, const char *) {}
+namespace { uint32_t memoryKeepers = 0; } // the keepers a memory file is written for
+uint32_t aao::aaoKeepers() { return memoryKeepers; }
+aao::KeeperList aao::keeperList(uint32_t) { return {}; }
+void aao::instrument::trainingGate(const dk2::MyComputerPlayer &, uint16_t, uint8_t, work::Gate) {}
+void aao::instrument::impSent(const dk2::MyComputerPlayer &, uint16_t, uint16_t, int, int) {}
+int dk2::CPlayer::GetNumberOfCreaturesOfType(uint8_t) { return 0; }
+
+// The dig orders of a property that needs them as tasks: 0x28 makes one, 0x29 takes it back, and the lookup finds it.
+namespace { std::set<uint32_t> *digTasksForTest = nullptr; }
+
 uint8_t dk2::MyTaskStack::sub_508290(uint16_t *tile) { // the task list a tile is in, or 0
+    if (digTasksForTest) return digTasksForTest->count(uint32_t(tile[1]) << 16 | tile[0]) ? 1 : 0;
     note(idTask); note(uint32_t(tile[0]) | uint32_t(tile[1]) << 16);
     note(reinterpret_cast<uint8_t *>(this) == arena.taskStack);
     const uint32_t h = tileHash(tile[0], tile[1], 1);
@@ -1116,12 +1179,15 @@ int dk2::CWorld::callActionHandler(GameAction *action) {
     if (get<uint32_t>(fields, 0xC) == 0x87)
         offeringLog.push_back({get<uint32_t>(fields, 0), get<uint32_t>(fields, 4), get<uint32_t>(fields, 8),
                                get<uint16_t>(fields, 0x10)});
+    if (digTasksForTest && get<uint32_t>(fields, 0xC) == 0x28) return digTasksForTest->insert(get<uint32_t>(fields, 0)), 1;
+    if (digTasksForTest && get<uint32_t>(fields, 0xC) == 0x29) return digTasksForTest->erase(get<uint32_t>(fields, 0)), 1;
     if (refusedDigForTest != 0 && get<uint32_t>(fields, 0xC) == 0x28 && get<uint32_t>(fields, 0) == refusedDigForTest) return 0;
     note(idAction); note(reinterpret_cast<uint8_t *>(this) == arena.world);
     note(get<uint32_t>(fields, 0)); note(get<uint32_t>(fields, 4)); note(get<uint32_t>(fields, 8));
     note(get<uint32_t>(fields, 0xC)); note(get<uint16_t>(fields, 0x10)); note(stateDigest());
     if (arena.script.attackMutate) mutateForAttack(); // batch O1: a test device of its phases
-    if (sellTilesForTest && get<uint32_t>(fields, 0xC) == 0x30) // [rooms.captured]
+    if (eliteEngine && get<uint32_t>(fields, 0xC) == 0x30) eliteSells(get<uint32_t>(fields, 0));
+    else if (sellTilesForTest && get<uint32_t>(fields, 0xC) == 0x30) // [rooms.captured]
         sellTileForTest(get<uint32_t>(fields, 0), get<uint16_t>(fields, 0x10));
     // [rooms.placement] clear_own_devices: the sold device leaves its tile and its refund is paid.
     if (devicesBlockRoomTiles && deviceSaleWorks && (get<uint32_t>(fields, 0xC) == 0x33 || get<uint32_t>(fields, 0xC) == 0x35)) {
@@ -1166,10 +1232,18 @@ int dk2::CWorld::callActionHandler(GameAction *action) {
 // In a scene, a bridge (type 8 or 0x11) asked for on a tile that already holds a bridge room is counted
 // (bridgesOnStandingBridges): the engine's placement refuses it, so the planned route must not ask.
 uint64_t bridgesOnStandingBridges = 0;
+uint64_t unpaidBridgeBuilds = 0; // bridge tiles built at a price above the keeper's gold
 int dk2::CPlayer::fun_4C5B40(uint32_t x, uint32_t y, int type, int second, int third) {
+    if (((type & 0xFF) == 8 || (type & 0xFF) == 0x11) &&
+        get<uint16_t>(arena.roomData[type & 31], 0x43F) > uint32_t(get<int32_t>(arena.player, 0x7E)))
+        ++unpaidBridgeBuilds;
     note(idBuildRoomTile); note(reinterpret_cast<uint8_t *>(this) == arena.player); note(x); note(y);
     note(uint32_t(type) & 0xFF); note(uint32_t(second)); note(uint32_t(third)); note(stateDigest());
     uint8_t *const player = reinterpret_cast<uint8_t *>(this);
+    if (eliteEngine) {
+        eliteBuilds(x, y, type & 0xFF);
+        return 1;
+    }
     if (arena.script.sceneWorld) {
         if (inMap(int(x), int(y)) && ((type & 0xFF) == 8 || (type & 0xFF) == 0x11)) {
             const uint16_t id = uint16_t(get<uint16_t>(element(int(x), int(y)), 2) & 0xFFF);
@@ -2542,7 +2616,7 @@ namespace {
     void runPhase(Mode mode, uint64_t count, uint64_t seed, Totals &totals) {
         currentPhase = modeName(mode);
         recordGetters = mode != Mode::PlanningNativeChosen; // the getter calls move behind the selection there
-        Rng rng{seed * 0x9E3779B97F4A7C15ull + uint64_t(mode) * 0x1000193ull + 1};
+        Rng rng{sequenceOf(seed) + uint64_t(mode) * 0x1000193ull + 1};
         for (uint64_t index = 0; index < count; ++index) {
             currentCase = index;
             Arguments arguments;
@@ -2621,6 +2695,1059 @@ namespace {
         return aao::guards::tileSolid({nullptr, 8, 8, 8}, 0, 0) == 1;
     }
 
+    // The guarded replacement of 00508200 answers as the machine code for every task list, and 0 without one.
+    // objectiveRetryHold: the wait doubles with every failure after the first, up to four times the entry.
+    bool objectiveBackoffHolds() {
+        using aao::recon::objectiveRetryHold;
+        return objectiveRetryHold(600, 0) == 600 && objectiveRetryHold(600, 1) == 600 && objectiveRetryHold(600, 2) == 1200 &&
+            objectiveRetryHold(600, 3) == 2400 && objectiveRetryHold(600, 4) == 2400 && objectiveRetryHold(600, 200) == 2400 &&
+            objectiveRetryHold(0, 5) == 0;
+    }
+
+    bool taskOfTileMatches() {
+        static uint8_t tasks[0x469B], before[0x469B];
+        using Original = int(__thiscall *)(void *, uint32_t, const uint16_t *, uint16_t *);
+        const auto original = reinterpret_cast<Original>(at<void>(0x00508200));
+        using First = int(__thiscall *)(void *, uint32_t, uint8_t *);
+        const auto first = reinterpret_cast<First>(at<void>(0x00507E40));
+        uint8_t taken[2][0x28];
+        unsigned firsts = 0;
+        Rng rng{0x508};
+        unsigned found = 0, missed = 0, empty = 0;
+        for (int round = 0; round < 400; ++round) {
+            for (uint8_t &value : tasks) value = uint8_t(rng.below(256));
+            const unsigned lists = 1 + rng.below(17);
+            uint16_t next = 1;
+            for (unsigned list = 0; list < 17; ++list) { // chains of tasks; some of them stand in another list than they say
+                const unsigned count = list < lists ? rng.below(6) : 0;
+                put<uint16_t>(tasks, 0x4678 + list * 2, uint16_t(count));
+                put<uint16_t>(tasks, 0x4656 + list * 2, count ? next : uint16_t(0));
+                for (unsigned i = 0; i < count; ++i, ++next) {
+                    uint8_t *const task = tasks + next * 0x24;
+                    put<uint16_t>(task, 0, uint16_t(rng.below(4)));
+                    put<uint16_t>(task, 2, uint16_t(rng.below(4)));
+                    task[4] = uint8_t(rng.chance(90) ? list : rng.below(17));
+                    put<uint16_t>(task, 0x1F, uint16_t(i + 1 < count ? next + 1 : 0));
+                }
+            }
+            std::memcpy(before, tasks, sizeof(tasks));
+            for (unsigned list = 0; list < 17; ++list) { // 00507E40: the same answer, the same 0x24 bytes and no more
+                std::memset(taken, 0xCD, sizeof(taken));
+                const int want = first(tasks, 0xFFFFFF00u | list, taken[0]);
+                if (aao::guards::firstTask(tasks, uint8_t(list), taken[1]) != want || std::memcmp(taken[0], taken[1], sizeof(taken[0]))) return false;
+                firsts += want != 0;
+            }
+            for (unsigned list = 0; list < 17; ++list)
+                for (uint16_t place = 0; place < 16; ++place) {
+                    const uint16_t tile[2] = {uint16_t(place & 3), uint16_t(place >> 2)};
+                    uint16_t answers[2] = {0xABCD, 0xABCD};
+                    const int want = original(tasks, 0xFFFFFF00u | list, tile, &answers[0]);
+                    if (aao::guards::taskOfTile(tasks, uint8_t(list), tile, &answers[1]) != want || answers[0] != answers[1]) return false;
+                    ++(want ? found : get<uint16_t>(tasks, 0x4678 + list * 2) ? missed : empty);
+                }
+            if (std::memcmp(before, tasks, sizeof(tasks))) return false;
+        }
+        const uint16_t tile[2] = {1, 1};
+        uint16_t answer = 0xABCD;
+        std::memset(taken, 0xCD, sizeof(taken));
+        if (aao::guards::firstTask(nullptr, 1, taken[0]) || std::memcmp(taken[0], taken[1], sizeof(taken[0])) || firsts < 1000) return false;
+        return aao::guards::taskOfTile(nullptr, 1, tile, &answer) == 0 && answer == 0xABCD && found > 1000 && missed > 1000 && empty > 1000;
+    }
+
+    // The guarded replacement of 00507BB0 leaves every task list as the machine code does, answer included, over whole lives of a
+    // list: tasks made and taken away, a tile asked for twice, the lists 1, 6 and 16 beside each other, no free place, the count of
+    // numbers beginning again. Without a list it answers 0 and touches nothing.
+    bool newTaskMatches() {
+        static uint8_t tasks[2][0x469B];
+        using Add = int(__thiscall *)(void *, uint32_t, const uint16_t *, uint16_t *);
+        using Drop = void(__thiscall *)(void *, uint32_t, uint16_t *);
+        const auto original = reinterpret_cast<Add>(at<void>(0x00507BB0));
+        const auto drop = reinterpret_cast<Drop>(at<void>(0x00507EF0));
+        Rng rng{0x507};
+        unsigned made = 0, twice = 0, beside = 0, replaced = 0, full = 0, began = 0, quiet = 0;
+        for (int round = 0; round < 250; ++round) {
+            for (uint8_t &value : tasks[0]) value = uint8_t(rng.below(256));
+            const unsigned places = rng.chance(50) ? 1 + rng.below(30) : 499;
+            for (unsigned i = 0; i < 500; ++i) {
+                uint8_t *const task = tasks[0] + i * 0x24;
+                put<uint16_t>(task, 0x1F, uint16_t(i >= 1 && i < places ? i + 1 : 0));
+                put<uint16_t>(task, 0x21, uint16_t(i));
+                task[0x23] = 0;
+            }
+            put<uint16_t>(tasks[0], 0x4650, uint16_t(places));
+            put<uint16_t>(tasks[0], 0x4652, uint16_t(rng.chance(30) ? 0x1E8 + rng.below(12) : 1 + rng.below(400)));
+            put<uint16_t>(tasks[0], 0x4654, 1);
+            for (unsigned list = 0; list < 17; ++list) {
+                put<uint16_t>(tasks[0], 0x4656 + list * 2, 0);
+                put<uint16_t>(tasks[0], 0x4678 + list * 2, 0);
+            }
+            std::memcpy(tasks[1], tasks[0], sizeof(tasks[0]));
+            static constexpr uint8_t lists[] = {1, 6, 16};
+            for (int call = 0; call < 90; ++call) {
+                const uint8_t list = rng.chance(75) ? lists[rng.below(3)] : uint8_t(rng.below(17));
+                uint16_t tile[2] = {uint16_t(rng.below(5)), uint16_t(rng.below(5))};
+                if (rng.chance(12)) {
+                    drop(tasks[0], list, tile);
+                    drop(tasks[1], list, tile);
+                } else {
+                    uint16_t answers[2] = {0xABCD, 0xABCD};
+                    static uint8_t before[sizeof(tasks[0])];
+                    std::memcpy(before, tasks[0], sizeof(before));
+                    const auto counted = [&](unsigned of) { return get<uint16_t>(before, 0x4678 + of * 2); };
+                    uint16_t number = 0;
+                    const bool there = aao::guards::taskOfTile(before, list, tile, &number) != 0;
+                    const bool named = there || rng.chance(70); // the machine code writes the number of a task that is there in any case
+                    const int want = original(tasks[0], 0xFFFFFF00u | list, tile, named ? &answers[0] : nullptr);
+                    const int got = aao::guards::addTask(tasks[1], list, tile, named ? &answers[1] : nullptr,
+                        [&](uint8_t from, uint16_t *of) { drop(tasks[1], from, of); });
+                    if (want != got || answers[0] != answers[1]) return false;
+                    made += want != 0;
+                    quiet += want != 0 && !named;
+                    twice += there;
+                    full += !want && !get<uint16_t>(before, 0x4650);
+                    beside += !want && !there && get<uint16_t>(before, 0x4650) && (list == 6 || list == 16);
+                    replaced += want != 0 && list == 1 && counted(6) + counted(16) > get<uint16_t>(tasks[0], 0x4684) + get<uint16_t>(tasks[0], 0x4698);
+                    began += want != 0 && get<uint16_t>(tasks[0], 0x4652) == 1;
+                }
+                if (std::memcmp(tasks[0], tasks[1], sizeof(tasks[0]))) return false;
+            }
+        }
+        const uint16_t tile[2] = {1, 1};
+        uint16_t answer = 0xABCD;
+        return aao::guards::addTask(nullptr, 1, tile, &answer, [](uint8_t, uint16_t *) {}) == 0 && answer == 0xABCD && made > 1000 &&
+            twice > 500 && beside > 100 && replaced > 100 && full > 100 && began > 10 && quiet > 100;
+    }
+
+    // The guarded replacement of 004539B0 answers as the machine code for every tile, and a tile outside the map's table is
+    // told apart from one inside it. The players and rooms the tiles name are made here and stand in the image's table of
+    // things for the time of the comparison; the alliance is asked of the original 004BF3D0.
+    bool tileOfRoomMatches() {
+        using Original = int(__thiscall *)(void *, uint32_t, uint32_t, int);
+        using Ally = int(__thiscall *)(void *, uint32_t);
+        const auto original = reinterpret_cast<Original>(at<void>(0x004539B0));
+        const auto ally = reinterpret_cast<Ally>(at<void>(0x004BF3D0));
+        static uint8_t players[3][0x1200], rooms[3][0x40], tiles[64][16];
+        static constexpr uint16_t playerIds[3] = {0x321, 0x322, 0x323}, roomIds[3] = {0x331, 0x332, 0x333};
+        uint8_t *before[6];
+        for (int i = 0; i < 3; ++i) {
+            before[i] = *at<uint8_t *>(vaSceneObjects + uint32_t(playerIds[i]) * 4);
+            before[3 + i] = *at<uint8_t *>(vaSceneObjects + uint32_t(roomIds[i]) * 4);
+            *at<uint8_t *>(vaSceneObjects + uint32_t(playerIds[i]) * 4) = players[i];
+            *at<uint8_t *>(vaSceneObjects + uint32_t(roomIds[i]) * 4) = rooms[i];
+        }
+        Rng rng{0x4539};
+        unsigned yes = 0, no = 0, allied = 0;
+        bool same = true;
+        for (int round = 0; round < 200 && same; ++round) {
+            for (int i = 0; i < 3; ++i) {
+                std::memset(players[i], 0, sizeof(players[i]));
+                put<uint16_t>(players[i], 4, playerIds[i]);
+                players[i][0x10FC] = uint8_t(i);
+                for (int other = 0; other < 3; ++other) players[i][0x1AE + other] = uint8_t(rng.chance(40) ? 1 + rng.below(3) : 0);
+                rooms[i][0x18] = uint8_t(rng.below(4));
+            }
+            for (auto &tile : tiles) {
+                for (uint8_t &value : tile) value = uint8_t(rng.below(256));
+                put<uint16_t>(tile, 8, uint16_t(playerIds[rng.below(3)] | rng.below(16) << 12));
+                put<uint16_t>(tile, 2, uint16_t((rng.chance(25) ? 0u : uint32_t(roomIds[rng.below(3)])) | rng.below(16) << 12));
+            }
+            for (auto &tile : tiles)
+                for (uint32_t type = 0; type < 4 && same; ++type)
+                    for (const uint16_t player : playerIds)
+                        for (const int allies : {0, 1, 7}) {
+                            const int want = original(tile, type, player, allies);
+                            const int got = aao::guards::tileOfRoom(tile, uint8_t(type), player, allies,
+                                [&](uint16_t owner) { return ally(sceneObject(owner), player) != 0; },
+                                [&](uint16_t id) { return sceneObject(id)[0x18]; });
+                            same = same && got == want;
+                            ++(want ? yes : no);
+                            allied += want && (get<uint16_t>(tile, 8) & 0xFFF) != player;
+                        }
+        }
+        for (int i = 0; i < 3; ++i) {
+            *at<uint8_t *>(vaSceneObjects + uint32_t(playerIds[i]) * 4) = before[i];
+            *at<uint8_t *>(vaSceneObjects + uint32_t(roomIds[i]) * 4) = before[3 + i];
+        }
+        const aao::guards::TileTable table{tiles, 8, 8};
+        for (const auto &tile : tiles) same = same && aao::guards::tileInTable(table, tile);
+        return same && yes > 2000 && no > 2000 && allied > 500 &&
+            !aao::guards::tileInTable(table, tiles[0] - 16) && !aao::guards::tileInTable(table, tiles[0] - 8 * 16) &&
+            !aao::guards::tileInTable(table, tiles[0] + 64 * 16) && !aao::guards::tileInTable(table, tiles[0] + 1) &&
+            !aao::guards::tileInTable(table, nullptr) && !aao::guards::tileInTable({nullptr, 8, 8}, tiles[0]) &&
+            !aao::guards::tileInTable({tiles, 0, 8}, tiles[0]) && !aao::guards::tileInTable({tiles, 8, 7}, tiles[56]);
+    }
+
+    // --- the guards of the campaign's crashes ---
+    struct Kept { // a piece of the image's data, put back afterwards
+        uint32_t address;
+        std::vector<uint8_t> bytes;
+        Kept(uint32_t from, uint32_t to) : address(from), bytes(at<uint8_t>(from), at<uint8_t>(from) + (to - from)) {}
+        ~Kept() { std::memcpy(at<uint8_t>(address), bytes.data(), bytes.size()); }
+    };
+    bool saidWhere(const char *what) {
+        std::fprintf(stderr, "engine guard differs: %s\n", what);
+        return false;
+    }
+
+    // 004CFFD0 as the machine code wherever the quotient fits. Where it does not the original faults, and the answer is 0.
+    bool crossingMatches() {
+        using Original = int(__cdecl *)(int32_t *, int32_t, int32_t, int32_t, int32_t);
+        const auto original = reinterpret_cast<Original>(at<void>(0x004CFFD0));
+        const auto times = [](int32_t a, int32_t b) { return int32_t((int64_t(a) * b) >> 14); };
+        Rng rng{0x4CFF};
+        unsigned yes = 0, no = 0, over = 0;
+        for (int i = 0; i < 100000; ++i) {
+            const int32_t span = i % 4 == 0 ? 200 : i % 4 == 1 ? 40000 : 1000000;
+            const auto beside = [&](int32_t to) { return to + int32_t(rng.below(9)) - 4; };
+            int32_t line[2][6], p[4];
+            for (int k = 0; k < 4; ++k) line[0][k] = int32_t(rng.below(uint32_t(span)));
+            line[0][4] = line[0][5] = 0x1234567;
+            for (int k = 0; k < 4; ++k) p[k] = int32_t(rng.below(uint32_t(span)));
+            if (rng.chance(30)) { // nearly parallel
+                p[2] = beside(p[0] + line[0][2] - line[0][0]);
+                p[3] = beside(p[1] + line[0][3] - line[0][1]);
+            }
+            if (i % 100 == 0) { // a quotient of a multiple of 2^32, which cut to 32 bits is a crossing at the first point
+                p[2] = p[0] - 4;
+                p[3] = p[1] - 4;
+                line[0][0] = p[0] + (1 + int32_t(rng.below(20))) * 262144;
+                line[0][1] = p[1];
+                line[0][2] = line[0][0] + 1;
+                line[0][3] = line[0][1] + 2;
+            }
+            std::memcpy(line[1], line[0], sizeof(line[0]));
+            const auto s = [](int32_t a, int32_t b) { return int32_t((uint32_t(a) - uint32_t(b)) << 6); };
+            const int32_t above = times(s(p[1], p[3]), s(line[0][0], p[0])) - times(s(p[0], p[2]), s(line[0][1], p[1]));
+            const int32_t below = times(s(line[0][3], line[0][1]), s(p[0], p[2])) - times(s(line[0][2], line[0][0]), s(p[1], p[3]));
+            const int64_t part = below ? (int64_t(above < 0 ? -int64_t(above) : above) << 14) / (above < 0 ? -int64_t(below) : below) : 0;
+            const bool fits = part >= INT32_MIN && part <= INT32_MAX;
+            const int got = aao::guards::crossing(line[1], p[0], p[1], p[2], p[3]);
+            const int want = fits ? original(line[0], p[0], p[1], p[2], p[3]) : 0;
+            if (got != want || std::memcmp(line[0], line[1], sizeof(line[0]))) return saidWhere("a crossing");
+            ++(!fits ? over : want ? yes : no);
+        }
+        return yes > 1500 && no > 1500 && over > 30 ? true : saidWhere("too few crossings of a kind");
+    }
+
+    // passageNeverEnds (Use::endlessWalkGuard) against the machine code of the line walker 00502230, on ground of every kind. The
+    // original runs with its own test 00453D10 counted: after 20000 questions in one call the walk has no end, and it is left by an
+    // exception. Where that happens while the wall-hug bit is still clear, it is the search for the far side of an
+    // obstacle, and there, and nowhere else, the guard says that the walk never ends.
+    struct WalkCount {
+        const uint8_t *computer;
+        uint32_t asked;
+        bool endless, searching;
+    } walkCount{};
+    constexpr DWORD walkLeft = 0xE0502230;
+    // The ground of a scene is the middle third of the map. Round it lies rock: the original's look along a wall (005027D0) goes
+    // up to 25 tiles into solid ground.
+    constexpr int walkSide = 96, walkEdge = 32;
+    uint8_t walkNavigation[walkSide * walkSide];
+    int __fastcall walkDiggable(const uint8_t *tile, void *) {
+        if (++walkCount.asked > 20000) {
+            walkCount.endless = true;
+            walkCount.searching = !(get<uint32_t>(walkCount.computer, 0) & 2);
+            RaiseException(walkLeft, 0, 0, nullptr); // the original's frames hold nothing to be undone
+        }
+        return (get<uint32_t>(*at<uint8_t *>(vaTerrainData + tile[0xA] * 4u), 0x17B) & 3) == 1;
+    }
+    int __fastcall walkSolid(void *, void *, int x, int y) { return walkNavigation[y * walkSide + x]; } // slot 0x208
+    int walkOnce(int(__thiscall *walk)(void *), void *computer) {
+        __try {
+            return walk(computer);
+        } __except (GetExceptionCode() == walkLeft ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+            return -1;
+        }
+    }
+    bool lineWalkMatches() {
+        static uint8_t computer[0x500], before[0x500], world[0xA00], map[walkSide * walkSide * 16], terrain[8][0x200];
+        static void *table[0x100];
+        // Open, earth, rock, water, lava, gems, rock and earth with lava.
+        static constexpr uint32_t kinds[8] = {0, 9, 3, 0x80, 0x100, 0xB, 0x103, 0x109};
+        const Kept data(vaTerrainData, vaTerrainData + 8 * 4), code(0x00453D10, 0x00453D15);
+        eq_imp_terrainData = at<void>(vaTerrainData);
+        for (uint32_t kind = 0; kind < 8; ++kind) {
+            put<uint32_t>(terrain[kind], 0x17B, kinds[kind]);
+            *at<uint8_t *>(vaTerrainData + kind * 4) = terrain[kind];
+        }
+        table[0x208 / 4] = reinterpret_cast<void *>(&walkSolid);
+        put<void *>(world, 0, table);
+        put<int32_t>(world, 0x9DA + 0xC, walkSide);
+        put<int32_t>(world, 0x9DA + 0x10, walkSide);
+        put<uint8_t *>(world, 0x9DA + 0x14, map);
+        uint8_t *const entry = at<uint8_t>(0x00453D10);
+        entry[0] = 0xE9;
+        put<int32_t>(entry, 1, int32_t(reinterpret_cast<intptr_t>(&walkDiggable) - reinterpret_cast<intptr_t>(entry + 5)));
+        FlushInstructionCache(GetCurrentProcess(), entry, 5);
+        using Walk = int(__thiscall *)(void *);
+        const auto walk = reinterpret_cast<Walk>(at<void>(0x00502230));
+        Rng rng{0x5022};
+        unsigned endless = 0, ended = 0, behind = 0, lava = 0, round = 0, hugged = 0, openWay = 0, dug = 0;
+        for (int scene = 0; scene < 3000; ++scene) {
+            const uint32_t open = 30 + rng.below(65), hard = rng.below(100);
+            for (int y = scene ? walkEdge : 0; y < (scene ? 2 * walkEdge : walkSide); ++y)
+                for (int x = scene ? walkEdge : 0; x < (scene ? 2 * walkEdge : walkSide); ++x) {
+                    const bool edge = x <= walkEdge || y <= walkEdge || x >= 2 * walkEdge - 1 || y >= 2 * walkEdge - 1;
+                    const uint8_t kind = edge ? 2 : rng.chance(open) ? 0 : rng.chance(hard) ? (rng.chance(50) ? 2 : 5) : uint8_t(rng.below(8));
+                    map[(y * walkSide + x) * 16 + 0xA] = kind;
+                    put<uint16_t>(map, uint32_t((y * walkSide + x) * 16 + 8), neutralId); // somebody's ground, as every tile's
+                    walkNavigation[y * walkSide + x] = uint8_t(edge || ((kinds[kind] & 1) != 0) != rng.chance(3));
+                }
+            for (int turn = 0; turn < 20; ++turn) {
+                for (uint8_t &value : computer) value = uint8_t(rng.below(256));
+                put<uint8_t *>(computer, 0xA, world);
+                const int toX = walkEdge + 1 + int(rng.below(30)), toY = walkEdge + 1 + int(rng.below(29));
+                const auto tile = [&](int x, int y, uint8_t kind) {
+                    map[(y * walkSide + x) * 16 + 0xA] = kind;
+                    walkNavigation[y * walkSide + x] = uint8_t(kinds[kind] & 1);
+                };
+                if (rng.chance(70)) tile(toX, toY, rng.chance(60) ? 5 : 2);
+                if (rng.chance(50)) tile(toX, toY + 1, rng.chance(60) ? 5 : 2);
+                put<uint16_t>(computer, 0x72, uint16_t(toX));
+                put<uint16_t>(computer, 0x74, uint16_t(toY));
+                const bool there = rng.chance(4);
+                const int fromX = there ? toX : walkEdge + 1 + int(rng.below(30)), fromY = there ? toY : walkEdge + 1 + int(rng.below(30));
+                put<uint16_t>(computer, 0x76, uint16_t(fromX));
+                put<uint16_t>(computer, 0x78, uint16_t(fromY));
+                const bool hugs = rng.chance(8);
+                put<uint32_t>(computer, 0, (get<uint32_t>(computer, 0) & ~2u) | (hugs ? 2u : 0u));
+                std::memcpy(before, computer, sizeof(before));
+                const bool said = aao::recon::passageNeverEnds(*reinterpret_cast<dk2::MyComputerPlayer *>(computer));
+                if (std::memcmp(before, computer, sizeof(before))) return saidWhere("the line walk: the question changed the keeper");
+                if (hugs) { // the original's walk along a wall that was never begun here is not run
+                    if (said) return saidWhere("the line walk: a walk along a wall was stopped");
+                    ++hugged;
+                    continue;
+                }
+                walkCount = {computer, 0, false, false};
+                const int answer = walkOnce(walk, computer);
+                const bool never = walkCount.endless && walkCount.searching;
+                if (said != never) {
+                    std::fprintf(stderr, "line walk: scene %d turn %d, from %d,%d to %d,%d, said %d, asked %u, left %d, searching %d, answer %d, flags %08X\n", scene, turn,
+                        fromX, fromY, toX, toY, int(said), walkCount.asked, int(walkCount.endless), int(walkCount.searching), answer, get<uint32_t>(computer, 0));
+                    for (int y = toY - 3; y <= toY + 3; ++y) {
+                        for (int x = toX - 3; x <= toX + 3; ++x)
+                            std::fprintf(stderr, " %03X%c", kinds[map[(y * walkSide + x) * 16 + 0xA]], walkNavigation[y * walkSide + x] ? '#' : '.');
+                        std::fprintf(stderr, "\n");
+                    }
+                }
+                if (said != never) return saidWhere(never ? "a line walk without end was not recognized" : "a line walk that ends was stopped");
+                const uint32_t target = kinds[map[(toY * walkSide + toX) * 16 + 0xA]];
+                const bool closed = (target & 3) != 1 && !(target & 0x100) && walkNavigation[toY * walkSide + toX];
+                const uint32_t next = kinds[map[((toY + 1) * walkSide + toX) * 16 + 0xA]];
+                const bool nextEnds = (next & 3) == 1 || (next & 0x100) || !walkNavigation[(toY + 1) * walkSide + toX];
+                ++(never ? endless : ended);
+                behind += !walkCount.endless && !there && closed && nextEnds && fromY <= toY && answer;
+                lava += !never && (target & 0x101) == 0x101;
+                round += walkCount.endless && !walkCount.searching;
+                openWay += !answer && !there;
+                dug += answer == 1 && (get<uint32_t>(computer, 0) & 2) == 0;
+            }
+        }
+        if (std::getenv("AAO_RECON_TRACE_PROPERTIES"))
+            std::fprintf(stderr, "line walks: endless %u, ended %u, behind the target %u, lava %u, round a wall without end %u, hugged %u, open way %u, "
+                "to the obstacle %u\n", endless, ended, behind, lava, round, hugged, openWay, dug);
+        return endless > 1500 && ended > 10000 && behind > 1000 && lava > 100 && hugged > 1000 && openWay > 500 && dug > 5000
+            ? true : saidWhere("too few line walks of a kind");
+    }
+
+    // The count of free tags, corrected once, is what the original's search can still give; at 0 it gives none.
+    bool freeTagsMatch() {
+        using Make = void *(__thiscall *)(void *);
+        const auto make = reinterpret_cast<Make>(at<void>(0x00507850));
+        const Kept things(0x006ED540, 0x006F2544), counts(0x006A4818, 0x006A4822);
+        static uint8_t made[64][16], other[16];
+        Rng rng{0x507};
+        const int32_t begins = get<int32_t>(pristine.data(), 0x006A4818 - imageBase);
+        if (begins != 0xFFF) return saidWhere("the first count of free tags");
+        for (int round = 0; round < 25; ++round) {
+            auto *const table = at<uint8_t *>(vaSceneObjects);
+            const unsigned keep = rng.below(40);
+            for (int i = 0; i < 0x1000; ++i) table[i] = i >= 1 && i <= 0xFFE ? other : nullptr;
+            for (unsigned n = 0; n < keep;) {
+                uint8_t *&place = table[1 + rng.below(0xFFE)];
+                if (place) place = nullptr, ++n;
+            }
+            *at<int32_t>(0x006F2540) = 0;
+            *at<uint16_t>(0x006A481C) = uint16_t(1 + rng.below(0xFFE));
+            int32_t left = begins - int32_t(0xFFE - keep);
+            bool counted = false;
+            aao::guards::countFreeTags(left, counted);
+            aao::guards::countFreeTags(left, counted); // the next world: nothing more
+            if (left != int32_t(keep)) return saidWhere("the count of free tags");
+            *at<int32_t>(0x006A4818) = left;
+            for (unsigned n = 0; n <= keep; ++n) {
+                put<uint16_t>(made[n], 4, 0);
+                make(made[n]);
+                const uint16_t tag = get<uint16_t>(made[n], 4);
+                if (n < keep ? !tag || table[tag] != made[n] : tag != 0) return saidWhere("a tag");
+            }
+            if (*at<int32_t>(0x006A4818) != 0) return saidWhere("the count when all tags are taken");
+        }
+        return true;
+    }
+
+    // 004CD000 and 004CD490 as the machine code while its list is large enough: the answer, the way and every mark. In a field
+    // with more open triangles than its 1024 places the way is found all the same.
+    bool findWayMatches() {
+        using Original = int(__cdecl *)(int, int, int *);
+        const Kept a(0x006EB9A0, 0x006ECA60), b(0x006A11D0, 0x006A11EC), c(0x006E5474, 0x006E5478), e(0x006E5B00, 0x006E5B08),
+            f(0x006E86F0, 0x006E8730);
+        struct Field {
+            std::vector<uint8_t> triangle, seen;
+            std::vector<int16_t> corner;
+            std::vector<int32_t> from, cost, way;
+        };
+        const auto step = reinterpret_cast<int(__cdecl *)(int, int)>(at<void>(0x004C8BD0));
+        *at<uint32_t>(0x006A11D0) = uint32_t(reinterpret_cast<uintptr_t>(step));
+        static int32_t open[0x100];
+        *at<uint32_t>(0x006E5474) = uint32_t(reinterpret_cast<uintptr_t>(open));
+        Rng rng{0x4CD0};
+        unsigned found = 0, missed = 0, wraps = 0;
+        for (int round = 0; round < 1000; ++round) {
+            const int32_t count = 3 + int32_t(rng.below(round % 10 ? 60 : 700));
+            Field start, mine;
+            start.triangle.resize(size_t(count) * 16);
+            start.seen.resize(size_t(count));
+            start.corner.resize(size_t(count) * 2 + 2);
+            start.from.assign(size_t(count), 77);
+            start.cost.assign(size_t(count) + 1, 55);
+            start.way.assign(size_t(count) + 1, -9);
+            const uint8_t number = uint8_t(rng.chance(20) ? 0xFF : rng.below(255));
+            for (uint8_t &value : start.seen) value = uint8_t(rng.below(256));
+            for (int16_t &value : start.corner) value = int16_t(rng.below(1360));
+            for (int32_t i = 0; i < count; ++i) {
+                uint8_t *const one = start.triangle.data() + i * 16;
+                for (int k = 0; k < 3; ++k) {
+                    put<uint16_t>(one, uint32_t(k * 2), uint16_t(rng.below(uint32_t(count) + 1)));
+                    const int32_t other = i + int32_t(rng.below(13)) - 6;
+                    put<int16_t>(one, uint32_t(6 + k * 2), int16_t(rng.chance(70) && other >= 0 && other < count ? other : int32_t(rng.below(uint32_t(count)))));
+                }
+                one[0xC] = uint8_t(rng.chance(80) ? rng.below(4) : rng.below(256));
+                one[0xE] = uint8_t(rng.below(256));
+            }
+            for (int32_t &value : open) value = rng.chance(85);
+            for (uint32_t address = 0x006EC9D0; address <= 0x006EC9E4; address += 4) *at<int32_t>(address) = int32_t(rng.below(address == 0x006EC9D0 ? 8 : 2));
+            const int32_t closed = int32_t(rng.below(4));
+            for (int32_t i = 0; i < closed; ++i) at<int32_t>(0x006E86F0)[i] = int32_t(rng.below(uint32_t(count)));
+            const int32_t x = int32_t(rng.below(0x55000)), y = int32_t(rng.below(0x55000));
+            *at<int32_t>(0x006E5B00) = x;
+            *at<int32_t>(0x006E5B04) = y;
+            const int from = int(rng.below(uint32_t(count))), goal = int(rng.chance(3) ? uint32_t(from) : rng.below(uint32_t(count)));
+            for (int turned = 0; turned < 2; ++turned) {
+                Field theirs = start;
+                mine = start;
+                *at<int32_t>(0x006EC9FC) = *at<int32_t>(0x006ECA00) = count;
+                *at<uint32_t>(0x006ECA0C) = uint32_t(reinterpret_cast<uintptr_t>(theirs.triangle.data()));
+                *at<uint32_t>(0x006ECA10) = uint32_t(reinterpret_cast<uintptr_t>(theirs.corner.data()));
+                *at<uint32_t>(0x006ECA14) = uint32_t(reinterpret_cast<uintptr_t>(theirs.seen.data()));
+                *at<uint32_t>(0x006ECA18) = uint32_t(reinterpret_cast<uintptr_t>(theirs.from.data()));
+                *at<uint32_t>(0x006ECA1C) = uint32_t(reinterpret_cast<uintptr_t>(theirs.cost.data()));
+                *at<int32_t>(0x006ECA4C) = closed;
+                *at<uint8_t>(0x006A11E8) = number;
+                const int want = reinterpret_cast<Original>(at<void>(turned ? 0x004CD000 : 0x004CD490))(goal, from, theirs.way.data());
+                uint8_t search = number;
+                std::vector<int32_t> list(size_t(count) + 2);
+                const aao::guards::Navigation nav{count, mine.triangle.data(), mine.corner.data(), mine.seen.data(), mine.from.data(),
+                    mine.cost.data(), &search, at<int32_t>(0x006E86F0), closed, open, at<uint32_t>(0x0066DA28), x, y};
+                const int got = aao::guards::findWay(nav, goal, from, mine.way.data(), list.data(),
+                    [&](int here, int there) { return turned ? step(there, here) : step(here, there); });
+                if (got != want || search != *at<uint8_t>(0x006A11E8) || mine.seen != theirs.seen || mine.from != theirs.from ||
+                    mine.cost != theirs.cost || mine.way != theirs.way) return saidWhere("a way");
+                ++(want < 0 ? missed : found);
+                wraps += number == 0xFF;
+            }
+        }
+        if (found < 300 || missed < 150 || wraps < 150) return saidWhere("too few ways of a kind");
+        // An open field whose border outgrows 1024 places: a tree of triangles, each with two new ones beside it.
+        const int32_t count = 12000, goal = count - 1;
+        Field wide;
+        wide.triangle.assign(size_t(count) * 16, 0);
+        wide.seen.assign(size_t(count), 0);
+        wide.corner.assign(4000, 0);
+        for (int k = 0; k < 2000; ++k) wide.corner[size_t(k) * 2] = int16_t(k); // the later a triangle, the farther
+        wide.from.assign(size_t(count), 0);
+        wide.cost.assign(size_t(count) + 1, 0);
+        wide.way.assign(size_t(count) + 1, 0);
+        for (int32_t i = 0; i < count; ++i) {
+            uint8_t *const one = wide.triangle.data() + i * 16;
+            for (uint32_t k = 0; k < 3; ++k) put<uint16_t>(one, k * 2, uint16_t(i / 8));
+            put<int16_t>(one, 6, int16_t(i ? (i - 1) / 2 : 0));
+            put<int16_t>(one, 8, int16_t(i * 2 + 1 < count ? i * 2 + 1 : i));
+            put<int16_t>(one, 10, int16_t(i * 2 + 2 < count ? i * 2 + 2 : i));
+        }
+        for (int32_t &value : open) value = 1;
+        uint8_t search = 0;
+        std::vector<int32_t> list(size_t(count) + 2 + 8, -5);
+        const aao::guards::Navigation nav{count, wide.triangle.data(), wide.corner.data(), wide.seen.data(), wide.from.data(),
+            wide.cost.data(), &search, nullptr, 0, open, at<uint32_t>(0x0066DA28), 0, 0};
+        const int got = aao::guards::findWay(nav, goal, 0, wide.way.data(), list.data(), [](int, int) { return 1; });
+        bool right = got > 0 && wide.way[0] == goal && wide.way[size_t(got > 0 ? got : 0)] == 0 && list[1030] >= 0;
+        for (int i = 0; right && i < got; ++i) right = wide.way[size_t(i) + 1] == (wide.way[size_t(i)] - 1) / 2;
+        for (size_t i = size_t(count) + 2; i < list.size(); ++i) right = right && list[i] == -5;
+        return right ? true : saidWhere("a way over a wide field");
+    }
+
+    // The two states of a creature: the machine code with its callees taken by recorders, and the rule with the same ones.
+    std::vector<int32_t> stateLog;
+    uint8_t stateTile[16], stateRooms[2][0x40], stateCreature[0x800], stateKind[0x900], stateLevels[0x400], stateWorld[0x40], stateBlock[0x100];
+    int32_t stateAnswer = 0, stateDraw = 0, stateHealth = 0;
+    uint16_t stateHome = 0;
+    void *__fastcall stateTileAt(void *, void *, const void *) { return stateTile; }
+    int __fastcall stateWalk(void *, void *, const int32_t *to, int state, int kind) {
+        stateLog.insert(stateLog.end(), {1, to[0], to[1], to[2], state, int8_t(kind)});
+        return stateAnswer;
+    }
+    int __fastcall stateDamage(void *creature, void *, int amount, int player, int how) {
+        stateLog.insert(stateLog.end(), {2, amount, uint16_t(player), how});
+        put<uint16_t>(static_cast<uint8_t *>(creature), 0x3B9, stateHome); // what the damage leaves
+        return 0;
+    }
+    void __fastcall stateCalm(void *, void *, int a, int b, int c) { stateLog.insert(stateLog.end(), {3, a, b, c}); }
+    void *__fastcall stateDied(void *room, void *, void *creature) {
+        stateLog.insert(stateLog.end(), {4, room == stateRooms[0] ? 0 : 1, creature == stateCreature});
+        return nullptr;
+    }
+    int __fastcall stateConvert(void *room, void *, void *creature) {
+        stateLog.insert(stateLog.end(), {5, room == stateRooms[0] ? 0 : 1, creature == stateCreature});
+        return 0;
+    }
+    uint32_t __cdecl stateRandom(uint32_t bound, const void *seed, const char *, int line) {
+        stateLog.insert(stateLog.end(), {6, int32_t(bound), seed == stateWorld + 0x15A0, line});
+        return uint32_t(stateDraw);
+    }
+    void __fastcall stateKill(void *, void *) { stateLog.push_back(7); }
+    int __fastcall stateNoHealth(void *, void *) { stateLog.push_back(8); return stateHealth; }
+
+    struct StateScene { // a state block, its creature and world; the tables of functions name the recorders above
+        static inline void *worldTable[0x90], *creatureTable[0x20];
+        static constexpr uint16_t roomIds[2] = {0x341, 0x342};
+        uint8_t *before[3];
+        StateScene() {
+            worldTable[0x1D4 / 4] = reinterpret_cast<void *>(&stateTileAt);
+            creatureTable[0x20 / 4] = reinterpret_cast<void *>(&stateKill);
+            creatureTable[0x28 / 4] = reinterpret_cast<void *>(&stateNoHealth);
+            auto *const table = at<uint8_t *>(vaSceneObjects);
+            before[2] = table[0];
+            table[0] = nullptr;
+            for (int i = 0; i < 2; ++i) {
+                before[i] = table[roomIds[i]];
+                table[roomIds[i]] = stateRooms[i];
+            }
+        }
+        ~StateScene() {
+            auto *const table = at<uint8_t *>(vaSceneObjects);
+            for (int i = 0; i < 2; ++i) table[roomIds[i]] = before[i];
+            table[0] = before[2];
+        }
+        void fill(Rng &rng) {
+            for (uint8_t &value : stateCreature) value = uint8_t(rng.below(256));
+            for (uint8_t &value : stateBlock) value = uint8_t(rng.below(256));
+            for (auto &room : stateRooms) for (uint8_t &value : room) value = uint8_t(rng.below(256));
+            for (uint8_t &value : stateTile) value = uint8_t(rng.below(256));
+            put<void *>(stateWorld, 0, worldTable);
+            put<void *>(stateCreature, 0, creatureTable);
+            put<void *>(stateCreature, 0x370, stateKind);
+            put<uint16_t>(stateCreature, 0x28, 3);
+            put<void *>(stateBlock, 8, stateCreature);
+            put<void *>(stateBlock, 0xC, stateWorld);
+            for (auto &room : stateRooms) {
+                put<uint16_t>(room, 0x1D, uint16_t(rng.chance(40) ? 3 : 4));
+                room[0x18] = uint8_t(rng.chance(50) ? 3 : 12);
+                put<uint16_t>(room, 0x27, uint16_t(rng.below(85)));
+                put<uint16_t>(room, 0x29, uint16_t(rng.below(85)));
+            }
+            put<uint16_t>(stateTile, 2, uint16_t((rng.chance(30) ? 0u : uint32_t(roomIds[rng.below(2)])) | rng.below(16) << 12));
+            put<uint16_t>(stateTile, 8, uint16_t(rng.chance(60) ? 3 : 4));
+            put<int32_t>(stateCreature, 0x1E, int32_t(rng.below(85 * 4096)));
+        }
+    };
+
+    struct LeaveEngine {
+        void *tile() const { return stateTile; }
+        bool ownPortal(void *tile) const {
+            return reinterpret_cast<int(__thiscall *)(void *, uint32_t, uint32_t, int)>(at<void>(0x004539B0))(tile, 3, get<uint16_t>(stateCreature, 0x28), 0) != 0;
+        }
+        uint32_t stateFlags() const { return get<uint32_t>(stateCreature, 0x3E6); }
+        const uint8_t *roomOf(void *) const { return at<uint8_t *>(vaSceneObjects)[get<uint16_t>(stateTile, 2) & 0xFFF]; }
+        int32_t positionY() const { return get<int32_t>(stateCreature, 0x1E); }
+        bool walk(int32_t x, int32_t y) const {
+            const int32_t to[3] = {x, y, 0};
+            return stateWalk(nullptr, nullptr, to, 0xC4, 0x6E) != 0;
+        }
+    };
+
+    bool leaveDungeonMatches() {
+        const Kept entry(0x00471890, 0x00471896);
+        StateScene scene;
+        hook(0x00471890, reinterpret_cast<void *>(&stateWalk));
+        hooked.pop_back(); // the entry is put back here, not by the phases
+        Rng rng{0x45A0};
+        unsigned walks = 0, stays = 0, nowhere = 0;
+        for (int i = 0; i < 8000; ++i) {
+            scene.fill(rng);
+            stateAnswer = int32_t(rng.below(3));
+            LeaveEngine engine;
+            stateLog.clear();
+            const int got = aao::guards::leaveDungeon(engine);
+            const auto mine = stateLog;
+            const bool faults = !(get<uint16_t>(stateTile, 2) & 0xFFF) && (engine.stateFlags() & 0x4000);
+            if (faults) { // the original would read through a null pointer
+                if (got || !mine.empty()) return saidWhere("leaving from a tile without a room");
+                ++nowhere;
+                continue;
+            }
+            stateLog.clear();
+            const int want = reinterpret_cast<int(__thiscall *)(void *)>(at<void>(0x0045A000))(stateBlock);
+            if (got != want || mine != stateLog) return saidWhere("leaving the dungeon");
+            ++(mine.empty() ? stays : walks);
+        }
+        return walks > 800 && stays > 800 && nowhere > 200 ? true : saidWhere("too few leavings of a kind");
+    }
+
+    struct TortureEngine {
+        uint8_t wait() const { return stateBlock[0xAC]; }
+        void setWait(uint8_t ticks) const { stateBlock[0xAC] = ticks; }
+        void *tile() const { return stateTile; }
+        uint16_t interval() const { return *at<uint16_t>(0x006F2590); }
+        uint16_t duration() const { return get<uint16_t>(stateCreature, 0x4F6); }
+        void setDuration(uint16_t ticks) const { put<uint16_t>(stateCreature, 0x4F6, ticks); }
+        void damage() const { stateDamage(stateCreature, nullptr, get<int16_t>(stateKind, 0x79F), owner(), 0); }
+        const uint8_t *home() const { return at<uint8_t *>(vaSceneObjects)[get<uint16_t>(stateCreature, 0x3B9)]; }
+        uint16_t owner() const { return get<uint16_t>(stateCreature, 0x28); }
+        void calm() const { stateCalm(nullptr, nullptr, 5, get<int16_t>(stateKind, 0x7A1), 8); }
+        bool hasRoom(void *) const { return (get<uint16_t>(stateTile, 2) & 0xFFF) != 0; }
+        const uint8_t *roomOf(void *) const { return at<uint8_t *>(vaSceneObjects)[get<uint16_t>(stateTile, 2) & 0xFFF]; }
+        bool noHealth() const { return stateNoHealth(nullptr, nullptr) != 0; }
+        void died(const uint8_t *room) const { stateDied(const_cast<uint8_t *>(room), nullptr, stateCreature); }
+        int32_t enough() const {
+            const int32_t ticks = get<int32_t>(stateKind, 0x76C);
+            const uint8_t level = stateCreature[0x403];
+            return level == 1 ? ticks : int32_t(uint32_t(int32_t(get<int16_t>(stateLevels, level * 2u + 0x27F))) * uint32_t(ticks)) / 100;
+        }
+        uint32_t draw() const { return stateRandom(100, stateWorld + 0x15A0, nullptr, 0x326); }
+        uint32_t deathPercent() const { return *at<uint8_t>(0x006F29ED); }
+        void kill() const { stateKill(nullptr, nullptr); }
+        void convert(const uint8_t *room) const { stateConvert(const_cast<uint8_t *>(room), nullptr, stateCreature); }
+    };
+
+    bool tortureMatches() {
+        struct Entry { uint32_t address; void *target; };
+        const Entry entries[] = {{0x004B2CE0, reinterpret_cast<void *>(&stateDamage)}, {0x00478B80, reinterpret_cast<void *>(&stateCalm)},
+            {0x004F2370, reinterpret_cast<void *>(&stateDied)}, {0x004F2800, reinterpret_cast<void *>(&stateConvert)},
+            {vaRandomInt, reinterpret_cast<void *>(&stateRandom)}};
+        std::vector<Kept> kept;
+        kept.reserve(8);
+        for (const auto &entry : entries) kept.emplace_back(entry.address, entry.address + 6);
+        kept.emplace_back(0x006F2590, 0x006F2592);
+        kept.emplace_back(0x006E4154, 0x006E4158);
+        kept.emplace_back(0x006F29ED, 0x006F29EE);
+        StateScene scene;
+        for (const auto &entry : entries) {
+            hook(entry.address, entry.target);
+            hooked.pop_back();
+        }
+        *at<uint32_t>(0x006E4154) = uint32_t(reinterpret_cast<uintptr_t>(stateLevels));
+        Rng rng{0x47B5};
+        unsigned waits = 0, homeless = 0, seen[9] = {};
+        static uint8_t creature[sizeof(stateCreature)], block[sizeof(stateBlock)];
+        for (int i = 0; i < 10000; ++i) {
+            scene.fill(rng);
+            for (uint8_t &value : stateKind) value = uint8_t(rng.below(256));
+            put<int32_t>(stateKind, 0x76C, int32_t(rng.below(400)));
+            for (uint32_t level = 0; level < 12; ++level) put<int16_t>(stateLevels, level * 2 + 0x27F, int16_t(rng.below(300)));
+            stateCreature[0x403] = uint8_t(rng.below(11));
+            put<uint16_t>(stateCreature, 0x4F6, uint16_t(rng.below(rng.chance(5) ? 65536 : 900)));
+            stateBlock[0xAC] = uint8_t(rng.chance(15) ? 1 + rng.below(255) : 0);
+            *at<uint16_t>(0x006F2590) = uint16_t(1 + rng.below(20));
+            *at<uint8_t>(0x006F29ED) = 50;
+            stateDraw = int32_t(rng.below(100));
+            stateHealth = rng.chance(20);
+            const bool none = rng.chance(15); // the creature belongs to no room after the damage
+            stateHome = none ? uint16_t(0) : StateScene::roomIds[rng.below(2)];
+            std::memcpy(creature, stateCreature, sizeof(creature));
+            std::memcpy(block, stateBlock, sizeof(block));
+            stateLog.clear();
+            TortureEngine engine;
+            const int got = aao::guards::sufferTorture(engine);
+            const auto mine = stateLog;
+            uint8_t after[2][sizeof(stateCreature)];
+            std::memcpy(after[0], stateCreature, sizeof(stateCreature));
+            const uint8_t waitAfter = stateBlock[0xAC];
+            std::memcpy(stateCreature, creature, sizeof(creature));
+            std::memcpy(stateBlock, block, sizeof(block));
+            // The original of a creature without a room is that of one that belongs to another player's room.
+            static uint8_t strange[0x40];
+            put<uint16_t>(strange, 0x1D, 9);
+            auto *const table = at<uint8_t *>(vaSceneObjects);
+            if (none) table[0] = strange;
+            stateLog.clear();
+            const int want = reinterpret_cast<int(__thiscall *)(void *)>(at<void>(0x0047B590))(stateBlock);
+            table[0] = nullptr;
+            std::memcpy(after[1], stateCreature, sizeof(stateCreature));
+            if (got != want || mine != stateLog || waitAfter != stateBlock[0xAC] || std::memcmp(after[0], after[1], sizeof(after[0])))
+                return saidWhere("a tick of torture");
+            waits += mine.empty();
+            homeless += none && !mine.empty();
+            for (size_t at = 0; at < mine.size();) {
+                static constexpr size_t length[9] = {1, 6, 4, 4, 3, 3, 4, 1, 1};
+                ++seen[mine[at]];
+                at += length[mine[at]];
+            }
+        }
+        for (const int what : {2, 3, 4, 5, 6, 7, 8}) if (seen[what] < 100) return saidWhere("too few ticks of torture of a kind");
+        return waits > 300 && homeless > 300 ? true : saidWhere("too few ticks of torture of a kind");
+    }
+
+    // 004E5650 with its callees taken by recorders. 004E3E30, the handover 0049C850, 004E62D0, 004E6130, 004E6220 and the
+    // original's collection 004E59B0 run as machine code on both sides.
+    struct CaptureMemory {
+        uint8_t world[0x2F00], tiles[16 * 16 * 16], players[4][0x1200], rooms[4][0x100], kind[0x460], things[12][0x140],
+            thingKind[0x120], block[0x1C0], sound[8];
+    };
+    CaptureMemory capNow, capStart, capMine;
+    std::vector<int32_t> captureLog;
+    uint32_t capSoundAnswer = 0, capWordAnswer = 0, capRepairs = 0;
+    int32_t capTile(const void *tile) { return int32_t((static_cast<const uint8_t *>(tile) - capNow.tiles) / 16); }
+    int32_t capTag(const void *thing) { return get<uint16_t>(static_cast<const uint8_t *>(thing), 4); }
+    void __fastcall capSetOwner(void *tile, void *, uint32_t owner) { captureLog.insert(captureLog.end(), {1, capTile(tile), int32_t(owner & 0xFFFF)}); }
+    uint32_t __fastcall capWorldWord(void *world, void *) {
+        captureLog.insert(captureLog.end(), {2, world == capNow.world});
+        return 0xABCD0000u | capWordAnswer;
+    }
+    void __fastcall capTileOfMine(void *tile, void *) { captureLog.insert(captureLog.end(), {3, capTile(tile)}); }
+    void __fastcall capTileChanged(void *tile, void *) { captureLog.insert(captureLog.end(), {4, capTile(tile)}); }
+    void __fastcall capMapTile(void *map, void *, int x, int y) { captureLog.insert(captureLog.end(), {5, map == capNow.world + 0x9DA, x, y}); }
+    void __fastcall capEvent(void *world, void *, int what, uint32_t owner, const int32_t *where, uint16_t *none, uint32_t *spare) {
+        captureLog.insert(captureLog.end(), {6, world == capNow.world, what, int32_t(owner & 0xFFFF), where[0], where[1], where[2], *none,
+            spare != nullptr});
+    }
+    uint32_t __fastcall capSound(void *sound, void *, uint32_t handle, uint32_t kind, uint32_t what) {
+        captureLog.insert(captureLog.end(), {7, sound == capNow.sound, int32_t(handle), int32_t(kind), int32_t(what)});
+        return capSoundAnswer;
+    }
+    void __fastcall capDetach(void *thing, void *) { captureLog.insert(captureLog.end(), {8, capTag(thing)}); }
+    void __fastcall capNeutralNote(void *thing, void *, int a, int b, int c) { captureLog.insert(captureLog.end(), {9, capTag(thing), a, b, c}); }
+    void __fastcall capSetThingOwner(void *thing, void *, uint32_t owner) {
+        captureLog.insert(captureLog.end(), {10, capTag(thing), int32_t(owner & 0xFFFF)});
+        put<uint16_t>(static_cast<uint8_t *>(thing), 0x28, uint16_t(owner));
+    }
+    void __fastcall capPlayerNote(void *player, void *, void *thing) { captureLog.insert(captureLog.end(), {11, capTag(player), capTag(thing)}); }
+    void *__fastcall capFurnitureKind(void *world, void *, uint32_t kind) {
+        captureLog.insert(captureLog.end(), {12, world == capNow.world, int32_t(kind & 0xFF)});
+        return capNow.block;
+    }
+    void __fastcall capKindCaptured(void *room, void *) { captureLog.insert(captureLog.end(), {13, capTag(room)}); }
+    void *__fastcall capMessage(void *queue, void *, int code, uint32_t player, int kind, int room, int one) {
+        captureLog.insert(captureLog.end(), {14, queue == capNow.world + 0x2E54, code, int32_t(player & 0xFFFF), kind, room, one});
+        return nullptr;
+    }
+    void __fastcall capRoomTile(void *rooms, void *, uint32_t x, uint32_t y) {
+        captureLog.insert(captureLog.end(), {15, rooms == capNow.world + 0x9BE, int32_t(x), int32_t(y)});
+    }
+
+    constexpr uint16_t capRoomTag = 0x300, capThingTag = 0x310, capPlayerTags[4] = {1, 5, 6, 7};
+    void *capWorldTable[0x100], *capSoundTable[0x10], *capThingTable[0x10];
+
+    struct CaptureEngine {
+        uint8_t *thing(uint16_t tag) const { return at<uint8_t *>(vaSceneObjects)[tag]; }
+        uint8_t *tile(uint8_t x, uint8_t y) const {
+            return get<uint8_t *>(capNow.world, 0x9EE) + (get<int32_t>(capNow.world, 0x9E6) * y + x) * 16;
+        }
+        const uint8_t *kindOf(const uint8_t *room) const { return get<const uint8_t *>(room, 0x19); }
+        void leaveOwner(uint8_t *room) const { reinterpret_cast<void(__thiscall *)(void *)>(at<void>(0x004E3E30))(room); }
+        uint32_t sound(uint32_t handle, uint32_t kind, uint32_t what) const { return capSound(capNow.sound, nullptr, handle, kind, what); }
+        void setTileOwner(uint8_t *tile, uint32_t owner) const { capSetOwner(tile, nullptr, owner); }
+        uint16_t worldWord() const { return uint16_t(capWorldWord(capNow.world, nullptr)); }
+        void tileOfMine(uint8_t *tile) const { capTileOfMine(tile, nullptr); }
+        void tileChanged(uint8_t *tile) const { capTileChanged(tile, nullptr); }
+        void mapTile(uint8_t x, uint8_t y) const { capMapTile(capNow.world + 0x9DA, nullptr, x, y); }
+        void tileEvent(uint32_t owner, uint8_t x, uint8_t y) const {
+            const int32_t where[3] = {(int32_t(x) << 12) + 0x800, (int32_t(y) << 12) + 0x800, 0};
+            uint16_t none = 0;
+            uint32_t spare = 0;
+            capEvent(capNow.world, nullptr, 8, owner, where, &none, &spare);
+        }
+        void handOver(uint8_t *piece, uint32_t owner) const {
+            using Call = void(__thiscall *)(void *, uint32_t);
+            (*reinterpret_cast<Call **>(piece))[0x24 / 4](piece, owner);
+        }
+        void takeOut(uint8_t *room, uint8_t *piece) const {
+            reinterpret_cast<void(__thiscall *)(void *, void *)>(at<void>(0x004E62D0))(room, piece);
+        }
+        void file(uint8_t *room, uint8_t *thing) const {
+            reinterpret_cast<int(__thiscall *)(void *, void *)>(at<void>(0x004E6220))(room, thing);
+        }
+        void kindCaptured(uint8_t kind, uint8_t *room) const {
+            using Call = void(__thiscall *)(void *);
+            const Call call = get<Call>(at<uint8_t>(0x006A1E9F), kind * 41u + 0xD);
+            if (call) call(room);
+        }
+        void message(uint32_t code, uint32_t player, uint32_t kind, uint32_t room) const {
+            capMessage(capNow.world + 0x2E54, nullptr, int(code), player, int(kind), int(room), 1);
+        }
+        void roomTile(uint8_t x, uint8_t y) const { capRoomTile(capNow.world + 0x9BE, nullptr, x, y); }
+        uint16_t neutral() const { return *at<uint16_t>(vaNeutralPlayerId); }
+        void repaired(const uint8_t *, uint16_t, int) const { ++capRepairs; }
+    };
+
+    struct CaptureCase {
+        uint16_t oldOwner = 0, newOwner = 0;
+        int foreign = -1, own = -1; // things of the scene: a loose one of another player, a piece that is the new owner's
+        unsigned pieces = 0, tiles = 0;
+        uint8_t tileX[6] = {}, tileY[6] = {};
+    };
+
+    // variant 0: nothing the original could not handle and nothing it would file wrongly. 1: a loose thing of another
+    // player lies on the room. 2: a piece of the list is the new owner's.
+    CaptureCase captureScene(Rng &rng, int variant) {
+        CaptureMemory &m = capNow;
+        std::memset(&m, 0, sizeof(m));
+        auto *const table = at<uint8_t *>(vaSceneObjects);
+        for (int i = 0; i < 0x1000; ++i) table[i] = nullptr;
+        *at<uint16_t>(vaNeutralPlayerId) = capPlayerTags[0];
+        for (int i = 0; i < 4; ++i) {
+            table[capPlayerTags[i]] = m.players[i];
+            put<uint16_t>(m.players[i], 4, capPlayerTags[i]);
+            m.players[i][0x10F9] = uint8_t(rng.below(256));
+            put<uint32_t>(m.players[i], 0x14E, rng.below(100000));
+            put<uint32_t>(m.players[i], 0x152, rng.below(100000));
+        }
+        CaptureCase c;
+        c.oldOwner = capPlayerTags[rng.below(4)];
+        do c.newOwner = capPlayerTags[1 + rng.below(3)]; while (c.newOwner == c.oldOwner);
+        for (int i = 0; i < 4; ++i) {
+            put<uint16_t>(m.rooms[i], 4, uint16_t(capRoomTag + i));
+            put<const uint8_t *>(m.rooms[i], 0x19, m.kind);
+            table[capRoomTag + i] = m.rooms[i];
+        }
+        // The old owner's rooms: this one and up to two more, in any order. The new owner's: none or one.
+        const unsigned count = 1 + rng.below(3), place = rng.below(count);
+        uint16_t order[3];
+        for (unsigned i = 0, other = 1; i < count; ++i) order[i] = uint16_t(i == place ? capRoomTag : capRoomTag + other++);
+        put<uint16_t>(table[c.oldOwner], 0x36, order[0]);
+        for (unsigned i = 0; i < count; ++i) {
+            uint8_t *const room = table[order[i]];
+            put<uint16_t>(room, 6, i ? order[i - 1] : uint16_t(0));
+            put<uint16_t>(room, 8, i + 1 < count ? order[i + 1] : uint16_t(0));
+            put<uint16_t>(room, 0x1D, c.oldOwner);
+        }
+        if (rng.chance(50)) {
+            put<uint16_t>(table[c.newOwner], 0x36, uint16_t(capRoomTag + 3));
+            put<uint16_t>(m.rooms[3], 0x1D, c.newOwner);
+        }
+        uint8_t *const room = m.rooms[0];
+        static constexpr uint8_t odd[6] = {0, 8, 0x11, 0x16, 0x1B, 0x1C};
+        room[0x18] = rng.chance(30) ? odd[rng.below(6)] : uint8_t(1 + rng.below(0x1A));
+        put<uint32_t>(room, 0x14, rng.next32());
+        put<uint16_t>(room, 0xA7, uint16_t(rng.below(65536)));
+        put<uint16_t>(room, 0x6B, uint16_t(rng.below(200)));
+        put<uint16_t>(room, 0x6F, uint16_t(rng.below(200)));
+        put<uint16_t>(m.kind, 0x43F, uint16_t(rng.below(rng.chance(20) ? 65536 : 400)));
+        put<uint32_t>(m.kind, 0x449, rng.next32());
+        m.kind[0x44E] = uint8_t(rng.below(256));
+        capWordAnswer = rng.below(0x1000);
+        capSoundAnswer = rng.next32();
+        for (int i = 0; i < 256; ++i) put<uint16_t>(m.tiles + i * 16, 8, uint16_t(rng.below(65536)));
+        c.tiles = 1 + rng.below(6);
+        for (unsigned i = 0; i < c.tiles;) {
+            const uint8_t x = uint8_t(1 + rng.below(15)), y = uint8_t(rng.below(16));
+            bool taken = false;
+            for (unsigned k = 0; k < i; ++k) taken = taken || (c.tileX[k] == x && c.tileY[k] == y);
+            if (taken) continue;
+            c.tileX[i] = x;
+            c.tileY[i++] = y;
+        }
+        const auto tileOf = [&](unsigned i) { return m.tiles + (16 * c.tileY[i] + c.tileX[i]) * 16; };
+        room[0x2D] = c.tileX[0];
+        room[0x2E] = c.tileY[0];
+        for (unsigned i = 0; i < c.tiles; ++i) {
+            tileOf(i)[4] = i + 1 < c.tiles ? c.tileX[i + 1] : uint8_t(0);
+            tileOf(i)[5] = i + 1 < c.tiles ? c.tileY[i + 1] : uint8_t(0);
+            if (rng.chance(40)) put<uint16_t>(tileOf(i), 8, uint16_t((get<uint16_t>(tileOf(i), 8) & 0xF000) | capWordAnswer));
+        }
+        unsigned made = 0;
+        const auto make = [&](uint16_t owner, uint32_t kind, uint32_t mark, uint16_t ofRoom) {
+            uint8_t *const thing = m.things[made];
+            put<void *>(thing, 0, capThingTable);
+            put<uint16_t>(thing, 4, uint16_t(capThingTag + made));
+            table[capThingTag + made++] = thing;
+            put<uint32_t>(thing, 0x12, kind);
+            put<uint16_t>(thing, 0x28, owner);
+            thing[0x12C] = uint8_t(1 + rng.below(8));
+            put<const uint8_t *>(thing, 0x12D, m.thingKind);
+            put<uint32_t>(thing, 0x133, mark);
+            put<uint16_t>(thing, 0x138, ofRoom);
+            return thing;
+        };
+        const auto onTile = [&](uint8_t *thing, unsigned i) {
+            put<uint16_t>(thing, 0xC, get<uint16_t>(tileOf(i), 0));
+            put<uint16_t>(tileOf(i), 0, get<uint16_t>(thing, 4));
+        };
+        const auto another = [&] {
+            uint16_t owner;
+            do owner = capPlayerTags[rng.below(4)]; while (owner == c.newOwner);
+            return owner;
+        };
+        c.pieces = rng.below(5);
+        if (variant == 2 && !c.pieces) c.pieces = 1;
+        const int ownAt = variant == 2 ? int(rng.below(c.pieces)) : -1;
+        uint8_t *list[4] = {};
+        for (unsigned i = 0; i < c.pieces; ++i) {
+            if (int(i) == ownAt) c.own = int(made);
+            list[i] = make(int(i) == ownAt ? c.newOwner : another(), 2, 1 + rng.below(1000), capRoomTag);
+            if (rng.chance(60)) onTile(list[i], rng.below(c.tiles));
+        }
+        for (unsigned i = 0; i < c.pieces; ++i) {
+            put<uint16_t>(list[i], 0x128, i ? get<uint16_t>(list[i - 1], 4) : uint16_t(0));
+            put<uint16_t>(list[i], 0x12A, i + 1 < c.pieces ? get<uint16_t>(list[i + 1], 4) : uint16_t(0));
+        }
+        if (c.pieces) put<uint16_t>(room, 0xE, get<uint16_t>(list[0], 4));
+        unsigned loose = rng.below(5);
+        if (variant == 1 && !loose) loose = 1;
+        const int foreignAt = variant == 1 ? int(rng.below(loose)) : -1;
+        for (unsigned i = 0; i < loose; ++i) {
+            uint32_t kind = rng.chance(80) ? 2 : rng.chance(50) ? 1 : 3, mark = rng.chance(75) ? 1 + rng.below(1000) : 0;
+            uint16_t ofRoom = rng.chance(70) ? uint16_t(0) : uint16_t(capRoomTag + rng.below(2));
+            uint16_t owner = kind == 2 && mark && !ofRoom ? c.newOwner : capPlayerTags[rng.below(4)];
+            if (int(i) == foreignAt) {
+                kind = 2;
+                mark = 1 + rng.below(1000);
+                ofRoom = 0;
+                owner = another();
+                c.foreign = int(made);
+            }
+            onTile(make(owner, kind, mark, ofRoom), rng.below(c.tiles));
+        }
+        put<void *>(m.world, 0, capWorldTable);
+        put<int32_t>(m.world, 0x9E6, 16);
+        put<uint8_t *>(m.world, 0x9EE, m.tiles);
+        put<void *>(m.sound, 0, capSoundTable);
+        *at<uint32_t>(0x006ED484) = uint32_t(reinterpret_cast<uintptr_t>(m.world));
+        *at<uint32_t>(0x0075B468) = uint32_t(reinterpret_cast<uintptr_t>(m.sound));
+        for (uint8_t &value : m.block) value = uint8_t(rng.below(256));
+        put<uint32_t>(m.block, 0x17B, rng.chance(50) ? get<uint32_t>(m.block, 0x17B) | 0x20000000u : get<uint32_t>(m.block, 0x17B) & ~0x20000000u);
+        m.thingKind[0x114] = uint8_t(rng.below(8));
+        for (uint32_t kind = 1; kind <= 0x1A; ++kind)
+            put<void *>(at<uint8_t>(0x006A1E9F), kind * 41u + 0xD, rng.chance(70) ? reinterpret_cast<void *>(&capKindCaptured) : nullptr);
+        return c;
+    }
+
+    bool captureMatches() {
+        struct Entry { uint32_t address; void *target; };
+        const Entry entries[] = {{0x004559D0, reinterpret_cast<void *>(&capSetOwner)}, {0x00454B80, reinterpret_cast<void *>(&capTileOfMine)},
+            {0x00455030, reinterpret_cast<void *>(&capTileChanged)}, {0x00451C60, reinterpret_cast<void *>(&capMapTile)},
+            {0x004C4600, reinterpret_cast<void *>(&capMessage)}, {0x004EDC10, reinterpret_cast<void *>(&capRoomTile)},
+            {0x004B4D40, reinterpret_cast<void *>(&capDetach)}, {0x004B4C30, reinterpret_cast<void *>(&capSetThingOwner)},
+            {0x004A3F50, reinterpret_cast<void *>(&capNeutralNote)}, {0x004BFFD0, reinterpret_cast<void *>(&capPlayerNote)}};
+        std::vector<Kept> kept;
+        kept.reserve(20);
+        for (const auto &entry : entries) kept.emplace_back(entry.address, entry.address + 6);
+        kept.emplace_back(0x006EE540, 0x006F2540); // the things
+        kept.emplace_back(0x006F2548, 0x006F254A); // the neutral player
+        kept.emplace_back(0x006ED484, 0x006ED488); // the world
+        kept.emplace_back(0x0075B468, 0x0075B46C); // the sound
+        kept.emplace_back(0x006A1E9F, 0x006A1E9F + 27 * 41 + 0x11); // the room types
+        for (const auto &entry : entries) {
+            hook(entry.address, entry.target);
+            hooked.pop_back();
+        }
+        capWorldTable[0x264 / 4] = reinterpret_cast<void *>(&capWorldWord);
+        capWorldTable[0x38C / 4] = reinterpret_cast<void *>(&capEvent);
+        capWorldTable[0x70 / 4] = reinterpret_cast<void *>(&capFurnitureKind);
+        capSoundTable[0x24 / 4] = reinterpret_cast<void *>(&capSound);
+        capThingTable[0x24 / 4] = at<void>(0x0049C850);
+        const auto original = reinterpret_cast<char(__thiscall *)(void *, uint32_t)>(at<void>(0x004E5650));
+        Rng rng{0x4E5650};
+        unsigned seen[3] = {}, handed = 0, filed = 0, neutralPieces = 0, mineTiles = 0, called = 0, uncounted = 0, fromNeutral = 0,
+                 wrongly = 0, refiled = 0, loose = 0;
+        for (int i = 0; i < 9000; ++i) {
+            const int variant = i % 3;
+            const CaptureCase c = captureScene(rng, variant);
+            capStart = capNow;
+            uint8_t *const room = capNow.rooms[0];
+            captureLog.clear();
+            capRepairs = 0;
+            CaptureEngine engine;
+            aao::guards::captureRoom(engine, room, c.newOwner);
+            const auto mine = captureLog;
+            const uint32_t repairs = capRepairs;
+            capMine = capNow;
+            capNow = capStart;
+            if (variant == 1) { // what the original does with the scene as it is: it files the other player's thing
+                captureLog.clear();
+                original(room, c.newOwner);
+                wrongly += get<uint16_t>(capNow.things[c.foreign], 0x138) == capRoomTag;
+                capNow = capStart;
+                put<uint32_t>(capNow.things[c.foreign], 0x12, 3); // for the comparison: no furniture
+            }
+            if (variant == 2) { // the same scene with the new owner's piece beside the list, as the handover leaves a piece
+                uint8_t *const own = capNow.things[c.own];
+                const uint16_t before = get<uint16_t>(own, 0x128), after = get<uint16_t>(own, 0x12A);
+                auto *const table = at<uint8_t *>(vaSceneObjects);
+                if (before) put<uint16_t>(table[before], 0x12A, after); else put<uint16_t>(room, 0xE, after);
+                if (after) put<uint16_t>(table[after], 0x128, before);
+                put<uint16_t>(own, 0x128, 0);
+                put<uint16_t>(own, 0x12A, 0);
+                put<uint16_t>(own, 0x138, 0);
+            }
+            captureLog.clear();
+            original(room, c.newOwner);
+            if (variant == 1) put<uint32_t>(capNow.things[c.foreign], 0x12, 2);
+            if (mine != captureLog) return saidWhere(variant == 0 ? "the calls of a capture" : variant == 1 ?
+                "the calls of a capture with another player's thing on the room" : "the calls of a capture with a piece of the new owner");
+            if (std::memcmp(&capMine, &capNow, sizeof(capNow))) return saidWhere(variant == 0 ? "a capture" : variant == 1 ?
+                "a capture with another player's thing on the room" : "a capture with a piece of the new owner");
+            if (repairs != (variant == 2 ? 1u : 0u)) return saidWhere("the count of pieces a capture took out itself");
+            if (variant == 1 && std::memcmp(capMine.things[c.foreign], capStart.things[c.foreign], sizeof(capStart.things[0])))
+                return saidWhere("another player's thing after a capture");
+            if (variant == 2) {
+                const uint8_t *const own = capMine.things[c.own];
+                if (get<uint16_t>(own, 0x28) != c.newOwner) return saidWhere("the owner of the new owner's piece");
+                refiled += get<uint16_t>(own, 0x138) == capRoomTag;
+                loose += get<uint16_t>(own, 0x138) == 0;
+            }
+            ++seen[variant];
+            for (size_t at = 0; at < mine.size();) {
+                static constexpr size_t length[16] = {1, 3, 2, 2, 2, 4, 9, 5, 2, 5, 3, 3, 3, 2, 7, 4};
+                const int32_t what = mine[at];
+                handed += what == 10;
+                filed += what == 12;
+                neutralPieces += what == 9;
+                mineTiles += what == 3;
+                called += what == 13;
+                fromNeutral += what == 14 && mine[at + 2] == 0x21;
+                at += length[what];
+            }
+            const uint8_t kind = capMine.rooms[0][0x18];
+            uncounted += kind == 8 || kind == 0x11 || kind == 0x16;
+        }
+        // Lists the original cannot leave and no scene above has: the capture ends, and the room is the new owner's.
+        unsigned ended = 0;
+        for (int i = 0; i < 600; ++i) {
+            const CaptureCase c = captureScene(rng, 2);
+            uint8_t *const room = capNow.rooms[0], *const own = capNow.things[c.own];
+            auto *const table = at<uint8_t *>(vaSceneObjects);
+            switch (i % 4) {
+            case 0: put<uint16_t>(own, 0x138, uint16_t(capRoomTag + 1)); break;      // it names another room
+            case 1: put<uint16_t>(own, 0x12A, get<uint16_t>(own, 4)); break;          // it follows itself
+            case 2: put<uint16_t>(room, 0xE, 0xF00); break;                           // the list names nothing
+            default: put<uint16_t>(table[get<uint16_t>(room, 0xE)], 0x128, get<uint16_t>(own, 4)); break; // a first piece with one before it
+            }
+            captureLog.clear();
+            capRepairs = 0;
+            CaptureEngine engine;
+            aao::guards::captureRoom(engine, room, c.newOwner);
+            if (get<uint16_t>(room, 0x1D) != c.newOwner || captureLog.empty() || captureLog.back() != c.tileY[c.tiles - 1])
+                return saidWhere("a capture with a broken list");
+            ended += capRepairs != 0;
+        }
+        const bool enough = seen[0] > 2500 && seen[1] > 2500 && seen[2] > 2500 && handed > 5000 && filed > 3000 && neutralPieces > 800 &&
+            mineTiles > 3000 && called > 3000 && uncounted > 300 && fromNeutral > 800 && wrongly == seen[1] && refiled > 800 &&
+            loose > 500 && ended > 300;
+        return enough ? true : saidWhere("too few captures of a kind");
+    }
+
     bool pinnedData() {
         static const uint8_t neighbours[27] = {0x00, 0x05, 0x04, 0x00, 0x02, 0x00, 0x02, 0x05, 0x00, 0x00, 0x05, 0x07,
             0x0B, 0x0C, 0x0C, 0x01, 0x0B, 0, 0, 0, 0, 0, 0, 0, 0x40, 0x33, 0x6A};
@@ -2662,6 +3789,7 @@ namespace {
         Plot held;
 
         void reset() { // the scripted answers of a case survive
+            trainingGates.clear();
             const bool route = objectiveRouteAnswer, stalled = stalledAnswer;
             const Objective kind = objectiveKindAnswer;
             const unsigned stage = stageRoomAnswer;
@@ -2699,6 +3827,12 @@ namespace {
         void trainingChoice(dk2::MyComputerPlayer &, uint16_t creature, Training where, bool dropped) override {
             training.push_back({creature, where, dropped});
         }
+        struct GateNote { uint16_t creature; uint8_t type; aao::work::Gate gate; };
+        std::vector<GateNote> trainingGates;
+        void trainingGate(dk2::MyComputerPlayer &, uint16_t creature, uint8_t type, aao::work::Gate gate) override {
+            trainingGates.push_back({creature, type, gate});
+        }
+        void impSent(dk2::MyComputerPlayer &, uint16_t, uint16_t, int, int) override {}
 
         // The scattered gold and the expansion step.
         struct Connection { unsigned x, y, earth; };
@@ -2715,11 +3849,21 @@ namespace {
         bool objectiveFailed(dk2::MyComputerPlayer &, Objective, unsigned x, unsigned y, unsigned) override {
             return failedSite(x, y);
         }
+        unsigned forgotten = 0; // claim_land: the ground has changed
+        std::vector<uint8_t> openedTiles; // the tiles whose failures the last such call forgot, and the map's width
+        unsigned openedWidth = 0;
+        void forgetFailuresAt(dk2::MyComputerPlayer &, const uint8_t *opened, unsigned width, unsigned height) override {
+            ++forgotten;
+            openedTiles.assign(opened, opened + size_t(width) * height);
+            openedWidth = width;
+        }
         unsigned ineligible = 0;
         struct Started { Objective kind; unsigned x, y; };
         std::vector<Started> started;
-        void objectiveIneligible(dk2::MyComputerPlayer &, Objective, unsigned, unsigned, Ineligible) override {
+        Ineligible lastIneligible = Ineligible::OutOfRange;
+        void objectiveIneligible(dk2::MyComputerPlayer &, Objective, unsigned, unsigned, Ineligible why) override {
             ++ineligible;
+            lastIneligible = why;
         }
         void objectiveStarted(dk2::MyComputerPlayer &, Objective kind, unsigned x, unsigned y, unsigned) override {
             started.push_back({kind, x, y});
@@ -2966,6 +4110,11 @@ namespace {
     void policyViolation(PolicyProperty &property, uint64_t index, const char *what) {
         ++property.violations;
         if (property.violations <= 3) std::printf("POLICY PROPERTY VIOLATION in %s, case %llu: %s\n", property.name, index, what);
+        if (stopAtFirstDifference) {
+            std::printf("native AI equivalence: failed (stopped at the first violation)\n");
+            std::fflush(stdout);
+            ExitProcess(1);
+        }
     }
 
     size_t arenaOffset(const void *address) {
@@ -3382,16 +4531,326 @@ namespace {
             policyViolation(property, property.cases, "the remembered plot is not the stopped one");
     }
 
+    // Diagnostics only (work_facts.h): the training moves name every fighter of a review exactly once, in the order of the
+    // keeper's list, with the test that stopped it. Naming them changes nothing: a run whose memory only listens (no
+    // policy on) is the native run, call for call. A fighter named as sent is one the hand dropped, and no other was; one
+    // named as not reached comes after the budget was gone. With the Combat Pit first in half the cases.
+    uint64_t gateSeen[aao::work::gates]{};
+    void trainingGatesProperty(PolicyProperty &property, Rng &rng) {
+        using aao::work::Gate;
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        for (uint8_t *creature : ownCreatures()) {
+            if (modelWorker(creature) || !rng.chance(65)) continue;
+            makeLiftable(rng, creature);
+            if (rng.chance(50)) put<int32_t>(creature, 0x3FF, 0);
+        }
+        if (rng.chance(70)) arena.player[0x1BF] = 0;
+        std::vector<std::pair<uint16_t, uint8_t>> fighters;
+        std::vector<uint32_t> stateBefore;
+        for (uint8_t *creature : ownCreatures()) {
+            if (modelWorker(creature)) continue;
+            const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+            fighters.push_back({model::tag(thing), uint8_t(thing.typeId)});
+            stateBefore.push_back(model::stateId(thing));
+        }
+        // The level below which the original trains in the Training Room (image byte 006F28FC): with it at 4 in every other
+        // case the low fighters take the policy's way to the Combat Pit (combatPitFirstMove) and not the original one.
+        uint8_t &roomLimit = *at<uint8_t>(0x006F28FC);
+        const struct LimitBack {
+            uint8_t &limit, was;
+            ~LimitBack() { limit = was; }
+        } limitBack{roomLimit, roomLimit};
+        if (property.cases % 2) roomLimit = 4;
+        std::memcpy(&initial, &arena, sizeof(arena));
+        aao::recon::Use native, enhanced;
+        native.trainingMoves = enhanced.trainingMoves = true;
+        const bool pitFirst = rng.chance(50);
+        native.combatPitFirst = enhanced.combatPitFirst = pitFirst;
+        enhanced.memory = &testMemory;
+        const PolicyRun run = runBoth(Mode::TrainingMoves, arguments, native, enhanced);
+        ++property.cases;
+        if (run.result != run.nativeResult || trace != originalTrace || std::memcmp(&afterOriginal, &arena, sizeof(arena)))
+            policyViolation(property, property.cases, "naming the gates changed the training moves");
+        const auto &notes = testMemory.trainingGates;
+        if (uint8_t(arguments.actionsLeft) == 0 && notes.empty()) return;
+        if (notes.size() != fighters.size()) {
+            policyViolation(property, property.cases, "a fighter of the review was not named once");
+            return;
+        }
+        ++property.fired;
+        bool gone = false;
+        unsigned sent = 0;
+        for (size_t i = 0; i < notes.size(); ++i) {
+            if (notes[i].creature != fighters[i].first || notes[i].type != fighters[i].second)
+                policyViolation(property, property.cases, "the gates are not in the order of the keeper's list");
+            ++gateSeen[unsigned(notes[i].gate)];
+            if (notes[i].gate == Gate::None) policyViolation(property, property.cases, "a fighter without a gate");
+            if (gone && notes[i].gate != Gate::NotReached)
+                policyViolation(property, property.cases, "a fighter was reviewed after the budget was gone");
+            gone = gone || notes[i].gate == Gate::NotReached;
+            const bool isSent = notes[i].gate == Gate::SentToPit || notes[i].gate == Gate::SentToRoom;
+            sent += isSent;
+            const auto &after = *model::creature(notes[i].creature);
+            if (isSent != (stateBefore[i] != model::stateDropped && model::stateId(after) == model::stateDropped))
+                policyViolation(property, property.cases, "the gate does not say whether the hand moved the fighter");
+        }
+        if (gone && run.result != 0) policyViolation(property, property.cases, "a fighter was not reached with actions left");
+        if (pitFirst && uint8_t(uint8_t(arguments.actionsLeft) - uint8_t(run.result)) != sent)
+            policyViolation(property, property.cases, "the fighters sent are not the actions spent");
+    }
+
+    // [training] return_health_percent, redrop_ticks: the review with the rule stops and sends the same fighters as the
+    // review without it does when the healthy fighters whose last drop is longer ago than redrop_ticks are given a drop
+    // longer ago than the native 300 ticks. With a percentage of 0 nothing changes.
+    uint64_t returnSooner = 0, returnUnhealthy = 0, returnTooSoon = 0, returnOff = 0;
+    void returnHealthProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        arena.script.refuseDensity = 0;
+        aao::recon::Use rule = reconstructedUse();
+        rule.trainingMoves = true;
+        rule.combatPitFirst = rng.chance(60);
+        rule.memory = &testMemory;
+        rule.trainingReturnHealth = rng.chance(90) ? 1 + rng.below(100) : 0;
+        rule.trainingRedropTicks = rng.below(200);
+        aao::recon::Use plain = rule;
+        plain.trainingReturnHealth = 0;
+        put<uint32_t>(arena.clock, 4, 5000 + rng.below(100000));
+        arena.player[0x1BF] = 0;
+        std::vector<uint8_t *> sooner;
+        for (uint8_t *creature : ownCreatures()) {
+            if (modelWorker(creature)) continue;
+            makeLiftable(rng, creature);
+            if (rng.chance(50)) put<int32_t>(creature, 0x3FF, 0);
+            const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+            const int32_t full = model::fullHealth(thing);
+            if (full > 0) put<int32_t>(creature, 0x40, int32_t(1 + rng.below(uint32_t(full))));
+            put<uint16_t>(creature, 0x46D, uint16_t(rng.below(420)));
+            const unsigned dropped = get<uint16_t>(creature, 0x46D);
+            const bool healthy = int64_t(get<int32_t>(creature, 0x40)) * 100 >= int64_t(rule.trainingReturnHealth) * full;
+            if (dropped > 300) continue;
+            if (!rule.trainingReturnHealth) ++returnOff;
+            else if (dropped <= rule.trainingRedropTicks) ++returnTooSoon;
+            else if (!healthy) ++returnUnhealthy;
+            else sooner.push_back(creature);
+        }
+        std::memcpy(&initial, &arena, sizeof(arena));
+        const uint8_t budget = uint8_t(1 + rng.below(4));
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        testMemory.reset();
+        trace.clear();
+        const uint8_t left = uint8_t(aao::recon::trainingMoves(keeper, char(budget), rule));
+        const auto with = testMemory.trainingGates;
+        std::memcpy(&arena, &initial, sizeof(arena));
+        for (uint8_t *creature : sooner) put<uint16_t>(creature, 0x46D, 301);
+        testMemory.reset();
+        trace.clear();
+        const uint8_t plainLeft = uint8_t(aao::recon::trainingMoves(keeper, char(budget), plain));
+        const auto &without = testMemory.trainingGates;
+        ++property.cases;
+        bool same = left == plainLeft && with.size() == without.size();
+        for (size_t i = 0; same && i < with.size(); ++i)
+            same = with[i].creature == without[i].creature && with[i].gate == without[i].gate;
+        if (!same) policyViolation(property, property.cases, "the return by health is not the review with an older drop");
+        returnSooner += sooner.size();
+        if (!sooner.empty()) {
+            ++property.fired;
+            ++property.nativeOutcome;
+        }
+    }
+
+    // Diagnostics only (work_facts.h): workSupply reads what waits beside the slot. It changes no byte of the scene, asks
+    // the engine for nothing but the availability of a room (no random draw, no order), and its answers are those of a
+    // count written apart from it: the plot's open tiles of the keeper without a room, the rooms of the order (and the
+    // Combat Pit) that are missing, may be built and can be started with the gold the rest of the plot leaves.
+    uint64_t supplySeen[6]{};
+    void workSupplyProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        const bool tiles = rng.chance(60), route = !tiles && rng.chance(60);
+        prepare(tiles ? Mode::TileBuild : route ? Mode::RouteDig : Mode::Planning, rng, arguments);
+        quietStubs();
+        const unsigned tag = get<uint16_t>(arena.player, 4);
+        if (tiles && rng.chance(80)) { // a plot of the keeper's own open ground, with other tiles between
+            put<uint32_t>(arena.computer, 0, (get<uint32_t>(arena.computer, 0) & ~0x03C00000u) | 3u << 22);
+            const int width = 1 + int(rng.below(5)), height = 1 + int(rng.below(5));
+            const int x = int(rng.below(uint32_t(mapWidth))), y = int(rng.below(uint32_t(mapHeight)));
+            const bool west = rng.chance(50), north = rng.chance(50);
+            put<uint16_t>(arena.computer, 0x72, uint16_t(x));
+            put<uint16_t>(arena.computer, 0x74, uint16_t(y));
+            arena.computer[0x8F] = west ? 0xFF : 1;
+            arena.computer[0x90] = north ? 0xFF : 1;
+            arena.computer[0x92] = uint8_t(width);
+            arena.computer[0x93] = uint8_t(height);
+            for (int j = 0; j < height; ++j)
+                for (int i = 0; i < width; ++i) {
+                    const int tx = west ? x - i : x + i, ty = north ? y - j : y + j;
+                    if (!inMap(tx, ty) || !rng.chance(70)) continue;
+                    auto &tile = *reinterpret_cast<dk2::MyMapElement *>(element(tx, ty));
+                    tile._playerIdFFF = (tile._playerIdFFF & ~0xFFF) | tag;
+                    if (rng.chance(70)) tile._roomIdFFF &= ~0xFFF;
+                    if (rng.chance(30)) {
+                        put<uint16_t>(arena.computer, 0x76, uint16_t(tx));
+                        put<uint16_t>(arena.computer, 0x78, uint16_t(ty));
+                    }
+                }
+        }
+        if (route) put<uint32_t>(arena.computer, 0, (get<uint32_t>(arena.computer, 0) & ~0x03C00000u) | 7u << 22);
+        const uint32_t flags = get<uint32_t>(arena.computer, 0);
+        const unsigned phase = flags >> 22 & 0xF;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const auto terrain = [&](int x, int y) {
+            return uint32_t(reinterpret_cast<const dk2::MyTerrainDataObj *>(arena.terrain[element(x, y)[0xA] & 7])->_flags);
+        };
+        for (unsigned type = 1; type < 32; ++type)
+            put<uint16_t>(arena.roomData[type], 0x43F, uint16_t(50 + rng.below(900)));
+        put<int32_t>(arena.player, 0x7E, rng.chance(5) ? -int32_t(rng.below(50)) : int32_t(rng.below(route ? 1200 : rng.chance(50) ? 60000 : 6000)));
+        std::memcpy(&initial, &arena, sizeof(arena));
+        aao::recon::Use use = reconstructedUse();
+        use.freeRoomTiles = rng.chance(50);
+        use.initialTilesPercent = rng.chance(50) ? 100 : 10 + rng.below(90);
+        for (uint8_t &area : use.roomTargetArea) area = rng.chance(30) ? uint8_t(9 + rng.below(28)) : uint8_t(0);
+        testMemory.reset();
+        use.memory = &testMemory;
+        quietRoomData = true;
+        trace.clear();
+        const aao::recon::WorkSupply slot = aao::recon::workSupply(keeper, use, false);
+        const aao::recon::WorkSupply seen = aao::recon::workSupply(keeper, use, true);
+        ++property.cases;
+        bool asksOnly = true; // the bounds of the map (two arguments) and the availability of a room (one)
+        for (size_t i = 0; i < trace.size() && asksOnly; i += trace[i] == idBounds ? 3 : 2)
+            asksOnly = trace[i] == idBounds || trace[i] == idAvailability;
+        if (!asksOnly) policyViolation(property, property.cases, "the census asked the engine for more than availability");
+        arena.script.boundsCalls = initial.script.boundsCalls; // the test's own count of the bounds asked
+        if (std::memcmp(&initial, &arena, sizeof(arena))) {
+            static char what[96];
+            size_t at = 0;
+            while (reinterpret_cast<const uint8_t *>(&initial)[at] == reinterpret_cast<const uint8_t *>(&arena)[at]) ++at;
+            std::snprintf(what, sizeof(what), "the census changed the game's state (arena +0x%zX, script +0x%zX)", at,
+                offsetof(Arena, script));
+            policyViolation(property, property.cases, what);
+        }
+        if (slot.plotTiles || slot.rooms || slot.solid != seen.solid || slot.own != seen.own || slot.liquid != seen.liquid ||
+            slot.bridgeUnpaid != seen.bridgeUnpaid || slot.tileKnown != seen.tileKnown)
+            policyViolation(property, property.cases, "the slot's tile is not the same in both reads");
+
+        const int cx = get<uint16_t>(arena.computer, 0x76), cy = get<uint16_t>(arena.computer, 0x78);
+        const bool known = phase >= 1 && phase <= 7 && inMap(cx, cy);
+        if (seen.tileKnown != known || (known && seen.solid != ((terrain(cx, cy) & 1) != 0)))
+            policyViolation(property, property.cases, "the cursor's tile was read wrongly");
+        unsigned open = 0, missing = 0;
+        if (phase == 3)
+            for (int j = 0; j < int8_t(arena.computer[0x93]); ++j)
+                for (int i = 0; i < int8_t(arena.computer[0x92]); ++i) {
+                    const int x = int(get<uint16_t>(arena.computer, 0x72)) + (int8_t(arena.computer[0x8F]) < 0 ? -i : i);
+                    const int y = int(get<uint16_t>(arena.computer, 0x74)) + (int8_t(arena.computer[0x90]) < 0 ? -j : j);
+                    if (!inMap(x, y)) continue;
+                    const auto &tile = *reinterpret_cast<const dk2::MyMapElement *>(element(x, y));
+                    if (tile._roomIdFFF & 0xFFF) continue;
+                    ++missing;
+                    open += (tile._playerIdFFF & 0xFFF) == int(tag) && !(terrain(x, y) & (1 | 0x80 | 0x100)) && !(x == cx && y == cy);
+                }
+        if (seen.plotTiles != open) policyViolation(property, property.cases, "the plot's tiles were counted wrongly");
+        quietRoomData = false;
+        const unsigned building = phase >= 1 && phase <= 3 ? arena.computer[0x98] & 0x7F : 0;
+        const int64_t left = int64_t(get<int32_t>(arena.player, 0x7E)) - int64_t(missing) * tilePriceIn(arena, uint8_t(building));
+        uint32_t passed = building && building < 32 ? 1u << building : 0u; // the room under way and the rooms that stand
+        for (const uint8_t *const room : roomsOf(arena.player))
+            if (!(room[0x9A] & 1) && room[0x18] < 32) passed |= 1u << room[0x18];
+        unsigned payable = 0;
+        for (unsigned i = 0; i < 16 && left > 0; ++i) {
+            const unsigned type = i < 15 ? arena.computer[0x4C6 + i] : 16;
+            if (!type || type >= 32 || type == 8 || type == 0x11 || passed >> type & 1) continue;
+            passed |= 1u << type;
+            const unsigned area = use.roomTargetArea[type] ? use.roomTargetArea[type] : arena.computer[0x4BF];
+            const unsigned first = area ? std::max(1u, (area * use.initialTilesPercent + 99) / 100) : 0;
+            payable += arena.script.availability[type] == 3 && int64_t(first) * tilePriceIn(arena, uint8_t(type)) <= left;
+        }
+        if (seen.rooms != payable) policyViolation(property, property.cases, "the rooms that could be started were counted wrongly");
+        // An unpaid bridge: a route on open liquid, tiles are paid, and the bridge the route would build costs more.
+        if (seen.bridgeUnpaid) {
+            const int32_t gold = get<int32_t>(arena.player, 0x7E);
+            const bool dear = int64_t(tilePriceIn(arena, 8)) > gold || int64_t(tilePriceIn(arena, 0x11)) > gold;
+            if (phase != 7 || use.freeRoomTiles || !seen.liquid || !dear)
+                policyViolation(property, property.cases, "a bridge was called unpaid without a reason");
+        }
+        ++property.fired;
+        ++supplySeen[0];
+        supplySeen[1] += open != 0;
+        supplySeen[2] += seen.rooms != 0;
+        supplySeen[3] += seen.bridgeUnpaid;
+        supplySeen[4] += seen.liquid;
+        supplySeen[5] += open != 0 && seen.rooms != 0;
+    }
+
+    // [construction], free room tiles off, in the route dig: no bridge tile is built that the keeper cannot pay. Up to
+    // the wait the route dig is the native one (its call record a prefix whose next native entry is the free bridge); then
+    // the route waits on that tile (phase 7, the cursor on it, the budget spent) and names the wait. A route that meets no
+    // unpaid bridge is the native one.
+    uint64_t bridgeWaits[2]{}, bridgePaid = 0, bridgeEnemyLand = 0;
+    void unpaidBridgeProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::RouteDig, rng, arguments);
+        quietStubs();
+        for (const uint8_t bridge : {uint8_t(8), uint8_t(0x11)})
+            put<uint16_t>(arena.roomData[bridge], 0x43F, uint16_t(100 + rng.below(900)));
+        put<int32_t>(arena.player, 0x7E, int32_t(rng.chance(15) ? get<uint16_t>(arena.roomData[8], 0x43F)
+                                                 : rng.chance(15) ? get<uint16_t>(arena.roomData[0x11], 0x43F) : rng.below(3000)));
+        std::memcpy(&initial, &arena, sizeof(arena));
+        aao::recon::Use native = reconstructedUse(), enhanced = reconstructedUse();
+        enhanced.freeRoomTiles = false;
+        enhanced.memory = &testMemory;
+        quietRoomData = true;
+        unpaidBridgeBuilds = 0;
+        const PolicyRun run = runBoth(Mode::RouteDig, arguments, native, enhanced);
+        quietRoomData = false;
+        ++property.cases;
+        const uint64_t unpaid = unpaidBridgeBuilds; // of both runs
+        const unsigned records = testMemory.eventCount("BRIDGE_WAITS_FOR_GOLD");
+        if (!records) {
+            if (unpaid) policyViolation(property, property.cases, "an unpaid bridge was built and no wait was named");
+            if (run.result != run.nativeResult || trace != originalTrace || std::memcmp(&afterOriginal, &arena, sizeof(arena)))
+                policyViolation(property, property.cases, "no bridge was unpaid, yet the route dig differs from the native one");
+            bridgePaid += std::count(trace.begin(), trace.end(), uint32_t(idBuildRoomTile)) != 0;
+            return;
+        }
+        ++property.fired;
+        ++property.nativeOutcome;
+        size_t same = 0;
+        while (same < trace.size() && same < originalTrace.size() && trace[same] == originalTrace[same]) ++same;
+        if (same >= originalTrace.size() || originalTrace[same] != idBuildRoomTile)
+            policyViolation(property, property.cases, "the wait is not where the native route dig builds a free bridge");
+        const bool stone = testMemory.eventCount("BRIDGE_WAITS_FOR_GOLD", "room=17 ") != 0;
+        ++bridgeWaits[stone];
+        if (tilePriceIn(arena, stone ? 0x11 : 8) <= moneyIn(arena))
+            policyViolation(property, property.cases, "the route waited for a bridge the keeper can pay");
+        // While it waits, an attack route still asks the enemy land test at every pass, and that may end it.
+        const bool enemyLand = (get<uint32_t>(initial.computer, 0x4BA) & 0xF) && !(get<uint32_t>(arena.computer, 0x4BA) & 0xF);
+        if (!enemyLand && (run.result != 0 || phaseOf(get<uint32_t>(arena.computer, 0)) != 7))
+            policyViolation(property, property.cases, "the waiting route ended");
+        bridgeEnemyLand += enemyLand;
+        // From the free bridge on nothing is built, so the cursor stays on the tile the native record names.
+        if (same + 3 < originalTrace.size() && (originalTrace[same + 2] != get<uint16_t>(arena.computer, 0x76) ||
+                                                originalTrace[same + 3] != get<uint16_t>(arena.computer, 0x78)))
+            policyViolation(property, property.cases, "the waiting route's cursor left the bridge's tile");
+    }
+
     // [construction], the initial share: the price test asks ceil(size x 50 %) tiles (at least one). A room the share
     // admits and the full price would not is recorded with prices the keeper's gold lies between; when nothing is
     // admitted that way, planning is the native planning.
+    uint64_t shareByTiles = 0;
     void initialShareProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::Planning, rng, arguments);
         quietStubs();
         std::memcpy(&initial, &arena, sizeof(arena));
         aao::recon::Use native = reconstructedUse(), enhanced = reconstructedUse();
-        enhanced.initialTilesPercent = 50;
+        // [construction] start_tiles: a number of tiles in place of the share, whatever the share.
+        enhanced.startTiles = rng.chance(40) ? 1 + rng.below(3) : 0;
+        enhanced.initialTilesPercent = enhanced.startTiles && rng.chance(50) ? 100 : 50;
         enhanced.memory = &testMemory;
         const PolicyRun run = runBoth(Mode::Planning, arguments, native, enhanced);
         ++property.cases;
@@ -3403,7 +4862,9 @@ namespace {
         ++property.fired;
         ++property.nativeOutcome;
         const uint32_t size = initial.computer[0x4BF];
-        const uint32_t tiles = size ? std::max(1u, (size * 50 + 99) / 100) : 0;
+        const uint32_t tiles = enhanced.startTiles ? std::min(enhanced.startTiles, size)
+            : size ? std::max(1u, (size * 50 + 99) / 100) : 0;
+        shareByTiles += enhanced.startTiles != 0;
         const uint32_t money = moneyIn(initial);
         if (testMemory.admitted != 1 || testMemory.admittedTiles != tiles ||
             testMemory.admittedInitial != testMemory.admittedFull / std::max(1u, size) * tiles ||
@@ -3524,6 +4985,9 @@ namespace {
         return std::find(slabs.begin(), slabs.end(), slab) != slabs.end();
     }
 
+    uint64_t trainingFreeAttempts = 0; // calls whose unsuccessful attempts cost the native policy actions
+    uint64_t trainingCaptives = 0;     // fighters in another player's Prison: neither handled nor moved, and no action spent
+    uint64_t trainingAtLevel = 0;      // cases with a Pit and a fighter that has reached the training level
     void combatPitFirstProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -3554,7 +5018,23 @@ namespace {
             else if (!retreating.empty() && rng.chance(10))
                 put<uint32_t>(creature, 0x25E, retreating[rng.below(uint32_t(retreating.size()))]);
         }
+        bool captives = false;
+        for (uint8_t *creature : ownCreatures()) {
+            const bool captive = !modelWorker(creature) && rng.chance(8);
+            put<uint16_t>(creature, 0x3CB, captive ? enemyId : rng.chance(20) ? ownId : uint16_t(0)); // its own: the Pit's mark
+            captives |= captive;
+            trainingCaptives += captive;
+        }
         if (rng.chance(70)) arena.player[0x1BF] = 0;
+        // Mostly a training level above every fighter; else some have reached it and are not carried into the Pit.
+        const uint32_t skill = rng.chance(75) ? 11 + rng.below(5) : 1 + rng.below(10);
+        // The branch has the fighters below the level the Training Room trains to (006F28FC); natively the others spar anyway.
+        struct LimitGuard {
+            uint8_t &limit, was;
+            ~LimitGuard() { limit = was; }
+        } limitGuard{*at<uint8_t>(0x006F28FC), *at<uint8_t>(0x006F28FC)};
+        if (rng.chance(80)) limitGuard.limit = uint8_t(4 + rng.below(8));
+        put<uint32_t>(arena.computer, 0x4B2, (get<uint32_t>(arena.computer, 0x4B2) & ~(0xFu << 19)) | skill << 19);
         // At most one Combat Pit and one Training Room (the others become Lairs), so the room of a drop is known.
         uint8_t *pit = nullptr, *trainingRoom = nullptr;
         const auto &player = *reinterpret_cast<const dk2::CPlayer *>(arena.player);
@@ -3608,15 +5088,40 @@ namespace {
                     break;
                 }
             }
+        // An action is spent for every fighter the hand has moved and for nothing else (natively for every attempt).
+        const auto movedIn = [&](const Arena &after) {
+            uint32_t count = 0;
+            for (const auto &entry : before)
+                count += entry.state != model::stateDropped &&
+                    get<uint32_t>(after.creatures[slotIndex(arena.creatures, entry.creature)], 0x25E) == model::stateDropped;
+            return count;
+        };
+        const uint32_t spent = uint8_t(uint8_t(arguments.actionsLeft) - uint8_t(run.result)), moved = movedIn(arena);
+        const uint32_t nativeSpent = uint8_t(uint8_t(arguments.actionsLeft) - uint8_t(run.nativeResult));
+        const bool nativeWasted = nativeSpent != movedIn(afterOriginal);
+        for (const auto &entry : before) {
+            if (modelWorker(entry.creature) || get<uint16_t>(initial.creatures[slotIndex(arena.creatures, entry.creature)], 0x3CB) != enemyId) continue;
+            const uint16_t tag = get<uint16_t>(entry.creature, 4);
+            bool handled = entry.state != model::stateDropped && get<uint32_t>(entry.creature, 0x25E) == model::stateDropped;
+            for (const auto &record : testMemory.training) handled |= record.creature == tag;
+            if (handled) policyViolation(property, property.cases, "a fighter in another player's Prison was handled");
+        }
+        if (spent != moved)
+            policyViolation(property, property.cases, "the actions spent are not the fighters moved");
+        trainingFreeAttempts += nativeWasted && spent < nativeSpent;
         if (!pitAvailable) {
-            if (!testMemory.training.empty() || run.result != run.nativeResult || !sameArena(afterOriginal, arena, {}))
+            if (!testMemory.training.empty())
+                policyViolation(property, property.cases, "the branch handled a fighter without an available Combat Pit");
+            if (!nativeWasted && !captives && (run.result != run.nativeResult || !sameArena(afterOriginal, arena, {})))
                 policyViolation(property, property.cases, "without an available Combat Pit the outcome is not the native one");
             return;
         }
-        const uint32_t spent = uint8_t(uint8_t(arguments.actionsLeft) - uint8_t(run.result));
-        if (spent < testMemory.training.size())
-            policyViolation(property, property.cases, "a fighter the branch handled cost no action");
         bool fired = false;
+        for (const auto &entry : before)
+            if (!modelWorker(entry.creature) && entry.creature[0x403] >= skill) {
+                ++trainingAtLevel;
+                break;
+            }
         for (const auto &record : testMemory.training) {
             const Before *entry = nullptr;
             for (const auto &candidate : before)
@@ -3628,6 +5133,10 @@ namespace {
             using Training = aao::recon::Memory::Training;
             if (entry->group == 0x10 || entry->group == 0xD)
                 policyViolation(property, property.cases, "a fighter already in the Combat Pit or Training Room was handled");
+            if (entry->creature[0x403] >= skill) {
+                policyViolation(property, property.cases, "a fighter that has reached the training level was handled by the branch");
+                continue;
+            }
             const bool pitPlace = !entry->wounded && !pitSlabs.empty();
             const Training expected = entry->wounded ? Training::RoomWounded
                 : pitSlabs.empty() ? Training::RoomPitFull : Training::CombatPit;
@@ -5030,8 +6539,10 @@ namespace {
     //   - The rule is the Portal objective's alone: with gems as the only objective (a third of the cases, heroes beside
     //     the gems) the step is the same with and without it and reports no guard.
     uint64_t guardedOtherObjective = 0; // guarded_objective: a gem seam with guards and no ready army was seen
-    struct GuardCount { unsigned guards = 0, liquid = 0, firing = 0, passed = 0, reached = 0; };
+    struct GuardCount { unsigned guards = 0, liquid = 0, firing = 0, passed = 0, reached = 0; uint64_t strength = 0; };
     GuardCount referenceGuards(int targetX, int targetY, int reach); // defined beside referenceSight below
+    void sceneStrengths(Rng &rng);
+    uint32_t standingReference(const uint8_t *creature); // defined with the scenes of [attack.force]
     void sceneThreatTables(); // the world's shot and creature spell tables (spell 1: a ranged attack of 5 tiles)
     void sceneAlliances(bool hero);     // defined with the scenes of the engine properties below
     uint16_t sceneOwner(int x, int y);
@@ -6117,6 +7628,7 @@ namespace {
     // reaches and one on the tile behind it.
     bool doorDefenceEdge = false;
     uint64_t breachEdgeStarts = 0, breachPitSent = 0, breachPitDefends = 0, breachPitStarts = 0;
+    uint64_t breachKeptSeen[3] = {}, armyKeptSeen = 0;
     uint64_t breachFullShort = 0, breachMilitaryPassed = 0, breachResumed = 0;
     void doorBreachProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
@@ -6226,6 +7738,35 @@ namespace {
         boundsLimit = 0xFFFFFFFFu;
         logActions = true;
         ++property.cases;
+        // A creature of the Temple's in one case of four (no draw: the scenes stay): the offering under way; or, with exchanges
+        // before training, every creature of a type an exchange waits for; or the same while the army stands at home, when
+        // whoever can fight is taken.
+        const unsigned keptMode = property.cases % 4 ? 0 : 1 + property.cases / 4 % 3;
+        uint16_t keptTag = 0;
+        unsigned keptType = 0;
+        if (keptMode) {
+            const auto own = ownCreatures();
+            uint8_t *const one = own.empty() ? nullptr : own[property.cases / 12 % own.size()];
+            use.sacrifice = true;
+            use.hard.exchangesFirst = true;
+            if (one && keptMode == 1) {
+                keptTag = get<uint16_t>(one, 4);
+                testMemory.developmentMemory.sacrifice.active = true;
+                testMemory.developmentMemory.sacrifice.tag = keptTag;
+            } else if (one) {
+                // The scene's creatures have any byte as their type; an exchange knows types 1 to 63.
+                keptType = 1 + property.cases / 12 % 60;
+                reinterpret_cast<dk2::CCreature *>(one)->typeId = decltype(reinterpret_cast<dk2::CCreature *>(one)->typeId)(keptType);
+                use.hard.exchangeReserve = 200;
+                use.expelCheckTicks = 1000000;
+                use.sacrificeMaxLevel = 10;
+                use.templeExchange = uint64_t(1) << keptType;
+                use.templeMaximum[keptType] = 0;
+                testMemory.developmentMemory.sacrifice.awaited = uint64_t(1) << keptType;
+                testMemory.developmentMemory.sacrifice.awaitedTick = tick;
+                testMemory.armyMemory.home = keptMode == 3;
+            }
+        }
         // The defence, computed here: the second keeper's creatures on the tiles a walk of defence_steps from the door
         // reaches over ground that is not solid, not lava and not the keeper's.
         unsigned pitDefenders = 0;
@@ -6368,6 +7909,13 @@ namespace {
                         const auto &creature = *reinterpret_cast<const dk2::CCreature *>(was);
                         breachSparringSent += modelFights(was);
                         breachPitSent += modelOwnPitWord(was);
+                        {
+                            const bool kept = keptTag ? get<uint16_t>(was, 4) == keptTag
+                                : keptType && creature.typeId == keptType && model::level(creature) <= 10;
+                            if (kept && keptMode != 3)
+                                policyViolation(property, property.cases, "a creature kept for its exchange was sent to a door");
+                            if (keptMode && (keptTag || keptType)) breachKeptSeen[keptMode - 1] += keptMode == 3 ? kept : 1;
+                        }
                         // A creature that answers a standing Call to Arms is no fighter of a breach.
                         breachDropsUnderCall += callStood;
                         if (callStood && (get<uint32_t>(was, 0x3E6) & 0x100000u))
@@ -6903,9 +8451,11 @@ namespace {
                     const unsigned liquids = (flags & 0x10 ? 1u : 0u) | (flags & 0x20 ? 2u : 0u) | liquidAt(tx, ty);
                     if (walkOf(liquids)[tile] >= 0) {
                         ++count.guards;
+                        count.strength += standingReference(thing);
                         count.liquid += walkOf(0)[tile] < 0;
                     } else if (fires(thing, tx, ty)) {
                         ++count.guards;
+                        count.strength += standingReference(thing);
                         ++count.firing;
                     } else {
                         ++count.passed; // found across a liquid it cannot cross, out of its fire: no guard
@@ -6936,7 +8486,7 @@ namespace {
              retreatFoughtOn = 0, retreatByLimit = 0, retreatSafeLeft = 0, retreatCallsRemoved = 0, retreatLairDrops = 0,
              retreatSafeFights = 0,
              retreatHeartDrops = 0, retreatDeviceStarts = 0, retreatAlarmPassed = 0, retreatFearDrops = 0,
-             retreatNoProgress = 0;
+             retreatNoProgress = 0, retreatUntouched = 0, retreatHeldRoute = 0, retreatHoldOver = 0;
     void operationRetreatProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -7011,7 +8561,7 @@ namespace {
         put<uint16_t>(arena.player, 0xB43, 2);
         put<uint16_t>(arena.player, 0xB45, uint16_t(row));
         sceneKeeper(7, 4, cursorX, row, targetX, row);
-        arena.script.routeFound = 0;
+        arena.script.routeFound = property.cases % 2 ? 255 : 0;
         arena.script.refuseDensity = rng.chance(75) ? 0 : arena.script.refuseDensity;
         put<int32_t>(arena.player, 0x6E, 1);
         arena.spells[0][0] = 3;
@@ -7128,6 +8678,9 @@ namespace {
         };
         static uint8_t creaturesBefore[sizeof(arena.creatures)];
         bool acted = false, retreated = false, ended = false;
+        constexpr int32_t doorHealth = 100000; // as made above: below it the door has been damaged
+        bool heldForLosses = false;            // the operation was given up for its losses: the door itself is held
+        uint32_t heldUntil = 0;
         for (int call = 0; call < 90 && !ended; ++call) {
             tick += rng.below(use.breachEngageTicks);
             put<uint32_t>(arena.clock, 4, tick);
@@ -7209,12 +8762,13 @@ namespace {
                 if (cause == RetreatCause::Losses &&
                     (record.first >= record.second || record.second != defenceThreat || record.first < survivorThreat))
                     policyViolation(property, property.cases, "a retreat for losses with a force that is not below the defence");
-                // No progress against a device: after retreat_after_losses losses, with no
-                // damage to the target in this call nor for engage_ticks.
+                // No progress: after retreat_after_losses losses, at a door that has taken no damage at all; or, against a
+                // device, with no damage in this call nor for engage_ticks.
                 if (cause == RetreatCause::NoProgress) {
-                    ++retreatNoProgress;
-                    if (!before.deviceDefended || losses < use.retreatAfterLosses || !losses || damagedNow ||
-                        tick - before.damageTick < use.breachEngageTicks)
+                    const bool untouched = get<int32_t>(door, 0x40) >= doorHealth;
+                    ++(untouched ? retreatUntouched : retreatNoProgress);
+                    if (losses < use.retreatAfterLosses || !losses || damagedNow ||
+                        (!untouched && (!before.deviceDefended || tick - before.damageTick < use.breachEngageTicks)))
                         policyViolation(property, property.cases, "a retreat for no progress without its conditions");
                 }
             }
@@ -7232,6 +8786,9 @@ namespace {
                 if (due && survivors && everyThreat < defenceThreat && !lossRetreat)
                     policyViolation(property, property.cases, "an operation that cannot match the defence fought on");
                 retreatFoughtOn += due && !lossRetreat;
+                // The party is not filled again at a door that has taken no damage at all.
+                if (due && get<int32_t>(door, 0x40) >= doorHealth && !startedRetreat)
+                    policyViolation(property, property.cases, "an operation went on after its losses at a target without any damage");
             } else if (lossRetreat) {
                 policyViolation(property, property.cases, "a retreat without an operation");
             }
@@ -7239,6 +8796,10 @@ namespace {
                 policyViolation(property, property.cases, "an operation that failed with fighters out did not retreat");
             if (startedRetreat) {
                 retreated = true;
+                heldForLosses = cause == RetreatCause::Losses || cause == RetreatCause::NoSurvivor || cause == RetreatCause::NoProgress;
+                heldUntil = tick + use.retreatHoldTicks;
+                if ((testMemory.eventCount("OBSTACLE_HOLD_STARTED") == 1) != heldForLosses)
+                    policyViolation(property, property.cases, "the door was not held for a retreat with losses, or held for another");
                 const RouteEnd wanted = cause == RetreatCause::TimedOut ? RouteEnd::DoorBreachTimedOut
                     : cause == RetreatCause::Failed ? RouteEnd::DoorBreachFailed : RouteEnd::Retreated;
                 if ((cause == RetreatCause::Failed) != failedNow || (cause == RetreatCause::TimedOut) != timedOutNow)
@@ -7365,6 +8926,44 @@ namespace {
             if (aao::recon::evacuateFighters(keeper, 3, use) != 3 || testMemory.breaches.size() != records)
                 policyViolation(property, property.cases, "the retreat step acted without a retreat");
         }
+        // [operations.retreat] retreat_hold_ticks: the door itself is held. Another route that comes to it gives up there, sends
+        // nobody and holds its own goal for the rest of the time; after the time the door may be attacked again.
+        if (retreated && get<int32_t>(door, 0x40) > 0) {
+            const auto again = [&](uint32_t at) { // a new route to the same door; true when an operation began or a fighter went
+                tick = at;
+                put<uint32_t>(arena.clock, 4, tick);
+                aao::recon::Memory::RouteState fresh;
+                std::copy(std::begin(state.held), std::end(state.held), std::begin(fresh.held));
+                fresh.nextHeld = state.nextHeld;
+                state = fresh;
+                sceneKeeper(7, 4, cursorX, row, targetX, row);
+                put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~(0x80u | 0x3C0000u));
+                testMemory.holds.clear();
+                testMemory.objectiveEnds.clear();
+                const size_t records = testMemory.breaches.size();
+                for (int call = 0; call < 6 && phaseOf(get<uint32_t>(computer, 0)) == 7; ++call) aao::recon::digRoute(keeper, 2, use);
+                bool began = false;
+                for (size_t i = records; i < testMemory.breaches.size(); ++i)
+                    began = began || testMemory.breaches[i].what == Breach::Started || testMemory.breaches[i].what == Breach::FighterDropped;
+                return began;
+            };
+            const unsigned refusals = testMemory.eventCount("OBSTACLE_HELD");
+            if (heldForLosses && tick + 1 < heldUntil) {
+                const uint32_t at = tick + 1 + rng.below(heldUntil - tick - 1);
+                const bool began = again(at);
+                if (began || phaseOf(get<uint32_t>(computer, 0)) == 7 || testMemory.objectiveEnds.empty() ||
+                    testMemory.objectiveEnds.back() != RouteEnd::Retreated || testMemory.eventCount("OBSTACLE_HELD") != refusals + 1)
+                    policyViolation(property, property.cases, "a door given up for its losses was attacked again while it is held");
+                else if (testMemory.holds != std::vector<unsigned>{unsigned(heldUntil - at)})
+                    policyViolation(property, property.cases, "the goal of a route that met a held door is not held for the rest of the time");
+                ++retreatHeldRoute;
+            }
+            const unsigned before = testMemory.eventCount("OBSTACLE_HELD");
+            again(heldForLosses ? heldUntil + rng.below(50) : tick + 1);
+            if (testMemory.eventCount("OBSTACLE_HELD") != before)
+                policyViolation(property, property.cases, "a door was held after its time, or without a retreat for losses");
+            retreatHoldOver += heldForLosses;
+        }
         if (acted) ++property.fired;
         if (retreated) ++property.nativeOutcome; // without the rule the fighters stay at the door
         castTagForTest = 0;
@@ -7422,6 +9021,8 @@ namespace {
     uint64_t deviceApproaches = 0, deviceApproachedStarts = 0;
     // drop_in_sight: approaches with the device out of sight, steps of the cursor into its reach from a
     // claimed tile, holds for the claim of the cursor's tile, and removals started once a claimed tile saw the device.
+    // Removals started from a tile the device does not reach, after the wait for a claim (OperationResort).
+    uint64_t deviceResortStarts = 0;
     uint64_t deviceSightApproaches = 0, deviceSightSteps = 0, deviceSightHolds = 0, deviceSightStarts = 0;
     uint64_t deviceStarted = 0, deviceDestroyed = 0, deviceClaimWaits = 0, deviceDrops = 0, devicePassed = 0,
              deviceIgnored = 0, deviceClosed = 0, deviceGuardedPaths = 0, deviceGuardedStarts = 0, deviceKeeperPassed = 0;
@@ -7521,6 +9122,7 @@ namespace {
         const auto covered = [&](int x) { return standing() && std::abs(x - trapX) < reach; };
         bool acted = false, started = false, ended = false;
         int ownEdge = cursorX;
+        uint32_t firstWait = 0; // the first look at the device that found no tile to drop on
         for (int call = 0; call < 120 && !ended; ++call) {
             tick += rng.below(use.breachEngageTicks);
             put<uint32_t>(arena.clock, 4, tick);
@@ -7551,6 +9153,9 @@ namespace {
             const bool seen = !use.deviceDropInSight ||
                 (distance <= 4 && (range > 1 ? distance < reach : distance <= 1));
             const bool dropTile = walkable && seen;
+            const bool patient = use.deviceDropInSight && firstWait && tick - firstWait >= 240;
+            // After the wait: any tile a creature sees the device from.
+            const bool resort = patient && !earthBetween && distance >= 1 && distance <= 4;
             const bool outOfSight = walkable && !seen;
             const bool cursorClaimed = ownEdge >= before;
             const size_t records = testMemory.breaches.size();
@@ -7591,11 +9196,13 @@ namespace {
                     case Breach::Started:
                         started = true;
                         ++deviceStarted;
-                        if (!stood || !covered(after + 1) || !dropTile || activeBefore)
+                        if (!stood || !covered(after + 1) || activeBefore || !(record.breach.resort ? !dropTile && resort : dropTile) ||
+                            record.breach.resort > 1)
                             policyViolation(property, property.cases, "a device removal started without a covered next tile or a drop tile");
                         if (guardedOn && !readyBefore)
                             policyViolation(property, property.cases, "a device removal started by a keeper that is not ready");
                         deviceApproachedStarts += earth;
+                        deviceResortStarts += record.breach.resort == 1;
                         deviceSightStarts += use.deviceDropInSight && distance < trapX - cursorX;
                         break;
                     case Breach::Approached:
@@ -7605,15 +9212,17 @@ namespace {
                             policyViolation(property, property.cases, "a route went on to a device a fighter can walk to and see");
                         if (outOfSight && record.breach.access != uint8_t(aao::recon::Memory::DeviceAccess::OutOfSight))
                             policyViolation(property, property.cases, "an approach out of sight recorded as closed");
+                        if (!record.breach.nextWork && !firstWait) firstWait = tick;
                         break;
                     case Breach::WaitsForClaim:
                         ++deviceClaimWaits;
+                        if (!activeBefore && !firstWait) firstWait = tick;
                         if (dropTile || (earthBetween && !activeBefore)) policyViolation(property, property.cases, "a wait for a claim although a drop tile is in reach");
                         break;
                     case Breach::FighterDropped: {
                         ++deviceDrops;
                         const uint8_t *const now = sceneObject(uint16_t(record.first));
-                        if (!dropTile || !now || get<uint16_t>(now, 0x28) != ownId || modelWorker(now))
+                        if (!(dropTile || (record.breach.resort && distance <= 4)) || !now || get<uint16_t>(now, 0x28) != ownId || modelWorker(now))
                             policyViolation(property, property.cases, "a fighter for a device that is none of the keeper's fighters");
                         else if (record.second && ((get<int32_t>(now, 0xF6) >> 12) != ownEdge || (get<int32_t>(now, 0xFA) >> 12) != row))
                             policyViolation(property, property.cases, "the fighter was not dropped on the keeper's tile nearest the device");
@@ -7704,7 +9313,251 @@ namespace {
     uint64_t guardRuleByCreatures = 0, guardRuleByDevice = 0, guardRuleRoomMissing = 0, guardRuleArmyShort = 0,
              guardRuleReady = 0, guardRuleUnguarded = 0, guardRuleWalled = 0, guardRuleJailed = 0, guardRuleLiquid = 0,
              guardRuleFiring = 0, guardRuleMoat = 0, guardRulePassed = 0, guardRuleBridged = 0;
-    uint64_t guardRulePit = 0;
+    uint64_t guardRulePit = 0, guardRuleOutmatched = 0, guardRuleStrengthAlone = 0;
+    // The tiles a hostile fighter threatens, written apart from surveyFighters: every fighter of the second keeper (no worker,
+    // conscious, held by no captor) by itself. Its walk of at most `reach` steps over tiles that are not solid, entering only
+    // the liquids it may (its definition's flags 0x10 water, 0x20 lava, and the liquid it stands in; a bridge is no liquid) and
+    // no tile with a standing door that is not its keeper's; and its fire: the model's ranged attack (spell 1 in one of its first
+    // three slots at its level) within 4 tiles, the line clear of solid ground and of doors that block sight.
+    // At most 64 things of a tile are looked at, as the engine's lists are read everywhere: a scene made for another
+    // subject may leave a tile's list of things closed in a ring.
+    std::vector<uint8_t> threatenedReference(int reach) {
+        const size_t tiles = size_t(mapWidth) * mapHeight;
+        std::vector<uint8_t> out(tiles, 0);
+        constexpr unsigned thingsOfTile = 64;
+        const auto liquidAt = [&](int x, int y) {
+            const uint32_t flags = sceneFlags(x, y);
+            if (!(flags & 0x180)) return 0u;
+            const uint16_t room = uint16_t(get<uint16_t>(element(x, y), 2) & 0xFFF);
+            const uint8_t *const object = room ? sceneObject(room) : nullptr;
+            if (object && (object[0x18] == 8 || object[0x18] == 0x11)) return 0u;
+            return flags & 0x80 ? 1u : 2u;
+        };
+        const auto doorAgainst = [&](int x, int y, uint16_t owner) {
+            unsigned seen = 0;
+            for (const uint8_t *thing = sceneObject(get<uint16_t>(element(x, y), 0)); thing && seen < thingsOfTile;
+                 thing = sceneObject(get<uint16_t>(thing, 0xC)), ++seen)
+                if (get<uint32_t>(thing, 0x12) == model::thingIsDoor && get<uint16_t>(thing, 0x28) != owner && get<int32_t>(thing, 0x40) > 0)
+                    return true;
+            return false;
+        };
+        const auto blocksSight = [&](int x, int y) {
+            if (!inMap(x, y) || (sceneFlags(x, y) & 1)) return true;
+            unsigned seen = 0;
+            for (const uint8_t *thing = sceneObject(get<uint16_t>(element(x, y), 0)); thing && seen < thingsOfTile;
+                 thing = sceneObject(get<uint16_t>(thing, 0xC)), ++seen)
+                if (get<uint32_t>(thing, 0x12) == model::thingIsDoor && model::doorBlocksSight(*reinterpret_cast<const dk2::CDoor *>(thing)))
+                    return true;
+            return false;
+        };
+        for (const auto &creature : arena.creatures) {
+            if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) != enemyId || modelWorker(creature) ||
+                (get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature))
+                continue;
+            const int cx = get<int32_t>(creature, 0x1A) >> 12, cy = get<int32_t>(creature, 0x1E) >> 12;
+            if (!inMap(cx, cy)) continue;
+            const uint8_t *const definition = get<const uint8_t *>(creature, 0x370);
+            const unsigned liquids = (definition[0x686] & 0x10 ? 1u : 0u) | (definition[0x686] & 0x20 ? 2u : 0u) | liquidAt(cx, cy);
+            std::vector<int> steps(tiles, -1), queue;
+            steps[size_t(cy) * mapWidth + cx] = 0;
+            queue.push_back(cy * mapWidth + cx);
+            static constexpr int moves[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (size_t head = 0; head < queue.size(); ++head) {
+                const int tile = queue[head], tx = tile % mapWidth, ty = tile / mapWidth;
+                out[tile] = 1;
+                if (steps[tile] >= reach) continue;
+                for (const auto &move : moves) {
+                    const int nx = tx + move[0], ny = ty + move[1];
+                    if (!inMap(nx, ny) || steps[ny * mapWidth + nx] >= 0 || (sceneFlags(nx, ny) & 1) ||
+                        (liquidAt(nx, ny) & ~liquids) || doorAgainst(nx, ny, enemyId))
+                        continue;
+                    steps[ny * mapWidth + nx] = steps[tile] + 1;
+                    queue.push_back(ny * mapWidth + nx);
+                }
+            }
+            bool ranged = false;
+            if (reinterpret_cast<const dk2::CWorld *>(arena.world)->creatureSpellDataObjArr) // a scene with the spell tables
+                for (unsigned slot = 0; slot < definition[model::spellSlotCountOffset] && slot < 3; ++slot) {
+                    const uint8_t *const entry = definition + model::spellSlotOffset + model::spellSlotSize * slot;
+                    ranged = ranged || (entry[0] == 1 && entry[1] <= creature[0x403]);
+                }
+            for (int y = cy - 4; y <= cy + 4 && ranged; ++y)
+                for (int x = cx - 4; x <= cx + 4; ++x)
+                    if (inMap(x, y) && (x - cx) * (x - cx) + (y - cy) * (y - cy) <= 16 && referenceSight(cx, cy, x, y, blocksSight))
+                        out[size_t(y) * mapWidth + x] = 1;
+        }
+        return out;
+    }
+
+    const char *const threatSurveyNames[] = {        "a tile a fighter walks to", "a tile within the distance of a fighter that has no way to it",
+        "a tile across a liquid the fighter may not enter", "a tile across a liquid the fighter enters",
+        "a tile behind a shut door that is not the fighter's", "a tile behind the fighter's own door",
+        "a tile a fighter fires on and cannot walk to", "a tile near an ally, a worker or a fallen fighter only",
+        "a scene without a threatened tile"};
+    uint64_t threatSurveySeen[std::size(threatSurveyNames)] = {};
+    void scenePlayers(); // defined with the scenes of the army
+    // The survey of [rooms.upkeep] safe_distance_tiles and of the Imps' carrying (surveyFighters), tile by tile.
+    uint64_t upkeepBeyondWalk = 0;
+    void threatSurveyProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        sceneTerrain();
+        sceneThreatTables();
+        sceneAlliances(true);
+        scenePlayers();
+        const uint32_t rockShare = rng.below(4) * 9, liquidShare = rng.below(3) * 6;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) {
+                const uint32_t pick = rng.below(100);
+                sceneTile(x, y, pick < rockShare ? 2 : pick < rockShare + liquidShare ? 3 : pick < rockShare + 2 * liquidShare ? 4 : 0,
+                    rng.chance(40) ? ownId : neutralId);
+            }
+        // A wall of rock across the map in some scenes, with a gap that a door may shut.
+        const bool wall = rng.chance(45);
+        const int wallX = 8 + int(rng.below(uint32_t(mapWidth - 16))), gapY = 2 + int(rng.below(uint32_t(mapHeight - 4)));
+        if (wall)
+            for (int y = 0; y < mapHeight; ++y) sceneTile(wallX, y, y == gapY ? 0 : 2, neutralId);
+        // The creature types: which liquids they enter, and the model's ranged attack (spell 1) at a level.
+        for (int i = 0; i < modelDefinitions; ++i) {
+            uint8_t *const definition = arena.definitions[i];
+            definition[0x686] = uint8_t((definition[0x686] & ~0x30) | (rng.chance(30) ? 0x10 : 0) | (rng.chance(30) ? 0x20 : 0));
+            definition[model::spellSlotCountOffset] = uint8_t(rng.chance(35) ? 1 : 0);
+            definition[model::spellSlotOffset] = 1;
+            definition[model::spellSlotOffset + 1] = uint8_t(rng.below(6));
+        }
+        const auto &enemy = *reinterpret_cast<const dk2::CPlayer *>(arena.enemy);
+        // The second keeper's creatures: beside the wall, anywhere, some fallen or held. The others stay as they are.
+        for (auto &creature : arena.creatures) {
+            if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) == ownId) continue;
+            put<uint32_t>(creature, 0x3E6, rng.chance(12) ? get<uint32_t>(creature, 0x3E6) | 0x200000u
+                                                           : get<uint32_t>(creature, 0x3E6) & ~0x200000u);
+            put<uint16_t>(creature, 0x3CB, rng.chance(10) ? ownId : uint16_t(0));
+            const int x = wall && rng.chance(60) ? std::clamp(wallX - 3 + int(rng.below(7)), 0, mapWidth - 1) : int(rng.below(mapWidth));
+            const int y = wall && rng.chance(60) ? std::clamp(gapY - 3 + int(rng.below(7)), 0, mapHeight - 1) : int(rng.below(mapHeight));
+            moveToTile(creature, x, y);
+        }
+        // The door: in the wall's gap or anywhere; the keeper's or the second keeper's; standing or broken.
+        const bool door = rng.chance(60);
+        const int doorX = wall ? wallX : int(rng.below(mapWidth)), doorY = wall ? gapY : int(rng.below(mapHeight));
+        const uint16_t doorOwner = rng.chance(65) ? ownId : enemyId;
+        const int32_t doorHealth = rng.chance(80) ? 100 : 0;
+        if (door) {
+            sceneTile(doorX, doorY, 0, doorOwner);
+            put<uint16_t>(makeDoor(doorX, doorY, doorHealth), 0x28, doorOwner);
+        }
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const int reach = 1 + int(rng.below(10));
+        boundsLimit = 0xFFFFFFFFu;
+        aao::recon::surveyThreatenedTiles(keeper, unsigned(reach));
+        boundsLimit = 3000;
+        ++property.cases;
+        // The count, written apart from the survey: every fighter by itself.
+        const auto liquidAt = [&](int x, int y) {
+            const uint32_t flags = sceneFlags(x, y);
+            if (!(flags & 0x180)) return 0u;
+            const uint16_t room = uint16_t(get<uint16_t>(element(x, y), 2) & 0xFFF);
+            const uint8_t *const object = room ? sceneObject(room) : nullptr;
+            if (object && (object[0x18] == 8 || object[0x18] == 0x11)) return 0u;
+            return flags & 0x80 ? 1u : 2u;
+        };
+        const auto doorAgainst = [&](int x, int y, uint16_t owner) {
+            for (const uint8_t *thing = sceneObject(get<uint16_t>(element(x, y), 0)); thing; thing = sceneObject(get<uint16_t>(thing, 0xC)))
+                if (get<uint32_t>(thing, 0x12) == model::thingIsDoor && get<uint16_t>(thing, 0x28) != owner && get<int32_t>(thing, 0x40) > 0)
+                    return true;
+            return false;
+        };
+        const auto blocksSight = [&](int x, int y) {
+            if (!inMap(x, y) || (sceneFlags(x, y) & 1)) return true;
+            for (const uint8_t *thing = sceneObject(get<uint16_t>(element(x, y), 0)); thing; thing = sceneObject(get<uint16_t>(thing, 0xC)))
+                if (get<uint32_t>(thing, 0x12) == model::thingIsDoor && model::doorBlocksSight(*reinterpret_cast<const dk2::CDoor *>(thing)))
+                    return true;
+            return false;
+        };
+        const size_t tiles = size_t(mapWidth) * mapHeight;
+        // walked: by its way; plain: by a way over every liquid and through every door; fired: by its fire; near: by the distance.
+        std::vector<uint8_t> walked(tiles, 0), plain(tiles, 0), liquidFree(tiles, 0), doorFree(tiles, 0), fired(tiles, 0), within(tiles, 0),
+            idle(tiles, 0);
+        const auto walk = [&](int fromX, int fromY, unsigned liquids, bool doors, uint16_t owner, std::vector<uint8_t> &out) {
+            std::vector<int> steps(tiles, -1), queue;
+            steps[size_t(fromY) * mapWidth + fromX] = 0;
+            queue.push_back(fromY * mapWidth + fromX);
+            static constexpr int moves[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            for (size_t head = 0; head < queue.size(); ++head) {
+                const int tile = queue[head], tx = tile % mapWidth, ty = tile / mapWidth;
+                out[tile] = 1;
+                if (steps[tile] >= reach) continue;
+                for (const auto &move : moves) {
+                    const int nx = tx + move[0], ny = ty + move[1];
+                    if (!inMap(nx, ny) || steps[ny * mapWidth + nx] >= 0 || (sceneFlags(nx, ny) & 1) ||
+                        (liquidAt(nx, ny) & ~liquids) || (doors && doorAgainst(nx, ny, owner)))
+                        continue;
+                    steps[ny * mapWidth + nx] = steps[tile] + 1;
+                    queue.push_back(ny * mapWidth + nx);
+                }
+            }
+        };
+        for (const auto &creature : arena.creatures) {
+            if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) == ownId) continue;
+            const int cx = get<int32_t>(creature, 0x1A) >> 12, cy = get<int32_t>(creature, 0x1E) >> 12;
+            if (!inMap(cx, cy)) continue;
+            const bool fighter = get<uint16_t>(creature, 0x28) == enemyId && !modelWorker(creature) &&
+                !(get<uint32_t>(creature, 0x3E6) & 0x200000u) && !modelHeld(creature);
+            if (!fighter) {
+                for (int y = cy - 1; y <= cy + 1; ++y)
+                    for (int x = cx - 1; x <= cx + 1; ++x)
+                        if (inMap(x, y)) idle[size_t(y) * mapWidth + x] = 1;
+                continue;
+            }
+            const uint8_t *const definition = get<const uint8_t *>(creature, 0x370);
+            const unsigned liquids = (definition[0x686] & 0x10 ? 1u : 0u) | (definition[0x686] & 0x20 ? 2u : 0u) | liquidAt(cx, cy);
+            walk(cx, cy, liquids, true, enemyId, walked);
+            walk(cx, cy, 3, false, enemyId, plain);
+            walk(cx, cy, liquids, false, enemyId, doorFree);
+            walk(cx, cy, 3, true, enemyId, liquidFree);
+            bool ranged = false;
+            for (unsigned slot = 0; slot < definition[model::spellSlotCountOffset] && slot < 3; ++slot) {
+                const uint8_t *const entry = definition + model::spellSlotOffset + model::spellSlotSize * slot;
+                ranged = ranged || (entry[0] == 1 && entry[1] <= creature[0x403]);
+            }
+            for (int y = 0; y < mapHeight; ++y)
+                for (int x = 0; x < mapWidth; ++x) {
+                    const int dx = x - cx, dy = y - cy;
+                    if (dx * dx + dy * dy <= reach * reach) within[size_t(y) * mapWidth + x] = 1;
+                    if (ranged && dx * dx + dy * dy <= 16 && referenceSight(cx, cy, x, y, blocksSight)) fired[size_t(y) * mapWidth + x] = 1;
+                }
+        }
+        (void)enemy;
+        const std::vector<uint8_t> reference = threatenedReference(reach);
+        bool any = false, wrong = false;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) {
+                const size_t tile = size_t(y) * mapWidth + x;
+                const bool expected = reference[tile] != 0, got = aao::recon::tileThreatened(x, y);
+                if (expected != (walked[tile] || fired[tile]) && !wrong) {
+                    wrong = true;
+                    policyViolation(property, property.cases, "the two counts of the test differ");
+                }
+                any |= expected;
+                if (expected != got && !wrong) {
+                    wrong = true;
+                    policyViolation(property, property.cases, got ? "a tile no hostile fighter walks to or fires on counts as threatened"
+                                                                   : "a tile a hostile fighter walks to or fires on is not threatened");
+                }
+                threatSurveySeen[0] += walked[tile];
+                threatSurveySeen[1] += within[tile] && !expected;
+                threatSurveySeen[2] += liquidFree[tile] && !doorFree[tile] && !expected;
+                threatSurveySeen[3] += walked[tile] && liquidAt(x, y) != 0;
+                threatSurveySeen[4] += door && doorOwner == ownId && doorHealth > 0 && doorFree[tile] && !walked[tile] && !expected;
+                threatSurveySeen[5] += door && doorOwner == enemyId && doorHealth > 0 && walked[tile] && wall && x != wallX;
+                threatSurveySeen[6] += fired[tile] && !walked[tile];
+                threatSurveySeen[7] += idle[tile] && !expected;
+            }
+        threatSurveySeen[8] += !any;
+        ++property.fired;
+    }
+
     void guardedRuleProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -7885,6 +9738,7 @@ namespace {
         const auto own = ownCreatures();
         if (!own.empty() && rng.chance(30)) use.expelAlways[use.expelAlwaysCount++] = own[rng.below(uint32_t(own.size()))][0x36F];
         auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        sceneStrengths(rng);
         boundsLimit = 0xFFFFFFFFu;
         std::memcpy(&initial, &arena, sizeof(arena));
         testMemory.reset();
@@ -7969,6 +9823,88 @@ namespace {
         guardRuleFiring += guardCount.firing != 0;
         guardRuleMoat += moat != 0 && guarded;
         guardRulePassed += guardCount.passed != 0;
+        // [attack.force] guarded_by_strength on the same scene: the army's strength against this objective's defenders at the
+        // share it has now, and at one percent more, which it has not. With guarded_strength_only the number and the levels
+        // are not asked.
+        if (guarded && !missing) {
+            uint8_t final[sizeof(arena.computer)];
+            std::memcpy(final, arena.computer, sizeof(final));
+            const uint32_t against = testMemory.guarded.empty() ? 0 : testMemory.guarded[0].tally.strength;
+            if (devices ? against < guardCount.strength : against != guardCount.strength)
+                policyViolation(property, property.cases, "the strength of an objective's guards is not theirs");
+            std::memcpy(&arena, &initial, sizeof(arena));
+            uint64_t own64 = 0;
+            for (const uint8_t *creature : own) {
+                uint32_t named = 0;
+                if (modelWorker(creature) || expelNamedNow(use, creature, arena, owned, named)) continue;
+                if ((get<uint32_t>(creature, 0x3E6) & 0x200000u) || modelHeld(creature)) continue;
+                if (std::find(jailed.begin(), jailed.end(), creature) != jailed.end() || !creature[0x403]) continue;
+                own64 += standingReference(creature);
+            }
+            const uint64_t share = against ? own64 * 100 / against : 0;
+            const auto judge = [&](uint32_t asked, bool only, bool own = false) {
+                std::memcpy(&arena, &initial, sizeof(arena));
+                testMemory.reset();
+                testMemory.developmentMemory = {};
+                trace.clear();
+                aao::recon::Use force = use;
+                if (own) { // [hard_strategy.expansion]: the share of a Portal, whatever the others and [attack.force] ask
+                    force.hard.guardedByStrength = true;
+                    force.hard.guardedStrengthOnly = only;
+                    force.hard.guardedPercent[0] = asked;
+                    force.hard.guardedPercent[1] = force.hard.guardedPercent[2] = asked > share ? 0 : 1000000;
+                    force.guardedByStrength = rng.chance(50);
+                    force.guardedStrengthOnly = !only;
+                    force.forceStart = asked > share ? 0 : 1000000;
+                } else {
+                    force.guardedByStrength = true;
+                    force.guardedStrengthOnly = only;
+                    force.forceStart = asked;
+                }
+                force.armyMinimumLevel = 1;
+                force.armyMinimumHealthPercent = 0;
+                boundsLimit = 0xFFFFFFFFu;
+                const bool taken = aao::recon::pursueObjective(keeper, force);
+                boundsLimit = 3000;
+                return taken;
+            };
+            if (against && share < 100000) {
+                if (judge(uint32_t(share), false) != ready) policyViolation(property, property.cases, "an army strong enough changed the verdict on a guarded objective");
+                if (judge(uint32_t(share) + 1, false)) policyViolation(property, property.cases, "a guarded objective was taken against stronger defenders");
+                if (share && !judge(uint32_t(share), true)) policyViolation(property, property.cases, "with the strength alone the number of creatures was asked");
+                if (judge(uint32_t(share), false, true) != ready || judge(uint32_t(share) + 1, false, true) ||
+                    (share && !judge(uint32_t(share), true, true)))
+                    policyViolation(property, property.cases, "the share of the danger a Portal of its own asks for was not applied");
+                guardRuleOutmatched += ready;
+                guardRuleStrengthAlone += !ready && share;
+            }
+            // [hard_strategy.gold]: the level devices alone ask for, and the share of the danger the army is to have.
+            const auto strict = [&](uint32_t level, uint32_t danger) {
+                std::memcpy(&arena, &initial, sizeof(arena));
+                testMemory.reset();
+                testMemory.developmentMemory = {};
+                trace.clear();
+                aao::recon::Use hard = use;
+                hard.hard.devicesLevel = level;
+                hard.hard.dangerPercent = danger;
+                hard.armyMinimumLevel = 1;
+                hard.armyMinimumHealthPercent = 0;
+                boundsLimit = 0xFFFFFFFFu;
+                const bool taken = aao::recon::pursueObjective(keeper, hard);
+                boundsLimit = 3000;
+                return taken;
+            };
+            for (unsigned level = 1; level < asksLevel; ++level) {
+                const bool enough = ready || (!guards && strongestRule(armyLevels, asksCreatures, level));
+                if (strict(level, 0) != enough)
+                    policyViolation(property, property.cases, "the level devices alone ask for was not applied to them alone");
+            }
+            if (against && share < 100000 && share &&
+                (strict(0, uint32_t(share)) != ready || strict(0, uint32_t(share) + 1)))
+                policyViolation(property, property.cases, "the danger of a guarded objective was not weighed");
+            std::memcpy(&arena, &initial, sizeof(arena));
+            std::memcpy(arena.computer, final, sizeof(final));
+        }
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
 
@@ -7988,7 +9924,8 @@ namespace {
     //     due is made all the same when attackMayLaunch says yes and none was made since it did: the same answer as a
     //     due check; then not again until the attack could not launch. Without its yes no check that is not due is made.
     uint64_t orderStarted = 0, orderGold = 0, orderAttack = 0, orderHeld = 0, orderRoom = 0, orderArmy = 0, orderTick = 0,
-             orderGuarded = 0, orderFirstPortal = 0, orderForced = 0, orderNotForced = 0;
+             orderGuarded = 0, orderFirstPortal = 0, orderForced = 0, orderNotForced = 0, orderOwed = 0, orderTurn = 0,
+             orderTurnWaits = 0, plannerClockKept = 0, plannerClockSet = 0; // [hard_strategy.offence] attack_turn_ticks
     void expansionOrderProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -8206,6 +10143,58 @@ namespace {
                 policyViolation(property, property.cases, "the objectives were judged again before the attack could launch anew");
             orderForced += may;
             orderNotForced += !may;
+            // A route to an objective has failed: a ready army's planner is asked first, once, and the step after it makes
+            // the check for all the objectives. An army that is not ready changes nothing.
+            std::memcpy(&arena, &counting, sizeof(arena));
+            testMemory.reset();
+            testMemory.dueAnswer = rng.chance(50);
+            const bool due = testMemory.dueAnswer;
+            testMemory.orderMemory.owed = true;
+            const auto turn = aao::recon::expansionBeforeAttack(keeper, counted);
+            if (may ? turn != aao::recon::BeforeAttack::Nothing || !testMemory.started.empty() || order.owed || !order.again || order.held
+                    : turn != (due ? expected : aao::recon::BeforeAttack::Nothing) || !order.owed)
+                policyViolation(property, property.cases, "after a failed objective a ready army did not have its turn, or another did");
+            if (may) {
+                testMemory.dueAnswer = false;
+                taken(aao::recon::pursueObjective(keeper, counted), "the check after the army's turn was not made");
+                std::memcpy(&arena, &counting, sizeof(arena));
+                testMemory.started.clear();
+                testMemory.dueAnswer = true;
+                if (aao::recon::expansionBeforeAttack(keeper, counted) != expected)
+                    policyViolation(property, property.cases, "one failed objective gave the army more than one turn");
+                ++orderOwed;
+            }
+            // [hard_strategy.offence] attack_turn_ticks: when the planner's last turn was so long ago, it is asked first, once,
+            // whatever the objectives are. Before that, at the first look, and without the entry the check is the usual one.
+            const uint32_t nowTick = get<uint32_t>(arena.clock, 4);
+            if (nowTick > 700) {
+                aao::recon::Use turns = counted;
+                turns.hard.attackTurnTicks = 600;
+                const auto look = [&](const aao::recon::Use &with, bool planned, uint32_t ago) {
+                    std::memcpy(&arena, &counting, sizeof(arena));
+                    testMemory.reset();
+                    testMemory.dueAnswer = true;
+                    testMemory.orderMemory.planned = planned;
+                    testMemory.orderMemory.plannedTick = nowTick - ago;
+                    return aao::recon::expansionBeforeAttack(keeper, with);
+                };
+                if (look(turns, true, 599) != expected || testMemory.eventCount("ATTACK_TURN"))
+                    policyViolation(property, property.cases, "the attack planner had its turn before attack_turn_ticks");
+                // After attack_turn_ticks the planner has its turn, when an attack could begin. Else the turn waits: the check
+                // is the usual one and the clock is not set back.
+                const auto turned = look(turns, true, 600);
+                if (may ? turned != aao::recon::BeforeAttack::Nothing || !testMemory.started.empty() || !order.again || order.owed ||
+                              testMemory.eventCount("ATTACK_TURN", "why=waited") != 1
+                        : turned != expected || testMemory.eventCount("ATTACK_TURN") || order.plannedTick != nowTick - 600)
+                    policyViolation(property, property.cases, may ? "the attack planner did not have its turn after attack_turn_ticks"
+                                                                  : "the attack planner's turn was spent while no attack can begin");
+                orderTurnWaits += !may;
+                if (look(turns, false, 5000) != expected || testMemory.eventCount("ATTACK_TURN") || !order.planned || order.plannedTick != nowTick)
+                    policyViolation(property, property.cases, "the first look did not begin the wait for the attack planner's turn");
+                if (look(counted, true, 5000) != expected || testMemory.eventCount("ATTACK_TURN"))
+                    policyViolation(property, property.cases, "the attack planner had a turn by time without the entry");
+                ++orderTurn;
+            }
             testMemory.dueAnswer = true;
         }
         boundsLimit = 3000;
@@ -9551,6 +11540,7 @@ namespace {
         bool callStands = false;
         bool breachActive = false;
         std::vector<uint16_t> breachTags;
+        std::vector<uint16_t> staleTags; // tags of the list that belong to another creature by now (another type)
         unsigned armyLevel = 0; // [attack.army]: the army is gathered, of fighters from this level on
     };
 
@@ -9576,15 +11566,30 @@ namespace {
                 put<uint32_t>(creature, 0x25E, answering[rng.below(uint32_t(answering.size()))]);
             if (breach && rng.chance(20) && scene.breachTags.size() < aao::recon::Memory::DoorBreach::fighterSlots)
                 scene.breachTags.push_back(get<uint16_t>(creature, 4));
+            else if (breach && rng.chance(20))
+                scene.staleTags.push_back(get<uint16_t>(creature, 4));
         }
         return scene;
+    }
+
+    // The type of the keeper's creature under a tag, as the lists of an operation or an army hold it.
+    uint8_t typeOfTag(uint16_t tag) {
+        for (const uint8_t *creature : ownCreatures())
+            if (get<uint16_t>(creature, 4) == tag) return uint8_t(reinterpret_cast<const dk2::CCreature *>(creature)->typeId);
+        return 0;
+    }
+    void listFighter(aao::recon::Memory::DoorBreach &operation, uint16_t tag, uint8_t type) {
+        if (operation.fighterCount == aao::recon::Memory::DoorBreach::fighterSlots) return;
+        operation.fighterTypes[operation.fighterCount] = type;
+        operation.fighters[operation.fighterCount++] = tag;
     }
 
     void installBreach(const CombatScene &scene) {
         aao::recon::Memory::DoorBreach &breach = testMemory.routeMemory.breach;
         breach = {};
         breach.active = scene.breachActive;
-        for (const uint16_t tag : scene.breachTags) breach.fighters[breach.fighterCount++] = tag;
+        for (const uint16_t tag : scene.breachTags) listFighter(breach, tag, typeOfTag(tag));
+        for (const uint16_t tag : scene.staleTags) listFighter(breach, tag, uint8_t(typeOfTag(tag) + 1));
     }
 
     // Who takes part in a combat operation, from the arena: the breach's list first, then a battle with an enemy (a
@@ -10005,6 +12010,24 @@ namespace {
         }
     }
 
+    // Does the hand hold a creature none of whose jobs has a standing room of the keeper (the mirror of the first part's
+    // room search)? With a training level the job moves set such a creature down at home (held_without_room).
+    bool heldWithoutJobRoom() {
+        const auto rooms = roomsOf(arena.player);
+        for (unsigned i = 0; i < arena.player[0x1BF]; ++i) {
+            const uint8_t *const thing = sceneObject(get<uint16_t>(arena.player, 0xB2 + i * 2u));
+            if (!thing || slotIndex(arena.creatures, thing) < 0 || get<uint32_t>(thing, 0x12) != model::thingIsCreature) continue;
+            auto *const definition = model::definition(*reinterpret_cast<const dk2::CCreature *>(thing));
+            bool placed = false;
+            for (uint32_t slot = 0; slot < model::jobSlots(*definition) && !placed; ++slot) {
+                const uint8_t type = model::jobRoomType(model::jobClass(model::jobSlot(*definition, slot)));
+                for (const uint8_t *room : rooms) placed = placed || (type && room[0x18] == type && !(room[0x9A] & 1));
+            }
+            if (!placed) return true;
+        }
+        return false;
+    }
+
     void jobMovesHoldProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::JobMoves, rng, arguments);
@@ -10042,6 +12065,9 @@ namespace {
             for (uint8_t *creature : ownCreatures())
                 if (!creature[0x403]) creature[0x403] = 1;
         }
+        // A held creature without a job room is set down at home at a training level: its own property
+        // (held_without_room). Here the hand holds only what the first part places as the original does.
+        if (heldWithoutJobRoom()) arena.player[0x1BF] = 0;
         std::memcpy(&initial, &arena, sizeof(arena));
         const uint32_t attack = profileSkill(initial);
         const auto own = ownCreatures();
@@ -10130,7 +12156,7 @@ namespace {
     // tile of the keeper's first Portal (a Hero Portal only without one). A creature of a rule that is not taken is
     // reported as waiting: as a participant exactly when it is one, under the anti-thrash rule only with a dropped
     // counter within the hold. Without an expulsion every creature of a rule is reported.
-    uint64_t expelReplenish = 0, expelStronger = 0;
+    uint64_t expelReplenish = 0, expelStronger = 0, expelLeavingHeld = 0, expelLeavingOther = 0;
     void creatureExpulsionProperty(PolicyProperty &property, Rng &rng) {
         using Participant = aao::recon::Memory::Participant;
         using ExpelWait = aao::recon::Memory::ExpelWait;
@@ -10187,7 +12213,20 @@ namespace {
             const uint32_t since = rng.chance(30) ? use.replenishTicks - rng.below(2) : rng.below(2 * use.replenishTicks);
             removal.tick = now32 >= since ? now32 - since : 0;
             removal.populationBefore = army + rng.below(4) - (army ? rng.below(2) : 0);
-            due = !removal.removed || now32 - removal.tick >= use.replenishTicks || army >= removal.populationBefore;
+            // The creature sent through a Portal last is the keeper's for some ticks more: it is not counted. The same
+            // number under another type is a new creature, which counts.
+            unsigned leaving = 0;
+            if (rng.chance(50))
+                for (const uint8_t *creature : ownCreatures())
+                    if (!modelWorker(creature) && !removal.creature && rng.chance(40)) {
+                        const bool same = rng.chance(75);
+                        removal.creature = get<uint16_t>(creature, 4);
+                        removal.type = same ? creature[0x36F] : uint8_t(creature[0x36F] + 1);
+                        leaving = removal.removed && same;
+                        expelLeavingOther += removal.removed && !same;
+                    }
+            due = !removal.removed || now32 - removal.tick >= use.replenishTicks || army - leaving >= removal.populationBefore;
+            expelLeavingHeld += !due && army >= removal.populationBefore;
         }
         const auto removalBefore = removal;
         installBreach(scene);
@@ -10290,8 +12329,10 @@ namespace {
             if (std::none_of(waits.begin(), waits.end(), [&](const auto &wait) { return sceneObject(wait.creature) == creature; }))
                 policyViolation(property, property.cases, "a stronger creature left before a weaker one that could be taken");
         }
-        if (record.dropped ? !removal.removed || removal.tick != now32 || removal.populationBefore != army
-                           : removal.removed != removalBefore.removed || removal.tick != removalBefore.tick)
+        if (record.dropped ? !removal.removed || removal.tick != now32 || removal.populationBefore != army ||
+                                 removal.creature != record.creature || removal.type != was[0x36F]
+                           : removal.removed != removalBefore.removed || removal.tick != removalBefore.tick ||
+                                 removal.creature != removalBefore.creature)
             policyViolation(property, property.cases, "the removal was not remembered, or one that failed was");
         unsigned population = 0;
         for (const uint8_t *creature : ownCreatures())
@@ -10918,6 +12959,7 @@ namespace {
     // and the whole scene) is the native policy's on the same scene without those creatures: taken out of the keeper's
     // list for the training moves, marked as dropped to do a job (+0x2BC) for the job moves. Every record names a
     // creature of a rule, and nothing is recorded without one.
+    uint64_t expelNamedLate = 0; // a creature named only by the levels the call itself granted
     void expelPendingHoldProperty(PolicyProperty &property, Rng &rng) {
         const bool jobs = rng.chance(45);
         const Mode mode = jobs ? Mode::JobMoves : Mode::TrainingMoves;
@@ -11035,10 +13077,18 @@ namespace {
                 "the outcome is not the native one without the creatures an expel rule names");
         if (testMemory.training.size() != referenceChoices)
             policyViolation(property, property.cases, "the Combat Pit preference handled other fighters");
+        // The level grant of the readiness test raises levels in the middle of the job moves, and the rule judges by the
+        // levels of the moment: a creature may be named by the levels after the call where it was not by those before.
         for (const auto &record : testMemory.heldFighters) {
-            bool found = false;
-            for (size_t i = 0; i < own.size(); ++i) found = found || (named[i] && get<uint16_t>(own[i], 4) == record.creature);
-            if (!found || record.why != aao::recon::Memory::Participant::ExpelPending)
+            bool found = false, late = false;
+            for (size_t i = 0; i < own.size(); ++i) {
+                if (get<uint16_t>(own[i], 4) != record.creature) continue;
+                uint32_t rooms = 0;
+                found = found || named[i];
+                late = late || (!modelWorker(own[i]) && expelNamedNow(enhanced, own[i], arena, owned, rooms));
+            }
+            expelNamedLate += !found && late;
+            if ((!found && !late) || record.why != aao::recon::Memory::Participant::ExpelPending)
                 policyViolation(property, property.cases, "a creature no expel rule names was passed over, or for another reason");
         }
         if (!any && !testMemory.heldFighters.empty())
@@ -11233,6 +13283,7 @@ namespace {
     //     sent only when no content one is left and the front is below the army's minimum; after the battle a
     //     participant that stands on the keeper's own ground farther than the home radius from the Heart, in no Lair,
     //     Hatchery or Treasury, is brought home too; a hungry survivor is dropped in a Hatchery with food.
+    uint64_t armyNotGathered = 0, armyNobodyToLift = 0;
     uint64_t armyStarts = 0, armyCasts = 0, armyCastsAtLimit = 0, armyDeployed = 0, armyReinforcedSeen = 0,
              armySparringTaken = 0, armyTrainingTaken = 0, armyReturnedSeen = 0, armyHoldsSeen = 0, armyWaitsSeen = 0,
              armyRefusedHand = 0, armyReturnLimits = 0, armyNoCast = 0, armyBridgeDrops = 0, armyDisbandedSeen = 0,
@@ -11476,7 +13527,7 @@ namespace {
             aao::recon::Memory::DoorBreach &breach = testMemory.routeMemory.breach;
             breach = {};
             breach.active = !breachTags.empty();
-            for (const uint16_t tag : breachTags) breach.fighters[breach.fighterCount++] = tag;
+            for (const uint16_t tag : breachTags) listFighter(breach, tag, typeOfTag(tag));
         }
         const auto breaches = [&](const uint8_t *creature) {
             return std::find(breachTags.begin(), breachTags.end(), get<uint16_t>(creature, 4)) != breachTags.end();
@@ -11547,7 +13598,7 @@ namespace {
                         dropSteps = walk[y * mapWidth + x];
         };
         struct Roster {
-            unsigned all = 0, front = 0;
+            unsigned all = 0, front = 0, engaged = 0;
             std::vector<const uint8_t *> candidates;
         };
         std::vector<std::pair<uint16_t, uint32_t>> sent; // the last time each creature was carried to the front
@@ -11573,7 +13624,10 @@ namespace {
                     ++result.all;
                     continue;
                 }
-                if (modelHostileFight(creature)) continue;
+                if (modelHostileFight(creature)) {
+                    ++result.engaged;
+                    continue;
+                }
                 ++result.all;
                 auto &thing = *reinterpret_cast<dk2::CCreature *>(const_cast<uint8_t *>(creature));
                 const uint32_t state = get<uint32_t>(creature, 0x25E);
@@ -11658,8 +13712,7 @@ namespace {
                 if (left > budget || budget - left > 1)
                     policyViolation(property, property.cases, "the attack management spent more than one action");
                 const bool cast = castSpellCalls != casts;
-                if (cast && (phaseBefore != Phase::Mustering ||
-                             (!musterComplete && tick - mustered < use.armyMusterLimitTicks)))
+                if (cast && (phaseBefore != Phase::Mustering || !musterComplete))
                     policyViolation(property, property.cases, "a Call to Arms was cast before the muster was complete");
                 if (phaseBefore != Phase::Mustering && army.phase == Phase::Mustering) {
                     ++armyStarts;
@@ -11692,7 +13745,6 @@ namespace {
                 }
                 if (army.phase == Phase::Fighting && phaseBefore == Phase::Mustering) {
                     ++armyCasts;
-                    armyCastsAtLimit += !musterComplete;
                     castAt = tick;
                     holdSeen = false;
                     if (get<int32_t>(computer, 0x4EF) != get<uint16_t>(computer, 0x4E9) || !(get<uint32_t>(computer, 0) & 0x80u))
@@ -11755,7 +13807,10 @@ namespace {
                 const auto tile = tileOf(was);
                 const int dx = tile.first - 4, dy = tile.second - (top + 1), radius = int(use.homeRadiusTiles);
                 if (sceneOwner(tile.first, tile.second) != ownId || dx * dx + dy * dy <= radius * radius) return false;
-                if (std::find(members.begin(), members.end(), get<uint16_t>(was, 4)) == members.end()) return false;
+                bool joined = std::find(members.begin(), members.end(), get<uint16_t>(was, 4)) != members.end();
+                for (unsigned i = 0; i < army.memberCount && i < aao::recon::Memory::ArmyOperation::memberSlots && !joined; ++i)
+                    joined = !army.members[i].lost && army.members[i].tag == get<uint16_t>(was, 4);
+                if (!joined) return false;
                 if (get<uint32_t>(was, 0x3E6) & 0x8000u) { // it spars in the keeper's Pit
                     ++armyMemberSpars;
                     return false;
@@ -11784,8 +13839,19 @@ namespace {
             if (arena.player[0x1BF] != 0) policyViolation(property, property.cases, "the army step left a creature in the hand");
             const bool dropped = moved && get<uint32_t>(moved, 0x25E) == model::stateDropped;
             const int dropX = moved ? get<int32_t>(moved, 0xF6) >> 12 : 0, dropY = moved ? get<int32_t>(moved, 0xFA) >> 12 : 0;
+            // The gathering's time is over: what stands at the front is judged by the profile's readiness for an offensive.
+            const bool timeUp = phase == Phase::Mustering && !musteredBefore && tick - mustered >= use.armyMusterLimitTicks;
+            const bool judgedReady = timeUp && dropSteps >= 0 && enough(seen.front + seen.engaged);
             if (army.phase == Phase::Returning || (phase != Phase::Idle && army.phase == Phase::Idle)) {
                 if (phase == Phase::Mustering) armyNoCast += tick - mustered >= use.armyMusterLimitTicks;
+                if (judgedReady && get<uint16_t>(computer, 0x9B) &&
+                    tick - mustered < use.armyMusterLimitTicks + 480) // armyCastPatience: the cast that never came
+                    policyViolation(property, property.cases, "an army that was ready at the end of its gathering was sent home");
+                if (timeUp && !judgedReady && get<uint16_t>(computer, 0x9B)) {
+                    ++armyNotGathered;
+                    if (get<int32_t>(computer, 0x4F3) <= 0)
+                        policyViolation(property, property.cases, "a gathering that failed left no pause before the next attack");
+                }
                 if (phase != Phase::Returning) returnAt = tick;
                 unsigned outside = 0;
                 for (const auto &creature : arena.creatures) {
@@ -11887,9 +13953,14 @@ namespace {
                         ++armyRefusedHand;
                     }
                 }
-                if (phase == Phase::Mustering && budget != 0 &&
-                    army.mustered != (musteredBefore || complete || seen.front * 100 >= share * use.armyMusterPercent))
+                // Nobody to lift ends no gathering: the share at the front does, or the judgement at the time limit.
+                const bool byShare = budget != 0 && (seen.front >= share || seen.front * 100 >= share * use.armyMusterPercent);
+                if (phase == Phase::Mustering && army.mustered != (musteredBefore || judgedReady || byShare))
                     policyViolation(property, property.cases, "the muster was not complete at its share of the army");
+                if (timeUp && army.phase == Phase::Mustering && !judgedReady)
+                    policyViolation(property, property.cases, "an army that is not ready stayed after its gathering time");
+                armyCastsAtLimit += judgedReady && !byShare;
+                armyNobodyToLift += phase == Phase::Mustering && nobodyToSend && seen.front < share && !army.mustered;
             } else if (moved || left != budget) {
                 policyViolation(property, property.cases, "the army step acted without an operation");
             }
@@ -12596,22 +14667,70 @@ namespace {
     // cast on a fighter of the Combat Pit (flag 0x8000), on a worker; without such a creature the step is the native one.
     // The casts are read from the calls of 004BBA40 (the test before a cast on a thing).
     uint64_t impHealSkipped = 0, pitHealSkipped = 0, pitHealOther = 0, pitHealNone = 0;
+    uint64_t pitHealSetDown = 0, pitHealEnemy = 0; // set down in the Pit without the mark yet; fighting an enemy there
     void pitHealProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::BattleStep, rng, arguments);
         quietStubs();
         arena.script.battleMutate = arena.script.creatureMutate = 0;
         const uint32_t off = 1 + rng.below(3); // bit 0: no Heal in the Pit, bit 1: none on Imps
+        arena.script.tallMap = false; // the tiles set below are where the step looks for them
+        put<int32_t>(arena.world, 0x9DA + 0xC, mapWidth);
+        const auto ownRooms = roomsOf(arena.player);
+        const uint16_t pitRoom = ownRooms.empty() ? uint16_t(0) : get<uint16_t>(ownRooms[0], 4);
+        const auto *const foeCreature = model::firstCreature(*reinterpret_cast<const dk2::CPlayer *>(arena.enemy));
+        const uint16_t enemyCreature = foeCreature ? model::tag(*foeCreature) : uint16_t(0);
+        const bool heals = rng.chance(60), enemiesOnly = pitRoom && rng.chance(40); // Heal is what the step chooses; all on the floor fight an enemy
+        if (heals) {
+            put<uint32_t>(arena.computer, 0x4B2, (get<uint32_t>(arena.computer, 0x4B2) & ~(7u << 26)) | 4u << 26);
+            const auto creatures = ownCreatures();
+            const int x = 4 + int(rng.below(mapWidth - 8)), y = 4 + int(rng.below(mapHeight - 8));
+            for (uint8_t *creature : creatures) {
+                put<int32_t>(creature, 0x1A, (x + int(rng.below(4))) << 12 | 0x800); // the step reads the place alone
+                put<int32_t>(creature, 0x1E, (y + int(rng.below(4))) << 12 | 0x800);
+                if (rng.chance(70)) put<int32_t>(creature, 0x40, 1);
+            }
+        }
+        std::vector<const uint8_t *> setDown; // on the Pit's floor, without the mark, and no enemy to fight
         const auto barred = [&](const uint8_t *creature) {
-            return ((off & 1) && (get<uint32_t>(creature, 0x3E6) & 0x8000u)) || ((off & 2) && modelWorker(creature));
+            const size_t slot = creature >= arena.creatures[0] && creature < arena.creatures[0] + sizeof(arena.creatures) ? 0 : 1;
+            const uint8_t *const here = slot ? reinterpret_cast<const uint8_t *>(&arena) + (creature - reinterpret_cast<const uint8_t *>(&initial)) : creature;
+            return ((off & 1) && ((get<uint32_t>(creature, 0x3E6) & 0x8000u) ||
+                                  std::find(setDown.begin(), setDown.end(), here) != setDown.end())) || ((off & 2) && modelWorker(creature));
         };
         bool pit = false;
         for (uint8_t *creature : ownCreatures()) {
             uint32_t flags = get<uint32_t>(creature, 0x3E6) & ~0x8000u;
             if (rng.chance(50)) flags |= 0x8000u;
             put<uint32_t>(creature, 0x3E6, flags);
-            pit = pit || barred(creature);
+            if (enemiesOnly) put<uint32_t>(creature, 0x3E6, flags &= ~0x8000u);
+            if (pitRoom && !(flags & 0x8000u) && (enemiesOnly || rng.chance(40))) {
+                const int x = get<int32_t>(creature, 0x1A) >> 12, y = get<int32_t>(creature, 0x1E) >> 12;
+                if (inMap(x, y)) {
+                    ownRooms[0][0x18] = 0x10;
+                    put<uint16_t>(element(x, y), 8, uint16_t((get<uint16_t>(element(x, y), 8) & 0xF000) | ownId));
+                    put<uint16_t>(element(x, y), 2, uint16_t((get<uint16_t>(element(x, y), 2) & 0xF000) | pitRoom));
+                    const uint16_t foe = enemiesOnly || rng.chance(30) ? enemyCreature : uint16_t(0);
+                    put<uint16_t>(creature, 0x3F9, uint16_t((get<uint16_t>(creature, 0x3F9) & 0xF000) | (foe & 0xFFF)));
+                }
+            }
         }
+        if (pitRoom) // whoever stands on the Pit's floor by now, wherever the mark above was set
+            for (uint8_t *creature : ownCreatures()) {
+                const int x = get<int32_t>(creature, 0x1A) >> 12, y = get<int32_t>(creature, 0x1E) >> 12;
+                if (!inMap(x, y) || ownRooms[0][0x18] != 0x10 || (get<uint16_t>(element(x, y), 2) & 0xFFF) != pitRoom ||
+                    (get<uint16_t>(element(x, y), 8) & 0xFFF) != ownId || model::roomDestroyed(*reinterpret_cast<const dk2::CRoom *>(ownRooms[0])))
+                    continue;
+                const uint8_t *const foe = sceneObject(uint16_t(get<uint16_t>(creature, 0x3F9) & 0xFFF));
+                if ((get<uint16_t>(creature, 0x3F9) & 0xFFF) && foe && get<uint32_t>(foe, 0x12) == model::thingIsCreature &&
+                    get<uint16_t>(foe, 0x28) != ownId) {
+                    ++pitHealEnemy;
+                    continue;
+                }
+                setDown.push_back(creature);
+                pitHealSetDown += (get<uint32_t>(creature, 0x3E6) & 0x8000u) == 0;
+            }
+        for (const uint8_t *creature : ownCreatures()) pit = pit || barred(creature);
         std::memcpy(&initial, &arena, sizeof(arena));
         // A healing spell (data flag 8, not the attacking flag 4) tested on a creature of the keeper it is barred from.
         unsigned imps = 0;
@@ -12654,6 +14773,13 @@ namespace {
         bool healEnhanced = false;
         if (pitHeals(healEnhanced)) {
             policyViolation(property, property.cases, "Heal was cast on a fighter of the Combat Pit, or an Imp, with its entry off");
+            if (std::getenv("AAO_DEBUG_PIT"))
+                for (const uint8_t *one : setDown) {
+                    const int x = get<int32_t>(one, 0x1A) >> 12, y = get<int32_t>(one, 0x1E) >> 12;
+                    std::printf("DEBUG set down tag=%u flags=%X at %d,%d room=%X owner=%X target=%X type=%u\n", unsigned(get<uint16_t>(one, 4)),
+                        unsigned(get<uint32_t>(one, 0x3E6)), x, y, unsigned(get<uint16_t>(element(x, y), 2)), unsigned(get<uint16_t>(element(x, y), 8)),
+                        unsigned(get<uint16_t>(one, 0x3F9)), unsigned(ownRooms[0][0x18]));
+                }
             if (std::getenv("AAO_RECON_TRACE_PROPERTIES")) {
                 for (size_t i = 0; i < trace.size() && i < 80; ++i) std::printf(" %X", trace[i]);
                 std::printf("\n  ids test=%X cast=%X\n", unsigned(idSpellTestThing), unsigned(idSpellCastThing));
@@ -12668,6 +14794,133 @@ namespace {
         pitHealOther += healEnhanced;
         pitHealNone += !pit;
         property.nativeOutcome += !nativePit;
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [hard_strategy.exchanges] keep_mana_spells in the battle step 00503060: a spell held back (battleSpellsHeld, judged by
+    // hard_mana) is tested on nothing and cast on nothing; with none held back the step is the one without the entry.
+    uint64_t heldSpellsKept = 0, heldSpellsOthers = 0, heldSpellsAttack = 0, heldByReserve[4] = {};
+    void battleHeldSpellsProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::BattleStep, rng, arguments);
+        quietStubs();
+        arena.script.battleMutate = arena.script.creatureMutate = 0;
+        const auto own = ownCreatures();
+        if (own.empty()) return;
+        // An exchange of a Black Knight and a spell the keeper has, whose mana is short.
+        int spell = -1;
+        for (int i = 0; i < 12 && spell < 0; ++i)
+            if (arena.spells[i][0] && arena.spells[i][0] < 32 && mirrorSpellData(arena.world, arena.spells[i][0])) {
+                spell = arena.spells[i][0];
+                put<int32_t>(arena.spells[i], 1, 3);
+            }
+        if (spell < 0) return;
+        own.back()[0x36F] = 22;
+        put<uint16_t>(own.back(), 0x3CB, 0);
+        uint8_t *const record = arena.world + 0x2E70;
+        std::memset(record, 0, 0x22); // one recipe (templeRecordSize, below)
+        put<uint32_t>(record, 0, 1);
+        record[4] = 22;
+        put<uint32_t>(record, 6, 3);
+        record[10] = uint8_t(spell);
+        put<uint32_t>(record, 0x12, 2);
+        put<uint32_t>(record, 0x16, 1);
+        put<uint32_t>(record, 0x1A, 13);
+        arena.world[0x731B] = 1;
+        put<int32_t>(arena.player, 0x10EA, 0x7FFFFFFF);
+        // One case in three: the spell is an attacking one, and the first fighter, beside its enemy, asks for it.
+        uint32_t attacking = 0;
+        uint8_t *foe = nullptr;
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId) foe = creature;
+        if (foe && property.cases % 3 == 0) {
+            uint8_t *const fighter = own.front(), *const computer = arena.computer;
+            put<uint32_t>(fighter, 0x25E, battleFightStates().front());
+            put<uint16_t>(fighter, 0x502, get<uint16_t>(foe, 4));
+            std::memcpy(foe + 0x1A, fighter + 0x1A, 12);
+            put<uint32_t>(foe, 0x2A, uint32_t(reinterpret_cast<uintptr_t>(arena.enemy)));
+            put<uint16_t>(foe, 0x10, 0);
+            put<uint16_t>(arena.enemy, 6, get<uint16_t>(foe, 4));
+            arena.presence[get<uint16_t>(foe, 4) & 0xFFF] = 1;
+            put<int32_t>(computer, 0x4F3, 100);                                            // no Call to Arms now
+            put<uint32_t>(computer, 0x4B2, get<uint32_t>(computer, 0x4B2) & ~(7u << 26)); // never a healing spell
+            put<uint32_t>(computer, 0x4B6, (get<uint32_t>(computer, 0x4B6) & ~(7u | 7u << 23)) | 4u << 23); // always a spell, the first
+            uint8_t *const data = const_cast<uint8_t *>(mirrorSpellData(arena.world, uint8_t(spell)));
+            put<uint32_t>(data, 0x54, (get<uint32_t>(data, 0x54) & ~0x18u) | 4u);
+            for (auto &entry : arena.spells)
+                if (entry[0] == spell) put<uint32_t>(entry, 5, 0);
+            attacking = 1u << spell;
+        }
+        modelPush(); // the presence table goes into the image for the runs below
+        struct ImageGuard {
+            ~ImageGuard() { modelRestoreImage(); }
+        } imageGuard;
+        std::memcpy(&initial, &arena, sizeof(arena));
+        aao::recon::Use use;
+        use.battleStep = use.localStrength = use.sacrifice = true;
+        use.memory = &testMemory;
+        use.sacrificeRecipes = uint64_t(1) << 13;
+        use.homeRadiusTiles = rng.chance(80) ? 0 : 100;
+        use.hard.keepMana = true;
+        const auto cast = [&](uint32_t mask) {
+            uint32_t spells = 0;
+            const uint32_t self = anyPlayerIndex(reinterpret_cast<dk2::CPlayer *>(arena.player));
+            testMemory.reset();
+            testMemory.developmentMemory = {};
+            use.hard.keepManaSpells = mask;
+            runFrom(initial, Mode::BattleStep, arguments, use, "enhanced policy");
+            for (size_t i = 0; i + 4 < trace.size(); ++i)
+                if ((trace[i] == idSpellTestAt || ((trace[i] == idSpellTestThing || trace[i] == idSpellCastThing) && trace[i + 4] == 0)) &&
+                    trace[i + 1] == self && trace[i + 2] < 32) // on a thing, or at a place, as most attacking spells are
+                    spells |= 1u << trace[i + 2];
+            return spells;
+        };
+        const uint32_t usual = cast(0);
+        std::memcpy(&afterOriginal, &arena, sizeof(arena));
+        const uint32_t mask = usual && rng.chance(80) ? usual : 1u << (1 + rng.below(12));
+        std::memcpy(&arena, &initial, sizeof(arena));
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        use.hard.keepManaSpells = mask;
+        const uint32_t held = aao::recon::battleSpellsHeld(*reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer), use);
+        const uint32_t now = cast(mask);
+        ++property.cases;
+        if (now & held) policyViolation(property, property.cases, "a battle spell that is held back was used");
+        if (!held && !sameArena(afterOriginal, arena, {}, false))
+            policyViolation(property, property.cases, "without a spell held back the battle step is another one");
+        property.fired += (usual & held) != 0;
+        heldSpellsKept += (usual & held) != 0;
+        heldSpellsOthers += held && (now & ~held);
+        heldSpellsAttack += (usual & held & attacking) != 0;
+
+        // [hard_strategy.mana] alone: a spell is held while it would leave less than its kind's reserve, and is not used then.
+        std::memcpy(&arena, &initial, sizeof(arena));
+        const int32_t mana = int32_t(rng.below(60000));
+        put<int32_t>(arena.player, 0x82, mana);
+        put<uint32_t>(arena.player, 0xB43, 250u << 16 | 250u); // the Heart is far from every fight on the map
+        for (uint8_t *const creature : own)
+            for (const unsigned axis : {0x1A, 0x1E}) put<int32_t>(creature, axis, get<int32_t>(creature, axis) & 0x1FFFF);
+        std::memcpy(&initial, &arena, sizeof(arena));
+        use.hard.keepMana = false;
+        use.homeRadiusTiles = 0;
+        use.hard.healReserve = rng.chance(25) ? 0 : rng.below(60000);
+        use.hard.attackReserve = rng.chance(25) ? 0 : rng.below(60000);
+        uint32_t expected = 0;
+        for (int number = 1; number <= get<int32_t>(arena.world, 0x160C) && number < 32; ++number) {
+            const uint8_t *const data = mirrorSpellData(arena.world, uint8_t(number));
+            if (!data) continue;
+            const uint32_t kinds = get<uint32_t>(data, 0x54);
+            const int64_t left = int64_t(mana) - get<int32_t>(data, 0x58);
+            if ((kinds & 8) && use.hard.healReserve && left < int64_t(use.hard.healReserve)) expected |= 1u << number;
+            if ((kinds & 4) && use.hard.attackReserve && left < int64_t(use.hard.attackReserve)) expected |= 1u << number;
+        }
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        if (aao::recon::battleSpellsHeld(*reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer), use) != expected)
+            policyViolation(property, property.cases, "the spells held for a reserve of mana are not those that would use it");
+        const uint32_t used = cast(0);
+        if (used & expected) policyViolation(property, property.cases, "a battle spell used the mana that was to be left");
+        ++heldByReserve[!use.hard.healReserve && !use.hard.attackReserve ? 0 : !expected ? 1 : used ? 2 : 3];
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
 
@@ -13058,6 +15311,178 @@ namespace {
         testMemory.branchEvents.clear();
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
+    // [creatures.rescue] and a Combat Pit, over a run of ticks on a small model of the engine: a creature knocked out on
+    // the floor (the tiles with the Pit on all eight sides) is raised on a tile of the rim after 20 to 40 ticks (00459A7A).
+    //   - While it lies on the floor no Imp is lifted for it, and it keeps nobody else from being served, a weaker one
+    //     included.
+    //   - No Imp is ever dropped on a Pit's floor.
+    //   - On the rim, beside the Pit and in any other room it is served as everywhere: by the next call with a unit that
+    //     has an Imp left for it.
+    uint64_t rescuePitHeld = 0, rescuePitRaised = 0, rescuePitRim = 0, rescuePitBeside = 0, rescuePitOther = 0,
+             rescuePitWeaker = 0;
+    void rescuePitProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        const auto rooms = roomsOf(arena.player);
+        const auto own = ownCreatures();
+        if (rooms.size() < 2 || own.size() < 5) return;
+        for (uint8_t *room : rooms) {
+            room[0x18] = 0x1F;
+            room[0x9A] = 1;
+        }
+        const int side = 3 + int(rng.below(3)), pitX = 8 + int(rng.below(6)), pitY = 8 + int(rng.below(6));
+        const uint8_t type = rng.chance(80) ? 16 : 4; // else a Hatchery: its inner tiles are ordinary ground
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) element(x, y)[0xC] = 0;
+        t24Room(rooms[0], type, pitX, pitY, side, side);
+        for (int y = pitY + 1; y < pitY + side - 1; ++y)
+            for (int x = pitX + 1; x < pitX + side - 1; ++x) element(x, y)[0xC] = 0xFF;
+        const auto innerAt = [&](int x, int y) {
+            return x > pitX && x < pitX + side - 1 && y > pitY && y < pitY + side - 1;
+        };
+        const auto tileOf = [&](const uint8_t *creature) {
+            return std::make_pair(get<int32_t>(creature, 0x1A) >> 12, get<int32_t>(creature, 0x1E) >> 12);
+        };
+        const auto onFloor = [&](const uint8_t *creature) {
+            const auto at = tileOf(creature);
+            return type == 16 && innerAt(at.first, at.second);
+        };
+        uint8_t *const impDefinition = get<uint8_t *>(own[0], 0x370);
+        impDefinition[0x686] = uint8_t(impDefinition[0x686] | model::definitionWorker);
+        std::vector<uint8_t *> imps, fighters;
+        const uint16_t calm = t24CalmState();
+        for (uint8_t *creature : own) {
+            makeLiftable(rng, creature);
+            put<uint32_t>(creature, 0x25E, calm);
+            put<int32_t>(creature, 0x37A, 0);
+            put<uint16_t>(creature, 0x3CB, 0);
+            put<uint16_t>(creature, 0x3B9, 0);
+            put<uint16_t>(creature, 0x3B7, 0x111); // a bed
+            put<uint16_t>(creature, 0x3C5, 0);
+            put<uint32_t>(creature, 0x3C7, 0);
+            put<uint16_t>(creature, 0x3F9, 0);
+            put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~(0x100000u | 0x200000u | 0x8000u));
+            put<int32_t>(creature, 0x40, 100);
+            creature[0x403] = uint8_t(1 + rng.below(7));
+            creature[0x24E + 0x98] = 0;
+            moveToTile(creature, 4, 4 + int(rng.below(3)));
+            (modelWorker(creature) ? imps : fighters).push_back(creature);
+        }
+        if (imps.size() < 2 || fighters.empty()) return;
+        arena.script.refuseDensity = 0;
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.rescue = true;
+        use.rescueDuringCombat = true;
+        use.rescueImpsPerCreature = 1 + rng.below(3);
+        use.rescueRetryTicks = 60 + rng.below(120);
+        use.rescueKeepImps = 0;
+        use.rescueDistance = 6;
+        testMemory.reset();
+        testMemory.rescueMemory = {};
+        testMemory.branchEvents.clear();
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        arena.player[0x1BF] = 0;
+        arena.player[0x1C0] = 8;
+        boundsLimit = 0xFFFFFFFFu;
+        ++property.cases;
+        const auto lies = [&](const uint8_t *creature) {
+            return (get<uint32_t>(creature, 0x3E6) & 0x200000u) && !get<uint32_t>(creature, 0x3C7);
+        };
+        const auto threat = [&](const uint8_t *creature) {
+            const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+            return int(model::threatAtLevel(*model::definition(thing), model::level(thing)));
+        };
+        struct Known { uint16_t imp, body; uint32_t tick; };
+        std::vector<Known> sent;
+        std::map<const uint8_t *, uint32_t> raise; // when the engine raises a creature that lies on the floor
+        uint32_t tick = 5000 + rng.below(100000);
+        bool acted = false;
+        for (int call = 0; call < 160; ++call) {
+            tick += 1 + rng.below(12);
+            put<uint32_t>(arena.clock, 4, tick);
+            for (uint8_t *creature : own) { // what the hand dropped lands
+                if (get<uint32_t>(creature, 0x25E) == model::stateDropped) {
+                    moveToTile(creature, get<int32_t>(creature, 0xF6) >> 12, get<int32_t>(creature, 0xFA) >> 12);
+                    put<uint32_t>(creature, 0x25E, calm);
+                }
+            }
+            for (uint8_t *fighter : fighters) {
+                if (!(get<uint32_t>(fighter, 0x3E6) & 0x200000u)) {
+                    if (!rng.chance(4)) continue;
+                    const uint32_t where = rng.below(10);
+                    const uint32_t inner = uint32_t(side - 2);
+                    if (where < 6) moveToTile(fighter, pitX + 1 + int(rng.below(inner)), pitY + 1 + int(rng.below(inner)));
+                    else if (where < 8) moveToTile(fighter, pitX, pitY + int(rng.below(uint32_t(side))));
+                    else moveToTile(fighter, pitX - 1, pitY + int(rng.below(uint32_t(side))));
+                    put<uint32_t>(fighter, 0x3E6, get<uint32_t>(fighter, 0x3E6) | 0x200000u);
+                    raise[fighter] = tick + 20 + rng.below(21);
+                } else if (onFloor(fighter) && tick >= raise[fighter]) {
+                    moveToTile(fighter, pitX + int(rng.below(uint32_t(side))), pitY);
+                    ++rescuePitRaised;
+                } else if (lies(fighter) && !onFloor(fighter) && rng.chance(4)) { // carried home, or awake
+                    put<uint32_t>(fighter, 0x3E6, get<uint32_t>(fighter, 0x3E6) & ~0x200000u);
+                    moveToTile(fighter, 4, 5);
+                }
+            }
+            trace.clear();
+            const auto coming = [&](const uint8_t *body) {
+                unsigned count = 0;
+                for (const Known &one : sent) count += one.body == get<uint16_t>(body, 4) && tick - one.tick < use.rescueRetryTicks;
+                return count;
+            };
+            unsigned free = 0;
+            for (const uint8_t *imp : imps) {
+                bool busy = false;
+                for (const Known &one : sent) busy = busy || (one.imp == get<uint16_t>(imp, 4) && tick - one.tick < use.rescueRetryTicks);
+                free += !busy;
+            }
+            int strongest = -1, strongestHeld = -1;
+            for (const uint8_t *fighter : fighters) {
+                if (!lies(fighter)) continue;
+                if (onFloor(fighter)) strongestHeld = std::max(strongestHeld, threat(fighter));
+                else if (coming(fighter) < use.rescueImpsPerCreature) strongest = std::max(strongest, threat(fighter));
+            }
+            const char budget = rng.chance(80) ? 2 : 0;
+            const bool wanted = budget && strongest >= 0 && free;
+            testMemory.branchEvents.clear();
+            const char left = aao::recon::rescueFallen(keeper, budget, use);
+            unsigned impTag = 0, bodyTag = 0, dropped = 0;
+            for (const auto &record : testMemory.branchEvents)
+                if (record.reason == "RESCUE_IMP_SENT")
+                    std::sscanf(record.fields.c_str(), "policy=creatures.rescue creature=%u creature_type=%*u level=%*u imp=%u "
+                        "imp_idle=%*u dropped=%u", &bodyTag, &impTag, &dropped);
+            if ((left != budget) != wanted)
+                policyViolation(property, property.cases, wanted ? "a creature outside the floor was not served"
+                                                                 : "an Imp was lifted for a creature on the Pit's floor");
+            rescuePitHeld += budget && strongestHeld >= 0 && strongest < 0 && left == budget;
+            if (left == budget || !bodyTag) continue;
+            const uint8_t *const body = sceneObject(uint16_t(bodyTag)), *const imp = sceneObject(uint16_t(impTag));
+            if (onFloor(body)) policyViolation(property, property.cases, "an Imp was sent to a creature on the Pit's floor");
+            else if (threat(body) != strongest) policyViolation(property, property.cases, "the strongest creature was not served first");
+            const int dropX = get<int32_t>(imp, 0xF6) >> 12, dropY = get<int32_t>(imp, 0xFA) >> 12;
+            if (!dropped || (type == 16 && innerAt(dropX, dropY)))
+                policyViolation(property, property.cases, "an Imp was dropped on the Pit's floor");
+            if (std::make_pair(dropX, dropY) != tileOf(body))
+                policyViolation(property, property.cases, "the Imp was not dropped beside the creature");
+            const auto at = tileOf(body);
+            ++(t24RoomAt(at.first, at.second) != rooms[0] ? rescuePitBeside : type == 16 ? rescuePitRim : rescuePitOther);
+            rescuePitWeaker += strongestHeld > strongest;
+            sent.erase(std::remove_if(sent.begin(), sent.end(), [&](const Known &one) { return one.imp == impTag; }), sent.end());
+            sent.push_back({uint16_t(impTag), uint16_t(bodyTag), tick});
+            acted = true;
+        }
+        property.fired += acted;
+        property.nativeOutcome += acted;
+        boundsLimit = 3000;
+        testMemory.rescueMemory = {};
+        testMemory.branchEvents.clear();
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+
 
     // The planner 004FAEF0 hands its callees the level grant switch
     // ([advantages] level_grant) and its ceiling, and the researcher room 004FA8D0 the combat holds.
@@ -13265,7 +15690,15 @@ namespace {
         // With an attack rank, a launch asks for a new check of the objectives before the next attack.
         enhanced.attackRank = rng.chance(60) ? 1 + rng.below(4) : 0;
         testMemory.orderMemory.assessed = true;
+        // [hard_strategy.offence] attack_turn_ticks: the clock of the planner's turn is set back by a question it could answer
+        // with an attack, and by no other.
+        enhanced.hard.attackTurnTicks = property.cases % 2 ? 600 : 0;
         const uint32_t result = uint32_t(aao::recon::planAttack(keeper, enhanced));
+        if (testMemory.orderMemory.planned != (enhanced.hard.attackTurnTicks && mayLaunch))
+            policyViolation(property, property.cases, "the clock of Hard's turn for the attack was set back in vain, or not at all");
+        plannerClockKept += enhanced.hard.attackTurnTicks && !mayLaunch;
+        plannerClockSet += enhanced.hard.attackTurnTicks && mayLaunch;
+        enhanced.hard.attackTurnTicks = 0;
         ++property.cases;
         if (testMemory.orderMemory.assessed != !(result && enhanced.attackRank))
             policyViolation(property, property.cases, "a launch did not ask for a new check of the objectives, or another call did");
@@ -13312,7 +15745,7 @@ namespace {
     //     more; an arrival resets them), at most four times; everything else is the native outcome;
     //   - the timeout ends the record's route the same way, as TIMED_OUT, and touches nothing else.
     uint64_t refundStored = 0, refundArrived = 0, refundFailed = 0, refundCapped = 0, refundTimedOut = 0,
-             refundBackoff = 0, refundRunning = 0, refundOpenWay = 0;
+             refundBackoff = 0, refundRunning = 0, refundOpenWay = 0, refundGathering = 0, refundGatheringOpen = 0;
     void attackRefundProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::RouteDig, rng, arguments);
@@ -13345,6 +15778,12 @@ namespace {
         const unsigned failuresBefore = rng.chance(50) ? 0 : rng.below(7);
         testMemory.failures[number] = failuresBefore;
         const auto recordBefore = record;
+        // The wait after a gathering that failed runs on in one case of three (no draw: the scenes stay): the route's end sets its
+        // own pause, and never one that ends sooner.
+        const uint32_t clockNow = get<uint32_t>(arena.clock, 4);
+        const unsigned gathering = property.cases % 3 == 0 ? unsigned(1 + property.cases * 37u % 900u) : 0;
+        if (gathering) testMemory.developmentMemory.failedMusters.until = clockNow + gathering;
+        if (property.cases % 3 == 1 && clockNow > 50) testMemory.developmentMemory.failedMusters.until = clockNow - 20; // over
         std::memcpy(&initial, &arena, sizeof(arena));
         const bool ours = record.active && sameTarget;
         const bool timeout = rng.chance(30);
@@ -13403,7 +15842,9 @@ namespace {
                 pause = 0;
                 ++refundOpenWay;
             }
-            put<int32_t>(expected.computer, 0x4F3, int32_t(pause));
+            put<int32_t>(expected.computer, 0x4F3, int32_t(std::max(pause, gathering)));
+            refundGathering += gathering > pause;
+            refundGatheringOpen += gathering && enhanced.attackOpenRoute && launched && arrived;
             ++property.fired;
             ++property.nativeOutcome; // natively the budget stays spent and the attack mark set
             refundFailed += !timeout;
@@ -13670,6 +16111,9 @@ namespace {
         use.guardWalkTiles = 1 + rng.below(6);
         use.guardedMinCreatures = rng.below(6);
         use.guardedMinAverageLevel = 1 + rng.below(6);
+        // [hard_strategy.expansion] is for objectives: a share no army has changes nothing for an attack.
+        use.hard.guardedByStrength = property.cases % 2 != 0;
+        for (unsigned &share : use.hard.guardedPercent) share = 1000000;
         for (auto &creature : arena.creatures)
             if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId && !modelWorker(creature) &&
                 rng.chance(50)) {
@@ -13984,6 +16428,8 @@ namespace {
     // most) and no fighter is out at an obstacle; from then on, or from a free slot so late, no objective starts and the
     // attack is held until room planning started a task or 60 ticks passed. Without yield_ticks none of it happens.
     uint64_t turnYielded = 0, turnStarted = 0, turnIdle = 0, turnFighters = 0, turnHeld = 0, turnCarried = 0;
+    uint64_t turnGoldYielded = 0, turnGoldKept = 0; // [expansion] gold_route_yields
+    uint64_t turnGoldInTurn = 0, turnGateShut = 0;  // a route to gold in a running turn; a gold search kept from the turn
     void developmentTurnProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -14008,6 +16454,11 @@ namespace {
         use.attackRank = 2;
         use.breachLimitTicks = 1000000;
         use.expansionYieldTicks = rng.chance(90) ? 100 + rng.below(300) : 0;
+        // [expansion] gold_route_yields: in one case of three the routes are planned routes to gold (next phase 6), which
+        // give the slot up by the same rule with the entry and never without it (no draw: the scenes stay).
+        const bool goldCase = property.cases % 3 == 0;
+        use.goldRouteFailure = use.goldRouteFailure || goldCase;
+        use.goldRouteYields = goldCase && property.cases % 2 == 0 && use.expansionYieldTicks;
         testMemory.reset();
         testMemory.developmentMemory = {};
         testMemory.routeMemory = {};
@@ -14047,9 +16498,10 @@ namespace {
             put<uint32_t>(arena.clock, 4, tick);
             trace.clear();
             if (rng.chance(60)) { // a route of an objective, waiting at a tile nobody digs
-                sceneKeeper(7, 4, 7, 10, 20, 10);
-                testMemory.objectiveRouteAnswer = true;
+                sceneKeeper(7, goldCase ? 6 : 4, 7, 10, 20, 10);
+                testMemory.objectiveRouteAnswer = !goldCase;
                 testMemory.objectiveEnds.clear();
+                testMemory.routes.clear();
                 testMemory.routeMemory = {};
                 auto &breach = testMemory.routeMemory.breach;
                 const bool obstacle = rng.chance(40), fighters = obstacle && rng.chance(50);
@@ -14062,23 +16514,48 @@ namespace {
                     breach.fighterCount = fighters;
                     if (fighters) breach.fighters[0] = 0x7FE;
                 }
+                // The heroes that guard land walk about: the time is kept for the land (no draw: the scenes stay).
+                const bool land = obstacle && !goldCase && call % 2;
+                if (land) breach.kind = 2;
                 testMemory.developmentMemory.obstacleTicks = 0;
                 aao::recon::digRoute(keeper, 1, use);
-                const bool expected = use.expansionYieldTicks && !fighters && overdue();
-                turnFighters += use.expansionYieldTicks && fighters && tick - last >= use.expansionYieldTicks << idle;
-                const bool yielded = testMemory.objectiveEnds == std::vector<RouteEnd>{RouteEnd::Yielded};
-                if (yielded != expected || (!expected && !testMemory.objectiveEnds.empty()))
-                    policyViolation(property, property.cases, "a route gave the task slot up too early, too late or not at all");
+                const bool yields = !goldCase || use.goldRouteYields;
+                // A route to gold gives no turn that runs already.
+                turnGoldInTurn += goldCase && use.goldRouteYields && !fighters && due;
+                const bool expected = use.expansionYieldTicks && yields && !fighters && !(goldCase && due) && overdue();
+                turnFighters += use.expansionYieldTicks && yields && fighters && tick - last >= use.expansionYieldTicks << idle;
+                const bool yielded = goldCase
+                    ? testMemory.routes.size() == 1 && testMemory.routes[0].end == RouteEnd::Yielded && testMemory.objectiveEnds.empty()
+                    : testMemory.objectiveEnds == std::vector<RouteEnd>{RouteEnd::Yielded};
+                if (yielded != expected || (!expected && !(goldCase ? testMemory.routes.empty() : testMemory.objectiveEnds.empty())))
+                    policyViolation(property, property.cases, goldCase
+                        ? "a route to gold gave the task slot up without gold_route_yields, too early, too late or not at all"
+                        : "a route gave the task slot up too early, too late or not at all");
+                turnGoldYielded += goldCase && expected;
+                turnGoldKept += goldCase && !use.goldRouteYields && use.expansionYieldTicks && known &&
+                    tick - last >= use.expansionYieldTicks << idle;
                 if (expected) {
                     if (phaseOf(get<uint32_t>(arena.computer, 0)) == 7)
                         policyViolation(property, property.cases, "a route that gave the task slot up goes on");
+                    if (goldCase) { // the turn is room planning's: the slot is free, and no gold search begins meanwhile
+                        if (phaseOf(get<uint32_t>(arena.computer, 0)) != 0)
+                            policyViolation(property, property.cases, "a route to gold gave its turn to the gold search");
+                        aao::recon::Use gate = use;
+                        gate.expansion = false;
+                        gate.goldMarkBatchTiles = 0;
+                        aao::recon::Use plain = gate;
+                        plain.goldRouteYields = false;
+                        if (aao::recon::goldGateOpen(keeper, gate))
+                            policyViolation(property, property.cases, "a gold search may begin in the turn a route to gold gave");
+                        turnGateShut += aao::recon::goldGateOpen(keeper, plain);
+                    }
                     due = true;
                     ran = false;
                     turn = tick;
                     ++turnYielded;
                     once = true;
                     const auto &kept = testMemory.developmentMemory;
-                    if (kept.obstacleTicks != (obstacle ? since : 0) || (obstacle && (kept.obstacleX != 8 || kept.obstacleY != 10)))
+                    if (kept.obstacleTicks != (obstacle ? since : 0) || (obstacle && (kept.obstacleX != (land ? 20 : 8) || kept.obstacleY != 10)))
                         policyViolation(property, property.cases, "the time spent at an obstacle was not kept");
                     turnCarried += obstacle;
                 }
@@ -14691,7 +17168,13 @@ namespace {
             for (int x = roomX; x < roomX + side; ++x) {
                 sceneTile(x, y, 0, ownId);
                 put<uint16_t>(element(x, y), 2, get<uint16_t>(rooms[0], 4));
+                // The room's tiles in a chain, row by row; a tile above the room ends it.
+                const bool last = x == roomX + side - 1 && y == roomY + side - 1;
+                element(x, y)[4] = uint8_t(last ? roomX : x + 1 < roomX + side ? x + 1 : roomX);
+                element(x, y)[5] = uint8_t(last ? roomY - 1 : x + 1 < roomX + side ? y : y + 1);
             }
+        rooms[0][0x2D] = uint8_t(roomX);
+        rooms[0][0x2E] = uint8_t(roomY);
         sceneKeeper(0, 0, roomX, roomY, roomX, roomY);
         auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
         keeper.defaultRoomSize = uint8_t(9 + rng.below(17));
@@ -14934,6 +17417,7 @@ namespace {
     // [economy] gold_marks_by_demand: one step of the seam dig on one gold tile. It is marked while the money, the gold
     // in the Imps' hands and the marked tiles times the tile's gold are below the threshold plus the price of the planned
     // room; without the entry, and on gems, always.
+    uint64_t demandDearer = 0, demandCheaper = 0;
     uint64_t demandLeft = 0, demandMarked = 0, demandGems = 0, demandCarried = 0, demandByMarks = 0, demandRelieved = 0,
              demandReliefOpen = 0;
     void goldDemandProperty(PolicyProperty &property, Rng &rng) {
@@ -14968,9 +17452,19 @@ namespace {
         const bool room = rng.chance(60);
         keeper.currentRoomToBuild = room ? uint8_t(1 + rng.below(16)) : uint8_t(0);
         keeper.defaultRoomSize = uint8_t(1 + rng.below(25));
-        uint64_t demand = threshold;
-        if (room) demand += uint64_t(uint32_t(keeper.world->v_f98_50D0B0_getMyRoomDataObj(keeper.currentRoomToBuild)->moneyCost)) *
-            uint32_t(keeper.defaultRoomSize);
+        // What the room needs to begin, as the price test of room planning will ask it: its configured area (the map's own
+        // without one), its price, and the share or the first tiles asked before it is started.
+        const uint32_t configured = rng.chance(60) ? 9 + rng.below(40) : 0;
+        const unsigned share = rng.chance(45) ? 100 : 10 + rng.below(90), firstTiles = rng.chance(15) ? 1 + rng.below(6) : 0;
+        uint64_t demand = threshold, mapDemand = threshold;
+        if (room) {
+            const uint32_t cost = uint32_t(keeper.world->v_f98_50D0B0_getMyRoomDataObj(keeper.currentRoomToBuild)->moneyCost);
+            const uint32_t area = configured ? configured : uint32_t(keeper.defaultRoomSize);
+            const uint32_t tiles = firstTiles ? std::min<uint32_t>(firstTiles, area)
+                : share >= 100 ? area : std::max<uint32_t>(1, (area * share + 99) / 100);
+            demand += uint64_t(cost) * tiles;
+            mapDemand += uint64_t(cost) * uint32_t(keeper.defaultRoomSize);
+        }
         // The finite gold the keeper's marks hold: gold under some dig tasks of the arena, away from the tile asked
         // about, and counted here.
         unsigned marks = 0;
@@ -14992,6 +17486,9 @@ namespace {
         aao::recon::Use use = reconstructedUse();
         use.memory = &testMemory;
         use.goldMarksByDemand = rng.chance(85);
+        if (room) use.roomTargetArea[keeper.currentRoomToBuild] = uint8_t(configured);
+        use.initialTilesPercent = share;
+        use.startTiles = firstTiles;
         testMemory.reset();
         // [economy.mining_relief]: while mining is suspended a gem without a Treasury with room near is
         // not marked; without a suspension, beside such a Treasury and without the entry the step is unchanged.
@@ -15046,6 +17543,10 @@ namespace {
             demandByMarks += covered && uint64_t(money) + carried < demand;
         }
         demandGems += gem && use.goldMarksByDemand && covered && marked;
+        // The room's own figure decides: the map's area would have called the gold enough, or not enough.
+        const bool mapCovered = uint64_t(money) + carried + uint64_t(marks) * tileGold >= mapDemand;
+        demandDearer += room && use.goldMarksByDemand && !gem && !covered && mapCovered;
+        demandCheaper += room && use.goldMarksByDemand && !gem && covered && !mapCovered;
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
 
@@ -15613,7 +18114,8 @@ namespace {
         const auto fighters = stableFighters(rng, 3, row);
         if (fighters.size() < 2) return;
         sceneKeeper(7, 4, cursorX, row, targetX, row);
-        arena.script.routeFound = arena.script.refuseDensity = 0;
+        arena.script.routeFound = property.cases % 2 ? 255 : 0;
+        arena.script.refuseDensity = 0;
         put<int32_t>(arena.player, 0x6E, 0);
         aao::recon::Use use = reconstructedUse();
         use.memory = &testMemory;
@@ -15744,7 +18246,8 @@ namespace {
         stableFighters(rng, 2, row);
         makeTrap(trapX, row, enemyId, 150, true, water ? 4 : 3, false);
         sceneKeeper(7, 4, cursorX, row, targetX, row);
-        arena.script.routeFound = arena.script.refuseDensity = 0;
+        arena.script.routeFound = property.cases % 2 ? 255 : 0;
+        arena.script.refuseDensity = 0;
         arena.script.placeDensity = 255;
         arena.script.availability[8] = arena.script.availability[0x11] = 3;
         aao::recon::Use use = reconstructedUse();
@@ -15895,10 +18398,244 @@ namespace {
     //     hold of the army's call by a door or trap at its banner, are described where they are checked.
     uint64_t handSightDrops = 0, handSightWaits = 0, handSightHidden[6] = {}, handSightOwnWater = 0, handSightOwnRoom = 0;
     uint64_t handRetreats = 0, handGoesOn = 0;
-    uint64_t handGoesOnWeaker = 0, handLostAllAhead = 0, handClaimBeside = 0, handLandBeside = 0, handWater = 0;
+    uint64_t handGoesOnWeaker = 0, handLostAllAhead = 0, handClaimBeside = 0, handLandBeside = 0, handWater = 0, handWentOn = 0, handRecoveryEnds[2] = {};
     uint64_t handBannerHeld = 0, handBannerBusy = 0;
     uint64_t handBannerMoved = 0, handBannerHoldsDrop = 0;
-    uint64_t handManaHeld = 0;
+    // The wait before a move, the delay of the next cast, the place limit, the superiority of the army at the
+    // banner and the limit of the whole offensive.
+    uint64_t handBannerWaited = 0, handRecast = 0, handRecastDelayed = 0, handPlaceLimit = 0, handPlaceHome = 0,
+        handSuperiorMoved = 0, handSuperiorWeak = 0, handSuperiorDoor = 0, handSuperiorNear = 0, handSuperiorOther = 0,
+        handLimitEnded = 0, handLimitHome = 0, bannerSceneOff = 0, bannerLimitOther = 0, bannerRecastRefused = 0, handSuperiorHome = 0, handHoldGain = 0, handHoldNoEntry = 0, handHoldOver = 0, handPlaceRecast = 0, handPlaceHeart = 0;
+    uint64_t removalOffRemoved = 0, removalOffKept = 0, removalHome = 0, removalHand = 0, removalRangeFree = 0, removalRangeHeld = 0,
+        removalRangeHome = 0, removalOwnEnded = 0, removalOwnKept = 0, removalOwnHome = 0, removalAfterSet = 0, removalAfterNative = 0,
+        removalAfterHome = 0, removalNotMoved = 0, removalNotRecast = 0;
+    uint64_t noFrontEnded = 0, noFrontNoRival = 0, noFrontHeld = 0, noFrontBegun = 0;
+    uint64_t gainFoe = 0, gainPost = 0, gainFront = 0, gainNone = 0, gainHeldByHand = 0, gainEndedByHand = 0, gainOther = 0,
+        gainFrontMissed = 0;
+    uint64_t handManaHeld = 0, handOwnReserve = 0;
+    const char *const recoverySeenNames[] = {
+        "a fixed hold: no look, held to its end", "a hybrid hold before its minimum: no look",
+        "a look that ends the hold: the army strong enough and better placed",
+        "a look that leaves the hold: the army too weak", "a look that leaves the hold: strong enough, no gain",
+        "a look that ends the hold: the rival has no Heart", "a look that ends the hold: the rival is no enemy any more",
+        "a second look within the interval: none", "the next look after the interval",
+        "the hold's own end without an early one", "the launch question during a hold: no look",
+        "a hold of two rivals of which one stands"};
+    uint64_t recoverySeen[std::size(recoverySeenNames)] = {};
+    // [hard_strategy.offence] recovery_mode: the hold after a retreat, asked as the planner and the army ask it.
+    void recoveryPolicyProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::AttackManagement, rng, arguments);
+        quietStubs();
+        auto &script = arena.script;
+        script.attackMutate = script.creatureMutate = script.jobMutate = script.prisonMutate = script.retreatMutate = 0;
+        script.tallMap = false;
+        put<int32_t>(arena.world, 0x9DA + 0xC, mapWidth);
+        uint8_t *const computer = arena.computer;
+        sceneTerrain();
+        sceneAlliances(true);
+        sceneStrengths(rng); // every type has a threat and a health
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 0, ownId);
+        scenePlayers();
+        const auto fighters = stableFighters(rng, 4, 9);
+        // The rival's rooms: the last room of the neutral player's list changes hands.
+        const auto foreign = roomsOf(arena.neutral);
+        if (fighters.size() < 2 || foreign.empty()) return;
+        if (foreign.size() > 1) put<uint16_t>(foreign[foreign.size() - 2], 8, 0);
+        else put<uint16_t>(arena.neutral, 0x36, 0);
+        put<uint16_t>(foreign.back(), 8, 0);
+        put<uint16_t>(foreign.back(), 0x1D, enemyId);
+        put<uint16_t>(arena.enemy, 0x36, get<uint16_t>(foreign.back(), 4));
+        const std::vector<uint8_t *> enemyRooms{foreign.back()};
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(computer);
+        auto &enemy = *reinterpret_cast<dk2::CPlayer *>(arena.enemy);
+        // The rival: a keeper's number (3 or above), in play, with a Heart; hostile (sceneAlliances).
+        const auto stands = [&](dk2::CPlayer &player, const std::vector<uint8_t *> &rooms, bool heart) {
+            player.status = decltype(player.status)(0);
+            for (uint8_t *room : rooms)
+                if (room[0x18] == 5) room[0x18] = 0x1F;
+            if (heart && !rooms.empty()) {
+                rooms[0][0x18] = 5;
+                rooms[0][0x9A] = 0;
+            }
+        };
+        if (arena.enemy[0x10FC] < 3 || arena.enemy[0x10FC] > 15) arena.enemy[0x10FC] = uint8_t(3 + rng.below(5));
+        sceneAlliances(true);
+        stands(enemy, enemyRooms, true);
+        const unsigned enemyNumber = arena.enemy[0x10FC] & 0xF, otherNumber = arena.neutral[0x10FC] & 0xF;
+        // Two rivals in one case of four: the other one (an ally in this scene, so it does not stand as a rival).
+        const bool two = otherNumber != enemyNumber && rng.chance(25);
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.army = true;
+        use.armyRetreat = true;
+        use.attackReadinessCount = true;
+        use.armyMinimumLevel = 1;
+        use.armyMinimumHealthPercent = 0;
+        use.retreatHoldTicks = 600 + rng.below(1200);
+        use.hard.recoveryMode = rng.below(3);
+        use.hard.recoveryMinimumTicks = use.hard.recoveryMode == 2 ? 60 + rng.below(300) : rng.below(200);
+        use.hard.recoveryReassessTicks = 30 + rng.below(120);
+        use.hard.recoveryStrengthPercent = 20 + rng.below(200);
+        use.hard.recoveryGainPercent = rng.below(60);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.branchEvents.clear();
+        const uint32_t retreatTick = 5000 + rng.below(3000);
+        auto &recovery = testMemory.developmentMemory.recovery;
+        recovery.active = true;
+        recovery.attacked = uint16_t(1u << enemyNumber | (two ? 1u << otherNumber : 0));
+        recovery.tick = retreatTick;
+        recovery.holdUntil = retreatTick + use.retreatHoldTicks;
+        // The strengths of the retreat: of the size of what the scene holds now, so that every verdict arises.
+        put<uint32_t>(arena.world, 4, uint32_t(reinterpret_cast<uintptr_t>(arena.clock)));
+        put<uint32_t>(arena.clock, 4, retreatTick);
+        {
+            // One look with thresholds that cannot pass tells the scene's strengths; the memory is put back after it.
+            aao::recon::Use probe = use;
+            probe.hard.recoveryMode = 1;
+            probe.hard.recoveryStrengthPercent = 1000;
+            recovery.defence = 0xFFFFFFFFu;
+            aao::recon::offensiveHeld(keeper, probe);
+        }
+        int64_t sceneOwn = -1, sceneEnemy = -1;
+        for (const auto &event : testMemory.branchEvents)
+            if (event.reason == "ARMY_RECOVERY_REASSESSED") {
+                sceneOwn = int64_t(t24Field(event.fields, "army"));
+                sceneEnemy = int64_t(t24Field(event.fields, "enemy_now"));
+            }
+        testMemory.branchEvents.clear();
+        if (sceneOwn <= 0) return; // nobody fit in this scene
+        recovery.lookTick = 0;
+        recovery.defence = uint32_t(sceneOwn / 2 + rng.below(uint32_t(sceneOwn)));
+        recovery.enemyThen = rng.chance(15) ? 0 : uint32_t(sceneEnemy / 2 + rng.below(uint32_t(sceneEnemy + 1)));
+        recovery.ownThen = rng.chance(15) ? 0 : uint32_t(sceneOwn / 3 + rng.below(uint32_t(sceneOwn)));
+        ++property.cases;
+        const auto held = [&](uint32_t tick) {
+            put<uint32_t>(arena.clock, 4, tick);
+            testMemory.branchEvents.clear();
+            return aao::recon::offensiveHeld(keeper, use);
+        };
+        const auto looks = [&] { return testMemory.eventCount("ARMY_RECOVERY_REASSESSED"); };
+        // The verdict of a look by the numbers its record names.
+        const auto verdict = [&](const aao::recon::Memory::Development::Recovery &before, bool &gone) {
+            int64_t own = -1, enemyNow = -1, standing = -1;
+            for (const auto &event : testMemory.branchEvents)
+                if (event.reason == "ARMY_RECOVERY_REASSESSED") {
+                    own = int64_t(t24Field(event.fields, "army"));
+                    enemyNow = int64_t(t24Field(event.fields, "enemy_now"));
+                    standing = int64_t(testMemory.eventCount("ARMY_RECOVERY_REASSESSED", "cause=RIVAL_GONE") ? 0 : 1);
+                }
+            gone = standing == 0;
+            if (gone) return true;
+            // Whole numbers throughout: the scene's strengths are far below the sizes at which the code clamps.
+            const int64_t part = before.enemyThen ? int64_t(before.defence) * enemyNow / int64_t(before.enemyThen)
+                                                  : int64_t(before.defence);
+            const int64_t needed = part * int64_t(use.hard.recoveryStrengthPercent) / 100;
+            const int64_t wanted = 100 + int64_t(use.hard.recoveryGainPercent);
+            bool gained;
+            if (before.enemyThen && enemyNow > 0)
+                gained = own * int64_t(before.enemyThen) / int64_t(before.ownThen ? before.ownThen : 1) * 100 >= enemyNow * wanted;
+            else
+                gained = own * 100 >= int64_t(before.ownThen) * wanted;
+            return own >= needed && gained;
+        };
+        const auto same = [](const aao::recon::Memory::Development::Recovery &a, const aao::recon::Memory::Development::Recovery &b) {
+            return a.active == b.active && a.attacked == b.attacked && a.tick == b.tick && a.holdUntil == b.holdUntil &&
+                a.defence == b.defence && a.enemyThen == b.enemyThen && a.ownThen == b.ownThen;
+        };
+        // What the rival is at the looks: as it is (0), without a Heart (1), an ally (2), out of the game (3).
+        const unsigned fate = rng.chance(35) ? 1 + rng.below(3) : 0;
+        const auto before = recovery;
+        // The launch question never looks.
+        put<uint32_t>(arena.clock, 4, retreatTick + use.hard.recoveryMinimumTicks + 1);
+        testMemory.branchEvents.clear();
+        aao::recon::attackMayLaunch(keeper, use);
+        if (looks() || !same(recovery, before) || recovery.lookTick)
+            policyViolation(property, property.cases, "the launch question looked at the hold of a retreat");
+        ++recoverySeen[10];
+        if (use.hard.recoveryMode == 0) { // fixed
+            bool wrong = false;
+            for (uint32_t at = retreatTick + 1; at < before.holdUntil; at += 37) wrong |= !held(at) || looks() != 0;
+            wrong |= held(before.holdUntil) || !same(recovery, before);
+            if (wrong) policyViolation(property, property.cases, "a fixed hold was looked at, or did not last to its end");
+            ++recoverySeen[0];
+            ++property.fired;
+            return;
+        }
+        uint32_t tick = retreatTick + 1;
+        if (use.hard.recoveryMode == 2 && use.hard.recoveryMinimumTicks > 2) {
+            const uint32_t early = retreatTick + 1 + rng.below(use.hard.recoveryMinimumTicks - 1);
+            if (!held(early) || looks() || !same(recovery, before) || recovery.lookTick)
+                policyViolation(property, property.cases, "a hybrid hold was looked at before its minimum");
+            ++recoverySeen[1];
+            tick = retreatTick + use.hard.recoveryMinimumTicks;
+        }
+        if (tick >= before.holdUntil) return;
+        if (fate == 1) stands(enemy, enemyRooms, false);
+        if (fate == 2) arena.player[0x1AE + arena.enemy[0x10FC]] = 1;
+        if (fate == 3) enemy.status = decltype(enemy.status)(1 + 2 * rng.below(2));
+        // The army between the retreat and the looks: as it is, wounded, or healed.
+        for (uint8_t *creature : fighters)
+            if (rng.chance(30)) {
+                const auto &thing = *reinterpret_cast<dk2::CCreature *>(creature);
+                put<int32_t>(creature, 0x40, std::max<int32_t>(1, int32_t(int64_t(model::fullHealth(thing)) * (5 + rng.below(96)) / 100)));
+            }
+        bool ended = false;
+        unsigned made = 0;
+        for (int round = 0; round < 6 && !ended && tick < before.holdUntil; ++round) {
+            const auto was = recovery;
+            const bool answer = held(tick);
+            if (looks() != 1) {
+                policyViolation(property, property.cases, "a due look at the hold of a retreat was not made");
+                return;
+            }
+            ++made;
+            bool gone = false;
+            const bool ends = verdict(was, gone);
+            if (gone != (fate != 0))
+                policyViolation(property, property.cases, fate ? "a rival that is gone was taken for standing"
+                                                               : "a standing rival was taken for gone");
+            recoverySeen[11] += two && !gone;
+            if (ends == answer)
+                policyViolation(property, property.cases, ends ? "a hold went on although its look ended it"
+                                                               : "a hold ended although its look left it");
+            if (ends) {
+                if (recovery.active || held(tick + 1) || looks())
+                    policyViolation(property, property.cases, "a hold that ended early was not over");
+                recoverySeen[gone ? (fate == 1 ? 5 : 6) : 2] += 1;
+                ended = true;
+                break;
+            }
+            if (!same(recovery, was) || recovery.lookTick != tick)
+                policyViolation(property, property.cases, "a look that left the hold changed more than its own clock");
+            const bool weak = testMemory.eventCount("ARMY_RECOVERY_REASSESSED", "cause=TOO_WEAK") != 0;
+            ++recoverySeen[weak ? 3 : 4];
+            // Within the interval: no look. After it: the next one.
+            const uint32_t within = tick + 1 + rng.below(use.hard.recoveryReassessTicks - 1);
+            if (within < before.holdUntil) {
+                if (!held(within) || looks())
+                    policyViolation(property, property.cases, "a hold was looked at again within its interval");
+                ++recoverySeen[7];
+            }
+            tick += use.hard.recoveryReassessTicks;
+            recoverySeen[8] += round > 0;
+            // The army recovers between the looks in some cases.
+            for (uint8_t *creature : fighters)
+                if (rng.chance(40)) put<int32_t>(creature, 0x40, std::max<int32_t>(1, model::fullHealth(*reinterpret_cast<dk2::CCreature *>(creature))));
+        }
+        if (!ended) {
+            if (held(before.holdUntil) || looks() || !recovery.active)
+                policyViolation(property, property.cases, "the hold's own end was not its end, or forgot the retreat");
+            ++recoverySeen[9];
+        }
+        property.fired += made != 0;
+    }
+
+    uint64_t handThirdTrap = 0, handThirdCreature = 0, handThirdElsewhere = 0, handThirdRetreats = 0;
     void armyByHandProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::AttackManagement, rng, arguments);
@@ -16077,6 +18814,12 @@ namespace {
         // (with without_call_to_arms). poorMana: the mana covers the cost and not twice the cost; the call never joins.
         const int32_t callCost = int32_t(2000 + rng.below(12000));
         const bool poorMana = joinAt && use.armyWithoutCall && rng.chance(40);
+        // [hard_strategy.mana] call_to_arms_reserve in one case of three: so much is left in place of the cost again.
+        if (property.cases % 3 == 0) use.hard.callReserve = 1 + uint32_t(property.cases * 7919u % 30000u); // no draw: the scenes stay
+        // [hard_strategy.offence] hand_goes_on in one case of four: an attack by hand whose fighter still fights the enemy
+        // does not end at call_to_arms_hold_ticks.
+        use.hard.handGoesOn = property.cases % 4 == 1;
+        const int32_t callLeaves = use.hard.callReserve ? int32_t(use.hard.callReserve) : callCost;
         for (int i = 0; i < 12; ++i) {
             std::memset(arena.spellData[i], 0, sizeof(arena.spellData[i]));
             arena.spellData[i][0x75] = uint8_t(i + 1);
@@ -16084,8 +18827,8 @@ namespace {
         }
         put<uint32_t>(arena.world, 0x1604, uint32_t(reinterpret_cast<uintptr_t>(arena.spellData)));
         put<int32_t>(arena.world, 0x160C, 12);
-        put<int32_t>(arena.player, 0x82, poorMana ? callCost + int32_t(rng.below(uint32_t(callCost)))
-                                                   : 2 * callCost + int32_t(rng.below(50000)));
+        put<int32_t>(arena.player, 0x82, poorMana ? callCost + int32_t(rng.below(uint32_t(callLeaves)))
+                                                   : callCost + callLeaves + int32_t(rng.below(50000)));
         bool manaHeld = false;
         uint8_t *const fighter = fighters[0];
         // An offensive by hand at a frontline loses retreat_after_losses fighters at once
@@ -16101,6 +18844,10 @@ namespace {
             !joinAt && !fights && fighters.size() >= 3 && (battle || rng.chance(60));
         const bool progressCase = retreatCase && rng.chance(40);
         const bool allLostProgress = retreatCase && !progressCase && rng.chance(50);
+        // thirdCase (no draw: the scenes stay): survivors at 1 health, the attacked keeper's creature gone from the battle, and
+        // forces of a third player there. Hostile, its trap and its creature count for the defence and the offensive retreats;
+        // allied they do not count; and the creature does not count while it fights somebody else's creature.
+        const bool thirdCase = retreatCase && !progressCase && !allLostProgress && property.cases % 2 == 0;
         use.armyRetreat = retreatCase;
         use.retreatAfterLosses = 1 + rng.below(2);
         use.retreatHoldTicks = 300 + rng.below(300);
@@ -16110,6 +18857,29 @@ namespace {
             if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId &&
                 (get<int32_t>(creature, 0x1A) >> 12) == enemyX && (get<int32_t>(creature, 0x1E) >> 12) == enemyY)
                 nearEnemy = creature;
+        // A creature an exchange waits for is no fighter of the army (one case of five; no draw: the scenes stay). The
+        // scene's creatures have any byte as their type; the kept one gets a type of its own.
+        uint16_t armyKept = 0;
+        testMemory.developmentMemory.sacrifice = {};
+        if (property.cases % 5 == 2 && fighters.size() > 1 && fighters.back() != fighter) {
+            constexpr unsigned keptType = 63;
+            for (uint8_t *creature : ownCreatures()) {
+                auto &one = *reinterpret_cast<dk2::CCreature *>(creature);
+                if (one.typeId == keptType) one.typeId = decltype(one.typeId)(keptType - 1);
+            }
+            reinterpret_cast<dk2::CCreature *>(fighters.back())->typeId =
+                decltype(reinterpret_cast<dk2::CCreature *>(fighters.back())->typeId)(keptType);
+            armyKept = get<uint16_t>(fighters.back(), 4);
+            use.sacrifice = true;
+            use.hard.exchangesFirst = true;
+            use.hard.exchangeReserve = 200;
+            use.expelCheckTicks = 1000000;
+            use.sacrificeMaxLevel = 10;
+            use.templeExchange = uint64_t(1) << keptType;
+            use.templeMaximum[keptType] = 0;
+            testMemory.developmentMemory.sacrifice.awaited = uint64_t(1) << keptType;
+            testMemory.developmentMemory.sacrifice.awaitedTick = tick;
+        }
         bool knocked = false, retreatSeen = false;
         uint32_t knockTick = 0;
         std::vector<std::pair<uint16_t, uint32_t>> sent;
@@ -16125,11 +18895,11 @@ namespace {
             aao::recon::manageAttack(keeper, 1, use);
             if (army.byHand && !handAt) handAt = tick;
             if (retreatCase && !knocked && handAt && tick - handAt >= 60 && nearEnemy &&
-                army.memberCount >= (progressCase ? use.retreatAfterLosses + 1 : 2)) {
+                army.memberCount >= (progressCase || thirdCase ? use.retreatAfterLosses + 1 : 2)) {
                 // The knock-out: progressCase keeps one participant standing and knocks out the enemy in sight too.
                 unsigned out = 0;
-                const unsigned wanted = progressCase ? std::min<unsigned>(use.retreatAfterLosses, army.memberCount - 1)
-                                                     : army.memberCount;
+                const unsigned wanted = progressCase || thirdCase ? std::min<unsigned>(use.retreatAfterLosses, army.memberCount - 1)
+                                                                  : army.memberCount;
                 for (unsigned i = 0; i < army.memberCount; ++i) {
                     army.members[i].value = 1;
                     for (uint8_t *creature : fighters) {
@@ -16137,7 +18907,7 @@ namespace {
                         if (out < wanted) {
                             put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x200000u);
                             ++out;
-                        } else if (progressCase) {
+                        } else if (progressCase || thirdCase) {
                             put<int32_t>(creature, 0x40, 1);
                         }
                     }
@@ -16148,12 +18918,81 @@ namespace {
                     unsigned foe = 0;
                     while (foe < army.foeCount && army.foes[foe].tag != foeTag) ++foe;
                     if (foe == army.foeCount && foe < aao::recon::Memory::ArmyOperation::memberSlots)
-                        army.foes[army.foeCount++] = {foeTag, false, 0};
+                        army.foes[army.foeCount++] = {foeTag, uint8_t(reinterpret_cast<dk2::CCreature *>(nearEnemy)->typeId), false, 0};
                     if (foe < army.foeCount) army.foes[foe].value = 100;
+                    if (foe < army.foeCount && rng.chance(40)) { // it died instead, and another creature has its tag
+                        auto &enemy = *reinterpret_cast<dk2::CCreature *>(nearEnemy);
+                        enemy.typeId = decltype(enemy.typeId)(enemy.typeId + 1);
+                        put<uint32_t>(nearEnemy, 0x3E6, get<uint32_t>(nearEnemy, 0x3E6) & ~0x200000u);
+                    }
                 }
                 if (progressCase) {
                     use.armyReinforce = false;
                     setTrapKind(makeTrap(enemyX, enemyY, enemyId, 500, true, 3, false), testFearTrap, 30000);
+                }
+                if (thirdCase && out >= use.retreatAfterLosses) {
+                    use.armyReinforce = false;
+                    scenePlayers();
+                    sceneThreatTables();
+                    uint8_t *third = nullptr, *bystander = nullptr; // two more creatures of the attacked keeper, far away
+                    for (auto &creature : arena.creatures)
+                        if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId && creature != nearEnemy) {
+                            if (!third) third = creature;
+                            else if (!bystander) bystander = creature;
+                        }
+                    moveToTile(nearEnemy, 1, 1);
+                    setTrapKind(makeTrap(enemyX, enemyY, neutralId, 500, true, 3, false), testFearTrap, 30000);
+                    if (third) {
+                        auto &thing = *reinterpret_cast<dk2::CCreature *>(third);
+                        put<uint16_t>(third, 0x28, neutralId);
+                        put<uint16_t>(third, 0x3CB, 0);
+                        put<uint32_t>(third, 0x3E6, get<uint32_t>(third, 0x3E6) & ~(0x200000u | model::flagNeverPicked));
+                        put<uint32_t>(third, 0x25E, t24CalmState());
+                        put<int32_t>(third, 0x37A, 0);
+                        put<uint16_t>(third, 0x3F9, 0);
+                        put<int32_t>(third, 0x40, std::max<int32_t>(1, model::fullHealth(thing)));
+                        moveToTile(third, enemyX, enemyY);
+                    }
+                    static Arena thirdScene;
+                    std::memcpy(&thirdScene, &arena, sizeof(arena));
+                    const auto armyBefore = testMemory.armyMemory;
+                    const auto developmentBefore = testMemory.developmentMemory;
+                    const auto routeBefore = testMemory.routeMemory;
+                    const auto restore = [&](bool hostile) {
+                        std::memcpy(&arena, &thirdScene, sizeof(arena));
+                        testMemory.armyMemory = armyBefore;
+                        testMemory.developmentMemory = developmentBefore;
+                        testMemory.routeMemory = routeBefore;
+                        testMemory.branchEvents.clear();
+                        arena.player[0x1AE + arena.neutral[0x10FC]] = hostile ? 0 : 1;
+                    };
+                    // The defence the reassessment reports. fight 1: the third creature fights one of the attacked keeper's;
+                    // 2: it fights a participant of the army.
+                    const auto defenceOf = [&](bool hostile, int fight) -> int64_t {
+                        restore(hostile);
+                        if (third && fight) {
+                            put<int32_t>(third, 0x37A, 1);
+                            put<uint16_t>(third, 0x3F9, get<uint16_t>(fight == 1 ? (bystander ? bystander : nearEnemy) : fighter, 4));
+                        }
+                        aao::recon::commandArmy(keeper, 1, use);
+                        for (const auto &event : testMemory.branchEvents)
+                            if (event.reason == "ARMY_REASSESSED") return int64_t(t24Field(event.fields, "defence"));
+                        return -1;
+                    };
+                    const int64_t allied = defenceOf(false, 0), elsewhere = defenceOf(true, 1), ours = defenceOf(true, 2),
+                        idle = defenceOf(true, 0);
+                    if (allied < 0 || idle < 0 || elsewhere < 0 || ours < 0)
+                        policyViolation(property, property.cases, "an offensive was not reassessed after its losses");
+                    else if (idle < allied + 30000)
+                        policyViolation(property, property.cases, "a third player's forces at the battle were not counted for the defence");
+                    else if (elsewhere != allied + 30000)
+                        policyViolation(property, property.cases, "a creature that fights somebody else was counted, or the trap beside it was not");
+                    else if (ours != idle)
+                        policyViolation(property, property.cases, "a third player's creature that fights the army was not counted");
+                    handThirdTrap += idle >= allied + 30000;
+                    handThirdCreature += third && idle > allied + 30000;
+                    handThirdElsewhere += third && idle > elsewhere;
+                    restore(true);
                 }
                 knocked = out >= use.retreatAfterLosses;
                 knockTick = tick;
@@ -16164,9 +19003,12 @@ namespace {
                 const bool retreated = testMemory.eventCount("ARMY_RETREAT_STARTED") != 0;
                 const bool judged = testMemory.eventCount("ARMY_REASSESSED") != 0;
                 if (!judged) policyViolation(property, property.cases, "an offensive was not reassessed after its losses");
-                const bool allLost = !progressCase;
+                const bool allLost = !progressCase && !thirdCase;
                 if (allLost && !retreated)
                     policyViolation(property, property.cases, "an offensive with no participant left did not retreat");
+                if (thirdCase && !retreated)
+                    policyViolation(property, property.cases, "an offensive outmatched by a third player's forces at the battle did not retreat");
+                handThirdRetreats += thirdCase && retreated;
                 if ((progressCase || allLostProgress) && testMemory.eventCount("ARMY_REASSESSED", "progress=value") == 0)
                     policyViolation(property, property.cases, "the fall of the enemy in sight was not seen as progress");
                 if (progressCase && (retreated || testMemory.eventCount("ARMY_REASSESSED", "verdict=continue") == 0))
@@ -16196,8 +19038,32 @@ namespace {
                     if (testMemory.eventCount("ARMY_REINFORCED") || testMemory.eventCount("ARMY_DEPLOYED"))
                         policyViolation(property, property.cases, "a fighter was dropped after the retreat");
                     // After the hold the army may muster again only once it has recovered (or against another player).
+                    // [hard_strategy.offence] recovery_limit_ticks in every second case: so long after the retreat the wait
+                    // for the strength ends.
+                    // What stands after the hold (no draw: the scenes stay): as it is (0); the fallen have come round (1); they
+                    // have, and the enemy was far stronger than the army is (2, and 3 with the limit).
+                    const uint32_t retreatedAt = recovery.tick;
+                    const unsigned after = unsigned(property.cases % 4);
+                    if (after)
+                        for (uint8_t *creature : fighters) put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~0x200000u);
+                    if (after >= 2) testMemory.developmentMemory.recovery.defence = 0x40000000u;
+                    use.hard.recoveryLimitTicks = after == 3 ? use.retreatHoldTicks + 90 : 0;
                     put<uint32_t>(arena.clock, 4, knockTick + use.retreatHoldTicks + 3);
                     aao::recon::manageAttack(keeper, 1, use);
+                    if (testMemory.eventCount("ARMY_WAITS", "cause=NOT_RECOVERED") && !testMemory.eventCount("ARMY_RECOVERED")) {
+                        const uint32_t limit = retreatedAt + use.retreatHoldTicks + 90;
+                        put<uint32_t>(arena.clock, 4, limit - 33); // the army looks once in 30 ticks
+                        aao::recon::manageAttack(keeper, 1, use);
+                        if (testMemory.eventCount("ARMY_RECOVERED"))
+                            policyViolation(property, property.cases, "the wait for the army's strength ended before its limit");
+                        put<uint32_t>(arena.clock, 4, limit);
+                        aao::recon::manageAttack(keeper, 1, use);
+                        const bool byTime = testMemory.eventCount("ARMY_RECOVERED", "by=time") != 0;
+                        if (byTime != (use.hard.recoveryLimitTicks != 0) || recovery.active == byTime)
+                            policyViolation(property, property.cases, byTime ? "the wait for the army's strength ended by time without the entry"
+                                                                             : "the wait for the army's strength knew no end");
+                        ++handRecoveryEnds[byTime];
+                    }
                     if (testMemory.eventCount("ARMY_WAITS", "cause=NOT_RECOVERED") == 0 &&
                         testMemory.eventCount("ARMY_RECOVERED") == 0 && testMemory.eventCount("ARMY_MUSTERS") == 0 &&
                         testMemory.eventCount("ARMY_WAITS", "cause=NO_FRONTLINE") == 0 &&
@@ -16226,6 +19092,8 @@ namespace {
                 if (get<uint32_t>(creature, 0x25E) != model::stateDropped) continue;
                 const uint16_t tag = get<uint16_t>(creature, 4);
                 ++dropped;
+                if (armyKept && tag == armyKept) policyViolation(property, property.cases, "a creature an exchange waits for was taken for the army");
+                armyKeptSeen += armyKept != 0;
                 const int dropX = get<int32_t>(creature, 0xF6) >> 12, dropY = get<int32_t>(creature, 0xFA) >> 12;
                 if (!use.armyDropInSight && dropX != border)
                     policyViolation(property, property.cases, "a fighter was not dropped on the ground nearest the enemy Heart");
@@ -16274,6 +19142,8 @@ namespace {
                         policyViolation(property, property.cases, "an attack by hand ended for no contact although it fought");
                     if (tick - handAt < use.armyCallHoldTicks)
                         policyViolation(property, property.cases, "the attack by hand ended before call_hold_ticks");
+                    if (use.hard.handGoesOn && fights)
+                        policyViolation(property, property.cases, "an attack by hand that still fought the enemy, and had lost nothing, ended at its limit");
                     handContactKept += contactRule;
                 }
                 if (get<int32_t>(computer, 0x4F3) != int32_t(uint32_t(computer[0x4EE]) << 2))
@@ -16281,7 +19151,12 @@ namespace {
                 ++handEnded;
             }
         }
+        if (use.hard.handGoesOn && fights && handAt && !ended && army.byHand && tick - handAt > use.armyCallHoldTicks + 30) {
+            if (testMemory.eventCount("ARMY_GOES_ON") != 1) policyViolation(property, property.cases, "an attack by hand that went on past its limit was not recorded once");
+            ++handWentOn;
+        }
         handManaHeld += poorMana && manaHeld;
+        handOwnReserve += poorMana && manaHeld && use.hard.callReserve > uint32_t(callCost);
         if (!use.armyWithoutCall) {
             if (dropped || army.phase != Phase::Idle || testMemory.eventCount("ARMY_WAITS") == 0)
                 policyViolation(property, property.cases, "an army was gathered without a Call to Arms and without the entry");
@@ -16307,7 +19182,7 @@ namespace {
         } else if (!retreatSeen) {
             ++property.fired;
             ++property.nativeOutcome;
-            if (!handAt || testMemory.eventCount("ARMY_ATTACKS_BY_HAND") != 1 || dropped < fighters.size())
+            if (!handAt || testMemory.eventCount("ARMY_ATTACKS_BY_HAND") != 1 || dropped + (armyKept ? 1 : 0) < fighters.size())
                 policyViolation(property, property.cases, "the army did not attack by hand");
             handAttacks += handAt != 0;
             handWater += crossing == 1 && handAt;
@@ -16440,6 +19315,992 @@ namespace {
         testMemory.branchEvents.clear();
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
+
+    // [attack.army]: the banner of the army's own call, on the field of army_by_hand: the keeper's land, a neutral
+    // strip, the attacked keeper's land with its Heart; an enemy stands in sight of the border (the frontline), and the
+    // army's call stands far beyond it, beside the enemy Heart, with nothing to fight around it. One of four per case:
+    //   0. banner_move_wait_ticks and recast_delay_ticks: the free banner moves after its wait, not before; the call is
+    //      cast again at the frontline, not before its delay.
+    //   1. banner_place_limit_ticks: a door or trap of the attacked keeper holds the banner; at the limit of its stay it
+    //      moves all the same (after the wait); never before, and never in a stand at home.
+    //   2. advance_superiority_percent: an enemy stands at the banner, two fighters of the keeper beside it. The banner
+    //      moves on exactly when their strength is the percent of the enemy's, no door is attacked there and the frontline
+    //      lies beyond the banner's range; the strengths against a count written here.
+    //   3. offensive_limit_ticks: the offensive ends so long after its fight began, a gain a moment ago or not; a stand at
+    //      home does not.
+    //   4. hold_from_progress: a fighter of the army fights an enemy and the call has one tick left. It is held while
+    //      call_to_arms_hold_ticks have not passed since the cast, or, with the entry, since the offensive's last gain.
+    //
+    // The same field serves the property offensive_call (variants 5 and 6):
+    //   5. [attack.army] call_removal_after, _enemy, _range, _own: the removal conditions of the army's own call in an
+    //      offensive. The native test 004FEFC0 against a count written here, with the offensive's values in an offensive
+    //      and the profile's in a stand at home and for a call that is not the army's; the army's own rules (a door two
+    //      tiles from the banner); the end of an offensive by hand below its own limit of fighters; the counter of a
+    //      call the army casts. The profile's values are the same after every test.
+    //   6. The gains of an offensive: an enemy lost, a door destroyed, a frontline nearer the front. Each notes the gain
+    //      (and the last two the contact); without one nothing is noted. Then by hand, call_to_arms_hold_ticks over since
+    //      the cast: the offensive ends, unless hold_from_progress counts from the gain.
+    // The property army_clocks on the same field, one of six per case:
+    //   0. The hold of an offensive by hand during which defenders were at home for the Heart: it ends call_to_arms_hold_ticks after
+    //      the cast (with hold_from_progress the last gain), later by the part of the defence after that, and never sooner.
+    //   1. The time of a gathering rests while a Call to Arms stands that is not the army's, for 480 ticks in all.
+    //   2. Gatherings that fail in a row: the wait grows with their own number, whatever becomes of the routes; an offensive that
+    //      begins ends it.
+    //   3. The pause after an attack holds a new offensive back, not an army that is gathering: it attacks as soon as it is gathered.
+    //   4. An army that clears a route begins at its time limit with whoever is there; neither it nor a stand at home counts as an
+    //      offensive that began.
+    //   5. While a critical threat to the Heart is not met, nobody is sent to the front.
+    static const char *const armyClockNames[] = {"a defence of the Heart that began before the last cast", "one that began after it",
+        "a hold counted from a gain, the defence before it", "a gain after the defence", "a hold without any gain rule",
+        "a gathering without a foreign call", "one whose time rested", "one whose time rested for the longest it may",
+        "a second failure", "a fourth and later failure", "a tunnel dug between two failures", "an offensive that began after failures",
+        "a pause that holds a new offensive back", "an army that attacks in a pause that began during its gathering",
+        "an army that clears a route begins at its limit", "a stand at home begins, the failures stay",
+        "nobody sent while the Heart is in danger", "a fighter sent without the danger"};
+    uint64_t armyClockSeen[std::size(armyClockNames)] = {};
+    uint64_t armyClockOff = 0;
+
+    void bannerScenes(PolicyProperty &property, Rng &rng, unsigned offensiveCallScenes) {
+        Arguments arguments;
+        prepare(Mode::AttackManagement, rng, arguments);
+        quietStubs();
+        auto &script = arena.script;
+        script.attackMutate = script.creatureMutate = script.jobMutate = script.prisonMutate = script.retreatMutate = 0;
+        script.tallMap = false;
+        put<int32_t>(arena.world, 0x9DA + 0xC, mapWidth);
+        script.routeTestDensity = 255;
+        script.refuseDensity = 0;
+        script.actionCalls = 0;
+        script.actionLimit = 1000000;
+        uint8_t *const computer = arena.computer;
+        sceneTerrain();
+        sceneAlliances(true);
+        const auto foreign = roomsOf(arena.neutral);
+        const auto rooms = roomsOf(arena.player);
+        if (foreign.empty() || rooms.empty()) return;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 2, neutralId);
+        const int top = 6, border = 12, heartX = 22, heartY = 11, strip = 5;
+        for (int y = top; y <= top + 10; ++y)
+            for (int x = 2; x <= 28; ++x)
+                sceneTile(x, y, 0, x <= border ? ownId : x <= border + strip ? neutralId : enemyId);
+        scenePlayers();
+        const unsigned attackedNumber = arena.enemy[0x10FC] & 0xF;
+        put<uint32_t>(arena.playerList, 0xA, uint32_t(reinterpret_cast<uintptr_t>(arena.attacked)) + attackedPlayerSize -
+            attackedNumber * attackedPlayerSize);
+        const uint16_t attackedBit = uint16_t(1u << attackedNumber);
+        for (uint8_t *room : foreign)
+            if (room[0x18] == 5) room[0x18] = 0x1F;
+        foreign[0][0x18] = 5;
+        foreign[0][0x9A] = 0;
+        put<uint16_t>(foreign[0], 0x27, uint16_t(heartX));
+        put<uint16_t>(foreign[0], 0x29, uint16_t(heartY));
+        put<uint16_t>(arena.attacked, 0x36, get<uint16_t>(foreign[0], 4));
+        put<uint16_t>(arena.enemy, 0xB43, uint16_t(heartX));
+        put<uint16_t>(arena.enemy, 0xB45, uint16_t(heartY));
+        for (uint8_t *room : rooms)
+            if (room[0x18] == 5 || room[0x18] == 2) room[0x18] = 0x1F;
+        rooms[0][0x18] = 5;
+        rooms[0][0x9A] = 0;
+        put<uint16_t>(arena.player, 0xB43, 4);
+        put<uint16_t>(arena.player, 0xB45, uint16_t(top + 1));
+        const auto fighters = stableFighters(rng, 4, top + 3);
+        if (fighters.size() < 2) return;
+        const uint32_t homeState = get<uint32_t>(fighters[0], 0x25E);
+        std::vector<uint8_t *> enemies;
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId) enemies.push_back(creature);
+        if (enemies.size() < 2) return;
+        aao::recon::Use use = reconstructedUse();
+        use.attackManagement = use.attackFront = use.callToArmsRemoval = true;
+        use.memory = &testMemory;
+        use.army = use.armyReinforce = use.armyWithoutCall = use.armyDropInSight = use.armyCastAtFront = true;
+        use.armyMinimumLevel = 1;
+        use.armyMinimumHealthPercent = 0;
+        use.armyMinimumFighters = 1;
+        use.armyReserveFighters = 0;
+        use.armyMusterPercent = 100;
+        use.armyMusterLimitTicks = 600;
+        use.armyRedeployTicks = 100000;
+        use.armyHandRedeployTicks = 100;
+        use.armyFrontTiles = 8;
+        use.armyCallHoldTicks = 100000; // nothing but the rule looked at ends the offensive
+        use.armyContactLimitTicks = 0;
+        use.armyReturn = false;
+        // The enemy in sight of the border: the frontline.
+        uint8_t *const enemy = enemies[0];
+        const int enemyX = border + 1 + int(rng.below(3)), enemyY = top + int(rng.below(11));
+        put<uint32_t>(enemy, 0x3E6, get<uint32_t>(enemy, 0x3E6) & ~0x200000u);
+        put<uint16_t>(enemy, 0x3CB, 0);
+        moveToTile(enemy, enemyX, enemyY);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.branchEvents.clear();
+        testMemory.routeMemory = {};
+        auto &army = testMemory.armyMemory;
+        using Phase = aao::recon::Memory::ArmyOperation::Phase;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(computer);
+        put<uint32_t>(computer, 0x4B2, (get<uint32_t>(computer, 0x4B2) & ~(0xFu << 19)) | 1u << 19);
+        computer[0x4D7] = 0;
+        put<uint32_t>(computer, 0x4B6, (get<uint32_t>(computer, 0x4B6) & ~0xC000000u) | 0x4000000u);
+        put<uint16_t>(computer, 0x4E9, 300);
+        computer[0x4EB] = computer[0x4ED] = 0;
+        computer[0x4EE] = 30;
+        put<int32_t>(computer, 0x4EF, 0);
+        put<int32_t>(computer, 0x4F3, 0);
+        put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~(0x80u | 0x3C0000u));
+        put<uint16_t>(computer, 0x9B, attackedBit);
+        put<uint16_t>(arena.player, 0x138, 0);
+        put<uint32_t>(arena.player, 0x76, get<uint32_t>(arena.player, 0x76) & ~0x4u);
+        arena.player[0x1BF] = 0;
+        arena.player[0x1C0] = 8;
+        arena.spells[0][0] = 3;
+        put<int32_t>(arena.player, 0x6E, 1);
+        put<int32_t>(arena.spells[0], 1, 3); // the Call to Arms is ready
+        for (int i = 0; i < 12; ++i) {
+            std::memset(arena.spellData[i], 0, sizeof(arena.spellData[i]));
+            arena.spellData[i][0x75] = uint8_t(i + 1);
+            put<int32_t>(arena.spellData[i], 0x58, i == 2 ? 3000 : 1500);
+        }
+        put<uint32_t>(arena.world, 0x1604, uint32_t(reinterpret_cast<uintptr_t>(arena.spellData)));
+        put<int32_t>(arena.world, 0x160C, 12);
+        put<int32_t>(arena.player, 0x82, 100000000);
+        castTagForTest = 0x333;
+        boundsLimit = 0xFFFFFFFFu;
+        const auto finish = [&] {
+            castTagForTest = 0;
+            boundsLimit = 3000;
+            testMemory.armyMemory = {};
+            testMemory.routeMemory = {};
+            testMemory.developmentMemory = {};
+            testMemory.branchEvents.clear();
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+        };
+        const auto calls = [&] { return (get<uint32_t>(computer, 0) & 0x80u) != 0; };
+        const auto look = [&](uint32_t at) { // the removal test once more, the army as it is
+            put<uint32_t>(arena.clock, 4, at);
+            trace.clear();
+            aao::recon::testCallToArmsRemoval(keeper, use);
+        };
+        const auto judge = [&](uint32_t now, int bannerX, int bannerY) { // an army whose call was cast 100 ticks ago
+            army = {};
+            army.phase = Phase::Fighting;
+            army.startTick = army.phaseTick = army.castTick = now - 100;
+            army.targetX = uint16_t(heartX - 2);
+            army.targetY = uint16_t(heartY);
+            put<uint32_t>(arena.clock, 4, now);
+            put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) | 0x80u);
+            put<uint16_t>(computer, 0x9B, attackedBit);
+            put<int32_t>(computer, 0x4EF, 100);
+            computer[0x4EC] = 3;
+            computer[0x4ED] = 0;
+            put<int32_t>(computer, 0x4E, int32_t(uint32_t(bannerX) << 12 | 0x800));
+            put<int32_t>(computer, 0x52, int32_t(uint32_t(bannerY) << 12 | 0x800));
+            trace.clear();
+            aao::recon::testCallToArmsRemoval(keeper, use);
+            return std::make_pair(army.bannerKept, army.bannerFreeTick);
+        };
+        const int bannerX = heartX - 1, bannerY = top + 1;
+        const uint32_t now = 5000 + rng.below(20000);
+        const uint32_t variant = offensiveCallScenes == 2 ? 8 + rng.below(6) : offensiveCallScenes ? 5 + rng.below(3) : rng.below(5);
+        // The scene as it is meant: the banner is free and a frontline lies beyond its range.
+        const auto free = judge(now, bannerX, bannerY);
+        if (!free.first || free.second != now || !army.bannerLeaving) {
+            ++bannerSceneOff;
+            finish();
+            return;
+        }
+        ++property.cases;
+        ++property.fired;
+        const auto bad = [&](const char *what) { policyViolation(property, property.cases, what); };
+        // The scenes of army_clocks: nothing stands, nothing waits, the tick is `now`.
+        const auto fresh = [&] {
+            army = {};
+            testMemory.developmentMemory = {};
+            testMemory.attackRouteMemory = {};
+            testMemory.branchEvents.clear();
+            put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~0x80u);
+            put<uint32_t>(arena.player, 0x76, get<uint32_t>(arena.player, 0x76) & ~0x4u);
+            put<uint16_t>(arena.player, 0x138, 0);
+            put<int32_t>(computer, 0x4F3, 0);
+            put<uint16_t>(computer, 0x9B, attackedBit);
+            put<uint32_t>(arena.clock, 4, now);
+            use.attackResponse = true;
+            use.armyRetreat = false;
+            use.armyMusterLimitTicks = 90 + 30 * rng.below(5);
+        };
+        const auto manage = [&](uint32_t tick) {
+            put<uint32_t>(arena.clock, 4, tick);
+            trace.clear();
+            aao::recon::manageAttack(keeper, 1, use);
+        };
+        const auto command = [&](uint32_t tick) {
+            put<uint32_t>(arena.clock, 4, tick);
+            trace.clear();
+            aao::recon::commandArmy(keeper, 1, use);
+        };
+        // Fighters the hand cannot lift: in a state of the kind it leaves alone, and still fit and idle.
+        const auto stuck = [&](bool yes) {
+            uint32_t state = 0;
+            for (uint32_t candidate = 1; candidate < 200 && !state; ++candidate)
+                if (at<uint8_t>(vaStateEntries + candidate * 25)[0x16] == 7 && candidate != model::stateDropped) state = candidate;
+            for (uint8_t *creature : fighters) {
+                put<uint32_t>(creature, 0x25E, yes ? state : homeState);
+                moveToTile(creature, 4, top + 3);
+            }
+            return state != 0;
+        };
+        const auto byHandNow = [&](uint32_t since) {
+            army.phase = Phase::Fighting;
+            army.byHand = true;
+            army.startTick = army.phaseTick = army.castTick = army.castTryTick = since;
+            army.targetX = uint16_t(heartX - 2);
+            army.targetY = uint16_t(heartY);
+        };
+        if (variant == 8) {
+            fresh();
+            use.heartDefencePercent = 100;
+            use.homeRadiusTiles = 4; // nobody hostile is that near the keeper's Heart
+            use.armyCallHoldTicks = 240 + 3 * rng.below(80);
+            use.armyHoldFromProgress = rng.chance(60);
+            const uint32_t hold = use.armyCallHoldTicks;
+            const uint32_t castAt = now;
+            const uint32_t since = rng.chance(40) ? castAt - 3 * (1 + rng.below(100)) : castAt + 3 * rng.below(hold / 3 - 10);
+            const uint32_t over = std::max(since, castAt) + 3 * (5 + rng.below(100));
+            const uint32_t gain = rng.chance(60) ? castAt + 3 * (1 + rng.below((over - castAt) / 3)) : 0;
+            const uint32_t later = rng.chance(30) ? over + 3 * (1 + rng.below(30)) : 0;
+            byHandNow(castAt);
+            army.gainTick = gain;
+            const uint32_t from = use.armyHoldFromProgress && gain ? gain : castAt;
+            auto &state = testMemory.developmentMemory.homeDefence;
+            state.active = true;
+            state.since = since;
+            state.quiet = 1;
+            state.lookTick = over - 15; // the look at `over` is the second quiet one: the defence ends there
+            uint32_t end = from + hold + (over - std::max(since, from));
+            if (since > from + hold) { // the hold is over before the defence: nothing to look at
+                ++armyClockOff;
+                finish();
+                return;
+            }
+            const bool again = later && use.armyHoldFromProgress && later < end;
+            if (again) end = later + hold;
+            uint32_t ended = 0;
+            for (uint32_t tick = over; tick <= end + 30 && !ended; tick += 3) {
+                if (later && tick == later) army.gainTick = later;
+                command(tick);
+                landDropped();
+                if (tick == over && (state.active || testMemory.eventCount("HOME_DEFENCE_ENDED") != 1)) bad("the scene's defence did not end");
+                if (army.phase != Phase::Fighting) ended = tick;
+            }
+            if (!ended || testMemory.eventCount("ARMY_RETURNS", "cause=HAND_LIMIT") != 1) bad("an offensive did not end at its hold after a defence of the Heart");
+            else if (ended < end) bad("an offensive ended before its hold was over: a defence of the Heart moved its clock");
+            else if (ended >= end + 3) bad("an offensive went on beyond its hold after a defence of the Heart");
+            armyClockSeen[0] += since < castAt;
+            armyClockSeen[1] += since > castAt;
+            armyClockSeen[2] += use.armyHoldFromProgress && gain > since;
+            armyClockSeen[3] += again;
+            armyClockSeen[4] += !use.armyHoldFromProgress && gain;
+        } else if (variant == 9 || variant == 10) {
+            fresh();
+            if (!stuck(true)) {
+                ++armyClockOff;
+                finish();
+                return;
+            }
+            use.attackRefund = true;
+            const unsigned wait = computer[0x4EE];
+            testMemory.failures[attackedNumber] = 2; // the routes' own count
+            const unsigned tries = variant == 9 ? 1 : 2 + rng.below(4);
+            uint32_t tick = now;
+            for (unsigned n = 1; n <= tries; ++n) {
+                manage(tick);
+                if (army.phase != Phase::Mustering) {
+                    if (n == 1) ++armyClockOff;
+                    else bad("a gathering did not begin again after its wait");
+                    break;
+                }
+                const uint32_t start = tick;
+                const uint32_t callAt = start + 3 * (1 + rng.below(20));
+                const uint32_t callFor = rng.chance(30) ? 0 : rng.chance(30) ? 700 : 3 * (5 + rng.below(80));
+                uint32_t rested = 0, failed = 0;
+                testMemory.branchEvents.clear();
+                for (tick += 3; tick < start + use.armyMusterLimitTicks + 900 && !failed; tick += 3) {
+                    const bool foreign = tick >= callAt && tick < callAt + callFor;
+                    const uint32_t flagsNow = get<uint32_t>(computer, 0);
+                    if (foreign) rested = std::min<uint32_t>(rested + 3, 480);
+                    if (foreign != ((flagsNow & 0x80u) != 0)) {
+                        put<uint32_t>(computer, 0, foreign ? flagsNow | 0x80u : flagsNow & ~0x80u);
+                        if (!foreign) put<int32_t>(computer, 0x4F3, int32_t(wait << 2)); // the pause its removal sets
+                    }
+                    if (!foreign) manage(tick);
+                    if (army.phase != Phase::Mustering) {
+                        bad("an army that is not gathered attacked, or its gathering ended without a judgement");
+                        break;
+                    }
+                    command(tick);
+                    if (army.phase != Phase::Mustering) failed = tick;
+                }
+                put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~0x80u);
+                if (!failed || testMemory.eventCount("ARMY_NOT_GATHERED") != 1) {
+                    bad("a gathering nobody came to did not fail");
+                    break;
+                }
+                const uint32_t due = start + use.armyMusterLimitTicks + rested;
+                if (failed < due || failed >= due + 3) bad(failed < due ? "a gathering failed although its time rested behind another call"
+                                                                        : "a gathering went on beyond its time");
+                armyClockSeen[5] += !rested;
+                armyClockSeen[6] += rested && rested < 480;
+                armyClockSeen[7] += rested == 480;
+                const uint32_t pause = (wait << 2) * std::min(n, 4u);
+                const auto &musters = testMemory.developmentMemory.failedMusters;
+                if (musters.count[attackedNumber] != n || get<int32_t>(computer, 0x4F3) != int32_t(pause) || musters.until != failed + pause)
+                    bad("the wait after a failed gathering does not grow with the failures in a row");
+                if (testMemory.failures[attackedNumber] != 2) bad("a failed gathering counted as a failed route");
+                armyClockSeen[8] += n == 2;
+                armyClockSeen[9] += n >= 4;
+                if (rng.chance(50)) { // a route ends meanwhile, as failed or with its tunnel stored: the count and the wait stay
+                    testMemory.failures[attackedNumber] = 2;
+                    auto &record = testMemory.attackRouteMemory;
+                    record = {};
+                    record.active = record.launched = true;
+                    record.number = uint8_t(attackedNumber);
+                    const uint32_t flagsBefore = get<uint32_t>(computer, 0);
+                    put<uint32_t>(computer, 0, (flagsBefore & ~0x3FC00000u) | 7u << 22 | 4u << 26);
+                    record.targetX = get<uint16_t>(computer, 0x72);
+                    record.targetY = get<uint16_t>(computer, 0x74);
+                    aao::recon::attackRouteTimedOut(keeper, use);
+                    put<uint32_t>(computer, 0, flagsBefore);
+                    if (record.active) bad("the scene's route did not end");
+                    if (musters.count[attackedNumber] != n || get<int32_t>(computer, 0x4F3) < int32_t(pause)) bad("the end of a route cut the wait after a failed gathering short");
+                    testMemory.failures[attackedNumber] = 2;
+                    ++armyClockSeen[10];
+                }
+                tick = failed + std::max(pause, uint32_t(get<int32_t>(computer, 0x4F3))) + 60;
+                army = {}; // home again
+                put<int32_t>(computer, 0x4F3, 0);
+                if (n < tries || variant == 9) continue;
+                // The fighters come free: the offensive begins, and its rival's failures are forgotten.
+                stuck(false);
+                bool began = false;
+                for (const uint32_t stop = tick + 300; tick < stop && !began; tick += 3) {
+                    manage(tick);
+                    began = army.phase == Phase::Fighting;
+                    if (began) break;
+                    command(tick);
+                    landDropped();
+                }
+                if (!began) ++armyClockOff;
+                else if (musters.count[attackedNumber] || musters.until) bad("an offensive began and the failed gatherings before it still count");
+                else ++armyClockSeen[11];
+            }
+            testMemory.failures[attackedNumber] = 0;
+        } else if (variant == 11) {
+            fresh();
+            stuck(false);
+            use.armyMusterLimitTicks = 600;
+            put<int32_t>(computer, 0x4F3, 50);
+            manage(now);
+            if (army.phase != Phase::Idle) bad("an offensive began in the pause after an attack");
+            else ++armyClockSeen[12];
+            put<int32_t>(computer, 0x4F3, 0);
+            manage(now + 60);
+            if (army.phase != Phase::Mustering) {
+                ++armyClockOff;
+            } else {
+                bool began = false;
+                uint32_t tick = now + 63;
+                for (; tick < now + 60 + 300 && !began; tick += 3) {
+                    put<int32_t>(computer, 0x4F3, 77); // the removal of the battle step's call, again and again
+                    manage(tick);
+                    began = army.phase == Phase::Fighting;
+                    if (began) break;
+                    command(tick);
+                    landDropped();
+                }
+                if (!began) bad("a gathered army did not attack for the pause that began during its gathering");
+                else if (get<int32_t>(computer, 0x4F3) != 0) bad("the pause of another attack goes on beside the offensive");
+                armyClockSeen[13] += began;
+            }
+        } else if (variant == 12) {
+            fresh();
+            const bool home = rng.chance(40);
+            testMemory.developmentMemory.failedMusters.count[attackedNumber] = 2;
+            testMemory.developmentMemory.failedMusters.until = now + 5000;
+            army.phase = Phase::Mustering;
+            army.home = home;
+            army.clearing = !home;
+            army.mustered = home;
+            army.frontline = true;
+            army.startTick = army.phaseTick = now;
+            army.targetX = uint16_t(enemyX);
+            army.targetY = uint16_t(enemyY);
+            put<int32_t>(arena.spells[0], 1, 2); // the call is not ready: it goes by hand
+            if (!home) {
+                manage(now + use.armyMusterLimitTicks - 3);
+                if (army.phase != Phase::Mustering) bad("an army that clears a route began before its time limit without being gathered");
+            }
+            manage(now + use.armyMusterLimitTicks);
+            if (army.phase != Phase::Fighting || !army.byHand) bad(home ? "a gathered stand at home did not begin" : "an army that clears a route did not begin at its time limit");
+            if (testMemory.developmentMemory.failedMusters.count[attackedNumber] != 2) bad("a stand at home or an army that clears a route ended the count of failed gatherings");
+            ++armyClockSeen[home ? 15 : 14];
+        } else if (variant == 13) {
+            fresh();
+            stuck(false);
+            use.heartDefencePercent = 100;
+            const bool danger = rng.chance(60);
+            byHandNow(now - 60);
+            auto &state = testMemory.developmentMemory.homeDefence;
+            state.active = true;
+            state.since = now - 30;
+            state.lookTick = now; // no look is due
+            state.criticalTick = danger ? now - 15 : 0;
+            command(now);
+            bool sent = false;
+            for (const uint8_t *creature : fighters) sent |= get<uint32_t>(creature, 0x25E) == model::stateDropped;
+            if (sent && danger) bad("a fighter was sent to the front while a critical threat to the Heart was not met");
+            if (!sent && !danger) ++armyClockOff;
+            armyClockSeen[16] += danger;
+            armyClockSeen[17] += sent && !danger;
+        } else if (variant == 0) {
+            use.armyBannerMoveWait = rng.chance(50) ? 45 + rng.below(20) * 3 : 0;
+            use.armyRecastDelay = rng.chance(50) ? 60 : 0;
+            const uint32_t moveWait = use.armyBannerMoveWait ? use.armyBannerMoveWait : 30;
+            testMemory.branchEvents.clear();
+            look(now + moveWait - 3);
+            if (testMemory.eventCount("ARMY_CALL_MOVES") || !calls() || !army.bannerLeaving)
+                policyViolation(property, property.cases, "a free banner moved before banner_move_wait_ticks");
+            handBannerWaited += moveWait > 30;
+            const uint32_t movedAt = now + moveWait;
+            look(movedAt);
+            if (testMemory.eventCount("ARMY_CALL_MOVES", "cause=free") != 1 || calls() || !army.byHand || !army.moving || army.bannerLeaving)
+                policyViolation(property, property.cases, "a free banner behind the frontline was not removed after its wait");
+            if (army.recastTick != movedAt + use.armyRecastDelay || army.gainTick != movedAt || army.placeTick)
+                policyViolation(property, property.cases, "a moved banner did not note its move, its place or the delay of its next cast");
+            bool recast = false;
+            for (uint32_t at = movedAt + 3; at < movedAt + use.armyRecastDelay + 150 && !recast && army.byHand; at += 3) {
+                put<uint32_t>(arena.clock, 4, at);
+                put<int32_t>(computer, 0x4F3, 0);
+                trace.clear();
+                aao::recon::manageAttack(keeper, 1, use);
+                recast = calls();
+                if (recast && at < movedAt + use.armyRecastDelay)
+                    policyViolation(property, property.cases, "the call was cast again before recast_delay_ticks");
+                if (!recast) {
+                    aao::recon::commandArmy(keeper, 1, use);
+                    landDropped();
+                }
+            }
+            bannerRecastRefused += !recast; // the engine refused the spell at the point and at the drop tile
+            // The cast of a call moved forward restarts the hold as every cast does.
+            if (recast && army.castTick != get<uint32_t>(arena.clock, 4))
+                policyViolation(property, property.cases, "the cast of a call moved forward did not restart the hold clock");
+            handRecast += recast && !use.armyRecastDelay;
+            handRecastDelayed += recast && use.armyRecastDelay;
+        } else if (variant == 1) {
+            // What holds the banner: a door or a trap of the attacked keeper at it, or the enemy Heart beside it.
+            const unsigned holder = foreign.size() < 2 ? rng.below(2) : rng.below(3);
+            const bool home = rng.chance(30);
+            const int holdX = holder == 2 ? heartX - 1 : bannerX, holdY = holder == 2 ? heartY - 1 : bannerY;
+            if (holder == 0) makeDoor(bannerX, bannerY, 500);
+            else if (holder == 1) makeTrap(bannerX, bannerY, enemyId, 500, true, 3, false);
+            else { // the hostile keeper's own Heart where the field has the attacked keeper's: the last room of the
+                   // other player's list becomes the hostile keeper's only room
+                uint8_t *const heart = foreign.back();
+                put<uint16_t>(foreign[foreign.size() - 2], 8, 0);
+                put<uint16_t>(heart, 8, 0);
+                put<uint16_t>(arena.enemy, 0x36, get<uint16_t>(heart, 4));
+                put<uint16_t>(heart, 0x1D, enemyId);
+                heart[0x18] = 5;
+                heart[0x9A] = 0;
+                put<uint16_t>(heart, 0x27, uint16_t(heartX));
+                put<uint16_t>(heart, 0x29, uint16_t(heartY));
+            }
+            use.armyBannerPlaceLimit = 90 + rng.below(40) * 3;
+            use.armyBannerMoveWait = rng.chance(50) ? 60 : 0;
+            use.armyRecastDelay = rng.chance(50) ? 45 : 0;
+            const uint32_t placed = now + 6;
+            testMemory.branchEvents.clear();
+            const auto held = judge(placed, holdX, holdY);
+            const bool byHeart = testMemory.eventCount("ARMY_CALL_KEPT", "cause=heart") != 0;
+            if (!held.first || held.second != 0)
+                policyViolation(property, property.cases, "a door, a trap or the enemy Heart at the banner did not hold the call");
+            if (holder == 0 && !testMemory.eventCount("ARMY_CALL_KEPT", "cause=door"))
+                policyViolation(property, property.cases, "the door at the banner is not what was recorded as holding it");
+            if (holder == 2 && !testMemory.eventCount("ARMY_CALL_KEPT", "cause=heart") &&
+                !testMemory.eventCount("ARMY_CALL_KEPT", "cause=hostile_creature") && !testMemory.eventCount("ARMY_CALL_KEPT", "cause=own_fighter_fights"))
+                policyViolation(property, property.cases, "the enemy Heart beside the banner is not what was recorded as holding it");
+            army.home = home;
+            testMemory.branchEvents.clear();
+            look(placed + use.armyBannerPlaceLimit - 3);
+            if (army.bannerLeaving || !calls() || testMemory.eventCount("ARMY_CALL_MOVES"))
+                policyViolation(property, property.cases, "a banner left its place before banner_place_limit_ticks");
+            // At the limit the banner goes at once, whatever banner_move_wait_ticks says: the stay at a place is its own
+            // time. The move is no gain of the offensive, and the next cast does not restart the hold: the clocks of the
+            // offensive (call_to_arms_hold_ticks, hold_from_progress, offensive_limit_ticks) do not hear of it.
+            const uint32_t movedAt = placed + use.armyBannerPlaceLimit;
+            look(movedAt);
+            const bool moved = testMemory.eventCount("ARMY_CALL_MOVES", "cause=place_limit") == 1 && !calls() && army.byHand &&
+                army.moving;
+            if (home ? (!calls() || army.bannerLeaving || testMemory.eventCount("ARMY_CALL_MOVES") != 0) : !moved)
+                policyViolation(property, property.cases, home ? "the banner of a stand at home was moved by the place limit"
+                                                               : "a banner was not moved at its place limit");
+            if (!home) {
+                if (army.gainTick != 0 || army.castTick != placed - 100 || army.phaseTick != placed - 100 || army.placeTick != 0 ||
+                    army.recastTick != movedAt + use.armyRecastDelay)
+                    policyViolation(property, property.cases, "a move by the place limit changed a clock of the offensive");
+                bool recast = false;
+                for (uint32_t at = movedAt + 3; at < movedAt + use.armyRecastDelay + 150 && !recast && army.byHand; at += 3) {
+                    put<uint32_t>(arena.clock, 4, at);
+                    put<int32_t>(computer, 0x4F3, 0);
+                    trace.clear();
+                    aao::recon::manageAttack(keeper, 1, use);
+                    recast = calls();
+                    if (recast && at < movedAt + use.armyRecastDelay)
+                        policyViolation(property, property.cases, "the call was cast again before recast_delay_ticks");
+                    if (!recast) {
+                        aao::recon::commandArmy(keeper, 1, use);
+                        landDropped();
+                    }
+                }
+                if (recast && (army.castTick != placed - 100 || army.gainTick != 0 || army.phaseTick != placed - 100))
+                    policyViolation(property, property.cases, "the cast after a move by the place limit restarted a clock of the offensive");
+                handPlaceRecast += recast;
+                handPlaceHeart += byHeart;
+            }
+            handPlaceLimit += !home;
+            handPlaceHome += home;
+        } else if (variant == 2) {
+            // The enemy at the banner: another creature of the attacked keeper, or (near) the banner stands beside the
+            // enemy in sight itself, so that the frontline is at the banner.
+            const bool near_ = rng.chance(25), guarded = !near_ && rng.chance(25), home = !near_ && !guarded && rng.chance(20);
+            const uint32_t strength = rng.below(3);
+            uint8_t *const foe = near_ ? enemy : enemies[1];
+            const int atX = near_ ? enemyX + 1 : bannerX, atY = near_ ? enemyY : bannerY;
+            const auto strong = [&](uint8_t *creature, int32_t health) { // threat 200 at full health
+                uint8_t *const definition = get<uint8_t *>(creature, 0x370);
+                put<uint16_t>(definition, 0x698, 200);
+                put<uint16_t>(definition, 0x692, 1000);
+                reinterpret_cast<dk2::CCreature *>(creature)->level = 1;
+                put<int32_t>(creature, 0x40, health);
+                put<uint32_t>(creature, 0x16, 0);
+                put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~0x200000u);
+                put<uint16_t>(creature, 0x3CB, 0);
+            };
+            strong(foe, strength == 0 ? 500 : 1000);
+            if (!near_) moveToTile(foe, atX, atY);
+            for (size_t i = 0; i < 2; ++i) {
+                strong(fighters[i], strength == 2 ? 500 : 1000);
+                moveToTile(fighters[i], atX + 1, atY);
+                put<uint32_t>(fighters[i], 0x25E, homeState);
+            }
+            if (guarded) makeDoor(atX, atY, 500);
+            uint64_t mine = 0, foes = 0;
+            for (auto &creature : arena.creatures) {
+                if (!get<uint16_t>(creature, 4)) continue;
+                const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+                const int dx = (get<int32_t>(creature, 0x1A) >> 12) - atX, dy = (get<int32_t>(creature, 0x1E) >> 12) - atY;
+                if (dx * dx + dy * dy >= 9 || model::mapWhoType(thing) == model::mapWhoPassedOver) continue;
+                const int32_t full = model::fullHealth(thing), health = model::health(thing);
+                const int32_t threat = model::threatAtLevel(*model::definition(thing), model::level(thing));
+                const uint64_t value = full > 0 && health > 0 && threat > 0
+                    ? uint64_t(threat) * uint64_t(std::min(health, full)) / uint64_t(full) : 0;
+                const uint16_t owner = get<uint16_t>(creature, 0x28);
+                if (owner == ownId) mine += modelWorker(creature) ? 0 : value;
+                else if (owner == enemyId) foes += value;
+            }
+            use.armyAdvancePercent = 100 + rng.below(4) * 50;
+            use.armyBannerMoveWait = rng.chance(50) ? 60 : 0;
+            const uint32_t moveWait = use.armyBannerMoveWait ? use.armyBannerMoveWait : 30;
+            const uint32_t seen = now + 9;
+            const auto kept = judge(seen, atX, atY);
+            army.home = home; // a stand at home keeps its banner (the judgement above was the offensive's: once more)
+            if (home) look(seen + 1);
+            const bool superior = !guarded && mine && mine * 100 >= foes * use.armyAdvancePercent;
+            const bool expected = superior && !near_ && !home;
+            if (std::getenv("AAO_RECON_TRACE_PROPERTIES"))
+                std::fprintf(stderr, "banner superiority: near %d guarded %d strength %u percent %u mine %llu foes %llu kept %d free %u leaving %d\n",
+                    int(near_), int(guarded), strength, use.armyAdvancePercent, mine, foes, int(kept.first), kept.second, int(army.bannerLeaving));
+            if (!kept.first || kept.second != 0)
+                policyViolation(property, property.cases, "an enemy at the banner does not hold the army's call");
+            else if (army.bannerLeaving != expected)
+                policyViolation(property, property.cases, expected
+                    ? "the banner of a far stronger army does not follow the frontline"
+                    : "a banner leaves enemies its army is not stronger than, a door, or a frontline at the banner");
+            testMemory.branchEvents.clear();
+            look(seen + moveWait - 3);
+            if (testMemory.eventCount("ARMY_CALL_MOVES") || !calls())
+                policyViolation(property, property.cases, "a banner moved before banner_move_wait_ticks");
+            look(seen + moveWait);
+            const bool moved = testMemory.eventCount("ARMY_CALL_MOVES", "cause=superior") == 1 && !calls() && army.byHand && army.moving;
+            if (expected ? !moved : (testMemory.eventCount("ARMY_CALL_MOVES") != 0 || !calls()))
+                policyViolation(property, property.cases, expected ? "the banner of a far stronger army was not moved after its wait"
+                                                                   : "a banner was moved without the superiority of its army");
+            for (const auto &event : testMemory.branchEvents)
+                if (event.reason == "ARMY_CALL_MOVES" && (uint64_t(t24Field(event.fields, "own_strength")) != mine ||
+                        uint64_t(t24Field(event.fields, "hostile_strength")) != foes))
+                    policyViolation(property, property.cases, "the strengths at the banner are not the count of the test");
+            handSuperiorMoved += expected;
+            handSuperiorWeak += !guarded && !superior && !near_;
+            handSuperiorDoor += guarded;
+            handSuperiorNear += superior && near_;
+            handSuperiorHome += superior && home;
+        } else if (variant == 3) {
+            use.armyOffensiveLimit = 300 + rng.below(100) * 3;
+            const bool home = rng.chance(30), gain = rng.chance(50);
+            const uint32_t seen = now + 12, began = seen - 100;
+            judge(seen, bannerX, bannerY);
+            army.home = home;
+            use.armyHoldFromProgress = gain;
+            if (gain) army.gainTick = began + use.armyOffensiveLimit - 30;
+            testMemory.branchEvents.clear();
+            if (!home) { // a stand at home is looked at once, at the limit: its own rules may end it a call later
+                put<uint32_t>(arena.clock, 4, began + use.armyOffensiveLimit - 3);
+                trace.clear();
+                aao::recon::commandArmy(keeper, 1, use);
+                landDropped();
+            }
+            if (testMemory.eventCount("ARMY_OFFENSIVE_LIMIT"))
+                policyViolation(property, property.cases, "an offensive ended before offensive_limit_ticks");
+            if (army.phase != Phase::Fighting) {
+                ++bannerLimitOther;
+            } else {
+                put<uint32_t>(arena.clock, 4, began + use.armyOffensiveLimit);
+                trace.clear();
+                aao::recon::commandArmy(keeper, 1, use);
+                const bool over = testMemory.eventCount("ARMY_OFFENSIVE_LIMIT") == 1 && army.phase != Phase::Fighting &&
+                    testMemory.eventCount("ARMY_RETURNS", "cause=OFFENSIVE_LIMIT") == 1;
+                if (home ? testMemory.eventCount("ARMY_OFFENSIVE_LIMIT") != 0 : !over)
+                    policyViolation(property, property.cases, home ? "a stand at home ended by offensive_limit_ticks"
+                                                                   : "an offensive did not end at offensive_limit_ticks");
+                handLimitEnded += !home;
+                handLimitHome += home;
+            }
+        } else if (variant == 4) {
+            use.armyCallHoldTicks = 200 + rng.below(100) * 3;
+            use.armyHoldFromProgress = rng.chance(50);
+            const bool expired = rng.chance(75), gain = rng.chance(60);
+            const uint32_t seen = now + 15;
+            judge(seen, bannerX, bannerY);
+            army.castTick = army.phaseTick = army.startTick = expired ? seen - use.armyCallHoldTicks - 30 : seen - use.armyCallHoldTicks + 30;
+            if (gain) army.gainTick = seen - 12;
+            uint8_t *const fighter = fighters[0]; // in a battle with the enemy in sight
+            put<int32_t>(fighter, 0x37A, 1);
+            put<uint16_t>(fighter, 0x3F9, get<uint16_t>(enemy, 4));
+            put<uint32_t>(fighter, 0x3E6, get<uint32_t>(fighter, 0x3E6) & ~(0x8000u | 0x200000u));
+            put<int32_t>(computer, 0x4EF, 1);
+            testMemory.branchEvents.clear();
+            look(seen + 3);
+            const bool held = testMemory.eventCount("ARMY_HOLDS_CALL") == 1;
+            const bool expected = !expired || (use.armyHoldFromProgress && gain);
+            if (held != expected)
+                policyViolation(property, property.cases, expected
+                    ? "the call of a fighting army was not held within its hold (from the cast, or from the last gain with the entry)"
+                    : "the call was held beyond call_to_arms_hold_ticks: after the cast, or after a gain without hold_from_progress");
+            handHoldGain += expired && use.armyHoldFromProgress && gain;
+            handHoldNoEntry += expired && !use.armyHoldFromProgress && gain;
+            handHoldOver += expired && use.armyHoldFromProgress && !gain;
+        } else if (variant == 7) {
+            // No frontline: the enemy that was in sight of the border stands far inside its land, out of the banner's range.
+            // One look without a frontline hands the call to nobody while the attacked keeper stands; the offensive ends
+            // after no_frontline_ticks, without a pause, and the place is remembered. With no attacked keeper left the call
+            // goes to the native test, and the end has its pause.
+            moveToTile(enemy, 27, top + 10);
+            use.armyNoFrontlineTicks = 60 + 30 * rng.below(9);
+            use.armyContactRetryTicks = 2400;
+            const bool rival = rng.chance(75), dropKnown = rng.chance(70), nearer = rng.chance(40);
+            const uint32_t seen = now + 18;
+            judge(seen, bannerX, bannerY);
+            if (dropKnown) {
+                army.dropX = uint16_t(nearer ? 3 : border); // far behind the border: never the tile of the next frontline
+                army.dropY = uint16_t(top + 5);
+            }
+            army.bestFrontSteps = uint16_t(nearer ? 60000 : 1);
+            if (!rival) put<uint16_t>(computer, 0x9B, 0);
+            testMemory.branchEvents.clear();
+            look(seen + 3);
+            const bool kept = calls() && army.bannerKept;
+            if (rival && (!kept || testMemory.eventCount("ARMY_CALL_KEPT", "cause=no_frontline") != 1))
+                policyViolation(property, property.cases, "one look without a frontline handed the call to the native removal");
+            if (!rival && (army.bannerKept || testMemory.eventCount("ARMY_CALL_RELEASED", "cause=no_rival") != 1))
+                policyViolation(property, property.cases, "a call without an attacked keeper was kept, or its release has no name");
+            if (rival) {
+                // The army step: not before no_frontline_ticks, then at once.
+                put<int32_t>(computer, 0x4F3, 0);
+                const uint32_t first = seen + 6;
+                uint32_t ended = 0;
+                for (uint32_t at = first; at <= first + use.armyNoFrontlineTicks + 30 && !ended; at += 15) {
+                    put<uint32_t>(arena.clock, 4, at);
+                    trace.clear();
+                    aao::recon::commandArmy(keeper, 1, use);
+                    landDropped();
+                    if (army.phase != Phase::Fighting) ended = at;
+                }
+                const auto &front = testMemory.developmentMemory.handFront;
+                if (!ended || ended - first < use.armyNoFrontlineTicks || testMemory.eventCount("ARMY_RETURNS", "cause=NO_FRONTLINE") != 1)
+                    policyViolation(property, property.cases, "an offensive without a frontline did not end after no_frontline_ticks, or ended before");
+                else if (calls() || get<int32_t>(computer, 0x4F3) != 0)
+                    policyViolation(property, property.cases, "an unbeaten offensive that lost its frontline kept its call or left an attack pause");
+                else if (front.futile != dropKnown || !front.anyCall || (dropKnown && (front.x != (nearer ? 3 : border) || front.y != top + 5)))
+                    policyViolation(property, property.cases, "the place of an offensive that lost its frontline was not remembered");
+                else {
+                    // The frontline is there again. From the same place no offensive begins before contact_retry_ticks;
+                    // from one clearly nearer the enemy it does.
+                    moveToTile(enemy, enemyX, enemyY);
+                    army = {};
+                    testMemory.branchEvents.clear();
+                    put<uint32_t>(arena.clock, 4, ended + 30);
+                    put<int32_t>(computer, 0x4F3, 0);
+                    put<uint16_t>(computer, 0x9B, attackedBit);
+                    trace.clear();
+                    aao::recon::manageAttack(keeper, 1, use);
+                    const bool held = testMemory.eventCount("ARMY_WAITS", "cause=DROP_WITHOUT_CONTACT") == 1;
+                    const bool begun = army.phase == Phase::Mustering;
+                    const bool expectHeld = dropKnown && !nearer;
+                    if (held != expectHeld || (expectHeld && begun))
+                        policyViolation(property, property.cases, expectHeld
+                            ? "an offensive began again from the place where the last one lost its frontline"
+                            : "an offensive from a nearer frontline, or with no place remembered, was held back");
+                    noFrontHeld += expectHeld;
+                    noFrontBegun += !expectHeld && begun;
+                }
+                ++noFrontEnded;
+            } else {
+                ++noFrontNoRival;
+            }
+        } else if (variant == 5) {
+            const unsigned pick = rng.below(7); // the native test three times, the counter twice
+            const unsigned mode = pick < 3 ? 0 : pick == 3 ? 1 : pick == 4 ? 2 : 3;
+            const uint32_t seen = now + 21;
+            const auto restored = [&](uint8_t enemyLimit, uint8_t range, uint8_t ownLimit) {
+                if (computer[0x4EB] != enemyLimit || computer[0x4EC] != range || computer[0x4ED] != ownLimit)
+                    policyViolation(property, property.cases, "the profile's removal values are not the same after the test of a call");
+            };
+            if (mode == 0) {
+                // The native test judges the call (the army keeps none without armyCastAtFront).
+                use.armyCastAtFront = false;
+                use.callToArmsConfirmTicks = 0;
+                const unsigned context = rng.below(4); // 0, 1: the offensive; 2: a stand at home; 3: by hand, another call stands
+                // Any values; or the profile's keep every call and the offensive's remove it; or the reverse.
+                const unsigned plan = rng.below(3);
+                uint8_t defEnemy = uint8_t(rng.below(3)), defRange = uint8_t(1 + 2 * rng.below(2)), defOwn = uint8_t(rng.chance(25) ? 200 : 0);
+                unsigned offEnemy = rng.below(3), offRange = 1 + rng.below(4), offOwn = rng.chance(25) ? 200 : 0;
+                use.armyCallEnemy = rng.chance(60) ? offEnemy + 1 : 0;
+                use.armyCallRange = rng.chance(60) ? offRange + 1 : 0;
+                use.armyCallOwn = rng.chance(60) ? offOwn + 1 : 0;
+                if (plan == 1) {
+                    defEnemy = defOwn = 0;
+                    if (rng.chance(50)) use.armyCallEnemy = (offEnemy = 200) + 1;
+                    else use.armyCallOwn = (offOwn = 200) + 1;
+                } else if (plan == 2) {
+                    const bool byOwn = rng.chance(50);
+                    defEnemy = byOwn ? 0 : 200;
+                    defOwn = byOwn ? 200 : 0;
+                    use.armyCallEnemy = (offEnemy = 0) + 1;
+                    use.armyCallOwn = (offOwn = 0) + 1;
+                }
+                const int atX = enemyX + 2, atY = enemyY; // the enemy in sight two tiles from the call
+                army = {};
+                army.phase = Phase::Fighting;
+                army.startTick = army.phaseTick = army.castTick = seen - 100;
+                army.targetX = uint16_t(heartX - 2);
+                army.targetY = uint16_t(heartY);
+                army.home = context == 2;
+                army.byHand = context == 3;
+                put<uint32_t>(arena.clock, 4, seen);
+                put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) | 0x80u);
+                put<uint16_t>(computer, 0x9B, attackedBit);
+                put<int32_t>(computer, 0x4EF, 100);
+                computer[0x4EB] = defEnemy;
+                computer[0x4EC] = defRange;
+                computer[0x4ED] = defOwn;
+                put<int32_t>(computer, 0x4E, int32_t(uint32_t(atX) << 12 | 0x800));
+                put<int32_t>(computer, 0x52, int32_t(uint32_t(atY) << 12 | 0x800));
+                // The count of 004FEFC0, written here: the hostile creatures (dword +0x16 not 2) nearer the call tile's
+                // centre than the range, in 20.12; the keeper's creatures that are no workers. No Heart is that near.
+                const auto hostiles = [&](unsigned range) {
+                    unsigned count = 0;
+                    const int32_t limit = int32_t((range * range) << 12);
+                    const uint32_t centreX = (uint32_t(atX) << 12) + 0x800, centreY = (uint32_t(atY) << 12) + 0x800;
+                    for (auto &creature : arena.creatures) {
+                        if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) != enemyId) continue;
+                        if (model::mapWhoType(*reinterpret_cast<const dk2::CCreature *>(creature)) == model::mapWhoPassedOver) continue;
+                        const int64_t dx = std::abs(int(get<uint32_t>(creature, 0x1A) - centreX));
+                        const int64_t dy = std::abs(int(get<uint32_t>(creature, 0x1E) - centreY));
+                        if (int32_t(uint32_t(uint64_t(dx * dx) >> 12) + uint32_t(uint64_t(dy * dy) >> 12)) < limit) ++count;
+                    }
+                    return count;
+                };
+                unsigned ownCount = 0;
+                for (auto &creature : arena.creatures) {
+                    if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) != ownId || modelWorker(creature)) continue;
+                    if (model::mapWhoType(*reinterpret_cast<const dk2::CCreature *>(creature)) == model::mapWhoPassedOver) continue;
+                    ++ownCount;
+                }
+                const auto removedBy = [&](unsigned enemyLimit, unsigned range, unsigned ownLimit) {
+                    return hostiles(range) < enemyLimit || ownCount < ownLimit;
+                };
+                const bool byDefence = removedBy(defEnemy, defRange, defOwn);
+                const bool byOffence = removedBy(use.armyCallEnemy ? offEnemy : defEnemy, use.armyCallRange ? offRange : defRange,
+                    use.armyCallOwn ? offOwn : defOwn);
+                const bool offensive = context < 2, expected = offensive ? byOffence : byDefence;
+                trace.clear();
+                aao::recon::testCallToArmsRemoval(keeper, use);
+                if (calls() == expected)
+                    policyViolation(property, property.cases, offensive
+                        ? "the army's call in an offensive was not judged by its own removal values (call_removal_*)"
+                        : "a stand at home, or a call that is not the army's, was not judged by the profile's removal values");
+                restored(defEnemy, defRange, defOwn);
+                removalOffRemoved += offensive && byOffence && !byDefence;
+                removalOffKept += offensive && !byOffence && byDefence;
+                removalHome += context == 2 && byOffence != byDefence;
+                removalHand += context == 3 && byOffence != byDefence;
+            } else if (mode == 1) {
+                // The army's own rules: a door two tiles from the banner holds it within the profile's range of 3, and not
+                // within an offensive's range of 2.
+                makeDoor(bannerX - 2, bannerY, 500);
+                const bool set = rng.chance(60), home = rng.chance(30);
+                use.armyCallRange = set ? 2 + 1 : 0;
+                const auto kept = judge(seen, bannerX, bannerY);
+                bool free = kept.second == seen;
+                if (home) {
+                    army.home = true;
+                    look(seen + 1);
+                    free = army.bannerFreeTick != 0;
+                }
+                const bool expected = set && !home;
+                if (free != expected)
+                    policyViolation(property, property.cases, expected
+                        ? "a door beyond call_removal_range held the banner of an offensive"
+                        : "a door within the profile's range did not hold the banner (no call_removal_range, or a stand at home)");
+                restored(0, 3, 0);
+                removalRangeFree += expected;
+                removalRangeHeld += !set && !home;
+                removalRangeHome += set && home;
+            } else if (mode == 2) {
+                // By hand: the offensive ends below its own limit of fighters, not the profile's (none here).
+                const bool set = rng.chance(60), home = rng.chance(30);
+                use.armyCallOwn = set ? 200 + 1 : 0;
+                judge(seen, bannerX, bannerY);
+                army.byHand = true;
+                army.home = home;
+                put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~0x80u);
+                testMemory.branchEvents.clear();
+                put<uint32_t>(arena.clock, 4, seen + 3);
+                trace.clear();
+                aao::recon::commandArmy(keeper, 1, use);
+                landDropped();
+                const bool ended = testMemory.eventCount("ARMY_RETURNS", "cause=TOO_FEW_LEFT") == 1;
+                const bool expected = set && !home;
+                if (ended != expected)
+                    policyViolation(property, property.cases, expected
+                        ? "an offensive by hand did not end below call_removal_own"
+                        : "an offensive by hand ended for too few fighters without call_removal_own, or a stand at home did");
+                removalOwnEnded += expected;
+                removalOwnKept += !set && !home;
+                removalOwnHome += set && home;
+            } else {
+                // The counter of a call the army casts: call_removal_after in an offensive, the profile's (300) in a
+                // stand at home and without the entry. The free banner of the scene moves and is cast again.
+                const bool set = rng.chance(70), home = rng.chance(40);
+                const unsigned after = 40 + rng.below(200);
+                use.armyCallAfter = set ? after + 1 : 0;
+                look(now + 30);
+                if (calls() || !army.byHand) {
+                    ++removalNotMoved;
+                } else {
+                    put<uint32_t>(arena.clock, 4, now + 33); // the frontline of the army by hand
+                    trace.clear();
+                    aao::recon::commandArmy(keeper, 1, use);
+                    landDropped();
+                    army.home = home; // the cast alone is looked at: whose call it is
+                    bool recast = false;
+                    for (uint32_t at = now + 36; at < now + 180 && !recast && army.byHand && army.phase == Phase::Fighting; at += 3) {
+                        put<uint32_t>(arena.clock, 4, at);
+                        put<int32_t>(computer, 0x4F3, 0);
+                        trace.clear();
+                        aao::recon::manageAttack(keeper, 1, use);
+                        recast = calls();
+                    }
+                    removalNotRecast += !recast;
+                    if (recast) {
+                        const int32_t expected = set && !home ? int32_t(after) : 300;
+                        if (get<int32_t>(computer, 0x4EF) != expected)
+                            policyViolation(property, property.cases, set && !home
+                                ? "the call the army cast for an offensive did not take call_removal_after"
+                                : "a call took call_removal_after without the entry, or in a stand at home");
+                        removalAfterSet += set && !home;
+                        removalAfterNative += !set && !home;
+                        removalAfterHome += set && home;
+                    }
+                }
+            }
+        } else {
+            const unsigned gain = rng.below(4); // an enemy lost, a door destroyed, a frontline nearer, none
+            use.armyCallHoldTicks = 300;
+            use.armyHoldFromProgress = rng.chance(60);
+            const uint32_t seen = now + 18, at = seen + 3;
+            judge(seen, bannerX, bannerY);
+            if (gain == 0) { // a creature of the attacked keeper the battle knew is a captive now
+                uint8_t *const foe = enemies[1];
+                army.foes[0] = {get<uint16_t>(foe, 4), uint8_t(reinterpret_cast<dk2::CCreature *>(foe)->typeId), false, 100};
+                army.foeCount = 1;
+                put<uint16_t>(foe, 0x3CB, ownId);
+            } else if (gain == 1) { // a door the battle knew no longer stands
+                uint8_t *const door = makeDoor(26, top + 9, 0);
+                army.posts[0] = {get<uint16_t>(door, 4), 0, false, 100};
+                army.postCount = 1;
+            } else if (gain == 2) { // every frontline so far was farther from the front
+                army.bestFrontSteps = 60000;
+            }
+            testMemory.branchEvents.clear();
+            put<uint32_t>(arena.clock, 4, at);
+            trace.clear();
+            aao::recon::commandArmy(keeper, 1, use);
+            landDropped();
+            if (army.phase != Phase::Fighting) {
+                ++gainOther;
+            } else {
+                const bool advanced = testMemory.eventCount("ARMY_FRONTLINE_ADVANCED") != 0;
+                if (gain == 0 && (army.foeLosses != 1 || army.gainTick != at))
+                    policyViolation(property, property.cases, "an enemy lost was not counted, or not noted as a gain of the offensive");
+                if (gain == 1 && (army.postsDestroyed != 1 || army.gainTick != at || army.contactTick != at))
+                    policyViolation(property, property.cases, "a destroyed door was not counted, or did not restart the gain and contact clocks");
+                if (gain == 2 && advanced && (army.gainTick != at || army.contactTick != at || army.bestFrontSteps == 60000))
+                    policyViolation(property, property.cases, "a frontline nearer the front did not restart the gain and contact clocks");
+                if (gain == 3 && (army.gainTick != 0 || advanced || army.foeLosses || army.postsDestroyed))
+                    policyViolation(property, property.cases, "a gain was noted although nothing was gained");
+                gainFrontMissed += gain == 2 && !advanced;
+                const bool gained = gain == 0 || gain == 1 || (gain == 2 && advanced);
+                // By hand now, the hold over since the cast: only a gain with hold_from_progress keeps the offensive.
+                army.byHand = true;
+                put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~0x80u);
+                army.castTick = at + 3 - use.armyCallHoldTicks - 30;
+                testMemory.branchEvents.clear();
+                put<uint32_t>(arena.clock, 4, at + 3);
+                trace.clear();
+                aao::recon::commandArmy(keeper, 1, use);
+                landDropped();
+                const bool ended = testMemory.eventCount("ARMY_RETURNS", "cause=HAND_LIMIT") == 1;
+                const bool expected = !(use.armyHoldFromProgress && gained);
+                if (ended != expected)
+                    policyViolation(property, property.cases, expected
+                        ? "an offensive by hand did not end after call_to_arms_hold_ticks (no gain, or no hold_from_progress)"
+                        : "an offensive by hand ended although its hold counts from a gain a moment ago");
+                gainFoe += gain == 0;
+                gainPost += gain == 1;
+                gainFront += gain == 2 && advanced;
+                gainNone += gain == 3;
+                gainHeldByHand += !expected;
+                gainEndedByHand += expected && gained;
+            }
+        }
+        finish();
+    }
+    void bannerRulesProperty(PolicyProperty &property, Rng &rng) { bannerScenes(property, rng, 0); }
+    void offensiveCallProperty(PolicyProperty &property, Rng &rng) { bannerScenes(property, rng, 1); }
+    void armyClocksProperty(PolicyProperty &property, Rng &rng) { bannerScenes(property, rng, 2); }
 
     // [attack] use_open_route and resume_first_tunnel in the attack planner.
     //   - While the native attack front finds a way to an attacked player nothing is launched: the answer is 0 and the
@@ -16657,7 +20518,30 @@ namespace {
     uint64_t deviceNone = 0, deviceOther = 0, deviceTaken = 0, deviceFalling = 0, deviceSkipped = 0, deviceNoChamber = 0,
              deviceOffRoom = 0, deviceHandRefused = 0, deviceInRuin = 0, deviceElsewhere = 0, priorityTied = 0;
     uint64_t priorityOther = 0, priorityKept = 0, priorityNone = 0, priorityExcluded = 0, priorityHero = 0;
+    uint64_t priorityOwnKind = 0, priorityOtherList = 0, priorityUnlisted = 0;
     void prisonerPriorityProperty(PolicyProperty &property, Rng &rng) {
+        {   // One category for a type, whoever owned the creature (unitePrisonerCategories): the entry of the list of its own
+            // kind, else its entry in the other list; both tables hold it afterwards.
+            uint8_t heroes[64], keepers[64], heroesBefore[64], keepersBefore[64];
+            uint64_t heroTypes = 0;
+            for (unsigned type = 0; type < 64; ++type) {
+                heroes[type] = heroesBefore[type] = uint8_t(rng.chance(50) ? 0 : rng.below(7));
+                keepers[type] = keepersBefore[type] = uint8_t(rng.chance(50) ? 0 : rng.below(7));
+                if (rng.chance(30)) heroTypes |= uint64_t(1) << type;
+            }
+            aao::recon::unitePrisonerCategories(heroes, keepers, 64, heroTypes);
+            for (unsigned type = 0; type < 64; ++type) {
+                const bool hero = (heroTypes >> type & 1) != 0;
+                const uint8_t own = hero ? heroesBefore[type] : keepersBefore[type];
+                const uint8_t other = hero ? keepersBefore[type] : heroesBefore[type];
+                const uint8_t expected = own ? own : other;
+                if (heroes[type] != expected || keepers[type] != expected)
+                    policyViolation(property, property.cases, "a type has another category under another owner, or not its own list's");
+                priorityOwnKind += own && other && own != other;
+                priorityOtherList += !own && other;
+                priorityUnlisted += !own && !other;
+            }
+        }
         Arguments arguments;
         prepare(Mode::PrisonerMoves, rng, arguments);
         quietStubs();
@@ -17507,6 +21391,275 @@ namespace {
         researchFromTraining += fromTraining;
     }
 
+    // Land chosen as the last resort (claim_land) whose way is open, on a corridor through rock: the keeper's ground up to the cursor, nobody's beyond it,
+    // the target, and behind it mostly a shut door with a hall. Creatures of the second keeper (mostly the hero player)
+    // stand in the corridor, in the hall, or out of the way; the test plays the Imps' claim, the heroes' steps and their
+    // defeat. The guards are counted here a second time: heroes that fight, on foot within eight steps of the target (or
+    // guard_walk_tiles, when less), not behind the door; from the keeper's own ground only once the fight has begun.
+    //   - While guards stand the route never arrives; without any it arrives at that call. A rival's creatures, every
+    //     other objective (Portals, gold, items, vaults, a room to be connected) and the switches off leave the arrival as it
+    //     was.
+    //   - The fight begins as soon as a tile of the keeper sees a guard and the army is ready, never without either.
+    //   - Until then the cursor goes on tile by tile, only from claimed ground, and never rests on a claimed tile; during
+    //     the fight it stays.
+    //   - A fighter is the keeper's, dropped on its ground with a guard within four tiles.
+    uint64_t guardsHeld = 0, guardsStarted = 0, guardsDrops = 0, guardsCleared = 0, guardsSteps = 0, guardsClaimHolds = 0,
+             guardsHall = 0, guardsRival = 0, guardsUnready = 0, guardsFar = 0, guardsAtTarget = 0, guardsOnOwn = 0,
+             guardsRuleOff = 0, guardsOther = 0, guardsResumed = 0;
+    uint64_t guardsItemRests = 0, guardsItemTaken = 0, guardsItemFights = 0;
+    void objectiveGuardsProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        sceneTerrain();
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 2, neutralId);
+        const int row = 4 + int(rng.below(24)), cursorX = 3 + int(rng.below(5)), targetX = cursorX + 1 + int(rng.below(9));
+        const bool hall = rng.chance(60);
+        const int doorX = hall ? targetX + 1 + int(rng.below(4)) : mapWidth, endX = 29;
+        for (int x = 2; x <= endX; ++x) sceneTile(x, row, 0, x <= cursorX ? ownId : neutralId);
+        const bool hero = rng.chance(88);
+        sceneAlliances(hero);
+        if (hall) makeDoor(doorX, row, 500);
+        std::vector<uint8_t *> foes;
+        for (auto &creature : arena.creatures) {
+            if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) != enemyId) continue;
+            foes.push_back(creature);
+            const uint32_t place = rng.below(100);
+            int x = 1;
+            if (place < 45) x = std::min({cursorX + 1 + int(rng.below(uint32_t(targetX - cursorX + 4))), doorX - 1, endX});
+            else if (place < 65 && hall) x = std::min(doorX + 1 + int(rng.below(3)), endX);
+            else if (place < 80 && !hall) x = std::min(targetX + 1 + int(rng.below(11)), endX);
+            moveToTile(creature, x, x == 1 ? 1 : row);
+            put<uint32_t>(creature, 0x3E6, (get<uint32_t>(creature, 0x3E6) & ~0x200000u) | (rng.chance(12) ? 0x200000u : 0u));
+            put<uint16_t>(creature, 0x3CB, rng.chance(8) ? uint16_t(ownId) : uint16_t(0));
+        }
+        // Behind a wall of rock a corridor of the keeper's runs beside the land, with a hero in it: he guards nothing there, and
+        // from its tiles nobody sees the guards.
+        if (foes.size() > 1 && rng.chance(35)) {
+            for (int x = 2; x <= targetX; ++x) sceneTile(x, row + 2, 0, ownId);
+            moveToTile(foes.back(), targetX, row + 2);
+            put<uint32_t>(foes.back(), 0x3E6, get<uint32_t>(foes.back(), 0x3E6) & ~0x200000u);
+            put<uint16_t>(foes.back(), 0x3CB, 0);
+        }
+        for (uint8_t *creature : ownCreatures()) {
+            put<int32_t>(creature, 0x37A, 0);
+            put<uint16_t>(creature, 0x46D, uint16_t(model::droppedCounterLimit + 1 + rng.below(500)));
+            moveToTile(creature, 2, row);
+        }
+        sceneKeeper(7, 4, cursorX, row, targetX, row);
+        arena.script.routeFound = 255; // the way is open: the arrival query says yes, but for one call in 256
+        arena.script.refuseDensity = 0;
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.routePlanner = use.expansion = true;
+        const uint32_t off = rng.below(100);
+        use.doorBreach = off >= 6;
+        use.guardedObjectives = off < 6 || off >= 12;
+        use.guardWalkTiles = 2 + rng.below(13);
+        use.guardedMinCreatures = 1 + rng.below(3);
+        use.guardedMinAverageLevel = 1 + rng.below(3);
+        use.breachFightersUndefended = 1 + rng.below(2);
+        use.breachFightersDefended = 1 + rng.below(3);
+        use.breachFightersMax = 2 + rng.below(4);
+        use.breachMinimumHealthPercent = 0;
+        use.breachEngageTicks = 60 + rng.below(140);
+        use.breachEscalations = rng.below(3);
+        use.breachLimitTicks = rng.chance(75) ? 100000 : 300 + rng.below(1500);
+        use.breachCallToArms = rng.chance(30);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.objectiveRouteAnswer = true;
+        testMemory.stalledAnswer = false;
+        using Objective = aao::recon::Memory::Objective;
+        // Objectives whose route has no test of its own on a bare tile.
+        static constexpr Objective others[] = {Objective::Reconnect, Objective::ManaVault, Objective::InfiniteGold};
+        const bool other = rng.chance(12);
+        testMemory.objectiveKindAnswer = other ? others[rng.below(3)] : Objective::Land;
+        // A magic item on the tile in one case of three (no draw: the scenes stay).
+        const bool itemGoal = !other && property.cases % 3 == 1;
+        if (itemGoal) {
+            testMemory.objectiveKindAnswer = Objective::MagicItem;
+            makeSpecial(modelObjects - 3, targetX, row, 0x75, true, neutralId);
+        }
+        unsigned itemRests = 0;
+        // The route gave the task slot up during a fight for this land, or for other land.
+        const uint32_t spent = rng.chance(30) ? 1 + rng.below(200) : 0;
+        const bool sameLand = rng.chance(75);
+        if (spent) {
+            use.expansionYieldTicks = 10000000;
+            testMemory.developmentMemory.obstacleTicks = spent;
+            testMemory.developmentMemory.obstacleX = uint16_t(targetX + (sameLand ? 0 : 1));
+            testMemory.developmentMemory.obstacleY = uint16_t(row);
+        }
+        using Breach = aao::recon::Memory::Breach;
+        using RouteEnd = aao::recon::Memory::RouteEnd;
+        const bool rule = use.doorBreach && use.guardedObjectives && !other;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        uint8_t *const computer = arena.computer;
+        uint32_t tick = 1000 + rng.below(100000);
+        boundsLimit = 0xFFFFFFFFu;
+        logActions = true;
+        ++property.cases;
+        const auto fights = [&](const uint8_t *creature) {
+            return !modelWorker(creature) && !(get<uint32_t>(creature, 0x3E6) & 0x200000u) && !modelHeld(creature);
+        };
+        const auto placeOf = [](const uint8_t *creature) { return get<int32_t>(creature, 0x1A) >> 12; };
+        const auto inRow = [&](const uint8_t *creature) { return get<int32_t>(creature, 0x1E) >> 12 == row; };
+        const auto guardsNow = [&](bool begun) { // the tiles of the guards
+            std::vector<int> found;
+            if (!hero) return found;
+            const int reach = std::min(8, int(use.guardWalkTiles));
+            for (const uint8_t *foe : foes) {
+                if (!fights(foe) || !inRow(foe)) continue;
+                const int x = placeOf(foe), step = x < targetX ? -1 : 1;
+                bool way = std::abs(x - targetX) <= reach && x < doorX;
+                for (int at = targetX; way && at != x;) {
+                    at += step;
+                    way = begun || sceneOwner(at, row) != ownId;
+                }
+                if (way) found.push_back(x);
+            }
+            return found;
+        };
+        const auto ready = [&] {
+            std::vector<unsigned> levels;
+            for (const uint8_t *creature : ownCreatures())
+                if (fights(creature)) levels.push_back(creature[0x403]);
+            return !levels.empty() && strongestRule(levels, use.guardedMinCreatures, use.guardedMinAverageLevel);
+        };
+        bool acted = false, ended = false;
+        int ownEdge = cursorX;
+        for (int call = 0; call < 90 && !ended; ++call) {
+            tick += rng.below(use.breachEngageTicks);
+            put<uint32_t>(arena.clock, 4, tick);
+            put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~(0x80u | 0x3C0000u));
+            put<uint16_t>(computer, 0x9B, 0);
+            const auto &state = testMemory.routeMemory;
+            const int before = get<uint16_t>(computer, 0x76);
+            const bool active = state.breach.active;
+            if (rng.chance(60))
+                while (ownEdge < before && ownEdge + 1 < targetX) sceneTile(++ownEdge, row, 0, ownId);
+            for (uint8_t *foe : foes) {
+                if (!fights(foe) || !inRow(foe)) continue;
+                if (rng.chance(active ? 7 : 2)) put<uint32_t>(foe, 0x3E6, get<uint32_t>(foe, 0x3E6) | 0x200000u); // beaten
+                const int x = placeOf(foe), to = x + (rng.chance(active ? 15 : 50) ? 1 : -1); // to the fight, when there is one
+                if (rng.chance(active ? 80 : 25) && to > cursorX - 1 && to <= endX && (to < doorX) == (x < doorX) && to != doorX)
+                    moveToTile(foe, to, row);
+            }
+            if (call && !active && rng.chance(8)) // the army is beaten elsewhere while the route goes on
+                for (uint8_t *creature : ownCreatures()) put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x200000u);
+            const std::vector<int> guards = guardsNow(active);
+            const bool army = ready();
+            bool seen = false;
+            for (const int x : guards) seen = seen || x - ownEdge <= 4;
+            const size_t records = testMemory.breaches.size();
+            actionLog.clear();
+            trace.clear();
+            aao::recon::digRoute(keeper, char(1 + rng.below(3)), use);
+            const int after = get<uint16_t>(computer, 0x76);
+            ended = phaseOf(get<uint32_t>(computer, 0)) != 7;
+            const RouteEnd end = testMemory.objectiveEnds.empty() ? RouteEnd::Stalled : testMemory.objectiveEnds.back();
+            const bool arrived = ended && end == RouteEnd::OpenLine;
+            if (ended && end == RouteEnd::Guarded) {
+                ++guardsUnready;
+                if (army || active || !use.guardedObjectives)
+                    policyViolation(property, property.cases, "a route was given up as guarded by a keeper that is ready");
+                break;
+            }
+            if (itemGoal && arrived && sceneOwner(targetX, row) != ownId)
+                policyViolation(property, property.cases, "a route to an item arrived before the item's tile was the keeper's");
+            if (!rule || guards.empty()) {
+                if (!ended && after == before + 1 && testMemory.breaches.size() == records + active) continue; // the query's no
+                // The route to an item rests at the item until the Imps have claimed its tile: three calls later here.
+                if (itemGoal && !ended && after == targetX && sceneOwner(targetX, row) != ownId) {
+                    ++guardsItemRests;
+                    if (++itemRests >= 3) put<uint16_t>(element(targetX, row), 8, ownId);
+                    continue;
+                }
+                guardsItemTaken += itemGoal && arrived;
+                if (!arrived) policyViolation(property, property.cases, "a route whose objective nobody guards did not arrive");
+                if (rule && testMemory.breachCount(Breach::Destroyed) != testMemory.breachCount(Breach::Started))
+                    policyViolation(property, property.cases, "a fight that is over was not closed once");
+                guardsCleared += testMemory.breachCount(Breach::Destroyed) != 0;
+                if (!active && rule && hero) {
+                    for (const uint8_t *foe : foes) {
+                        if (!fights(foe) || !inRow(foe)) continue;
+                        guardsHall += placeOf(foe) > doorX && placeOf(foe) - targetX <= std::min(8, int(use.guardWalkTiles));
+                        guardsFar += placeOf(foe) < doorX && placeOf(foe) - targetX > std::min(8, int(use.guardWalkTiles));
+                    }
+                }
+                guardsRival += rule && !hero;
+                guardsRuleOff += !rule && !other && !guards.empty();
+                guardsOther += other && !guards.empty();
+                break;
+            }
+            ++guardsHeld;
+            if (arrived) policyViolation(property, property.cases, "a route arrived at an objective heroes still guard");
+            if (ended && end != RouteEnd::DoorBreachFailed && end != RouteEnd::DoorBreachTimedOut)
+                policyViolation(property, property.cases, "a fight for an objective ended the route for a reason it does not have");
+            bool started = false;
+            for (size_t i = records; i < testMemory.breaches.size(); ++i) {
+                const auto &record = testMemory.breaches[i];
+                acted = true;
+                if (record.breach.kind != 2) {
+                    policyViolation(property, property.cases, "an operation that is no fight with the guards");
+                    continue;
+                }
+                if (record.what == Breach::Started) {
+                    started = true;
+                    ++guardsStarted;
+                    guardsItemFights += itemGoal;
+                    if (active || !seen || !army)
+                        policyViolation(property, property.cases, "a fight began unseen, unready or twice");
+                    if (std::find(guards.begin(), guards.end(), int(record.breach.x)) == guards.end() || record.breach.y != row)
+                        policyViolation(property, property.cases, "a fight began where no guard stands");
+                    const bool first = testMemory.breachCount(Breach::Started) == 1;
+                    if (first && record.breach.startTick != tick - (sameLand ? spent : 0))
+                        policyViolation(property, property.cases, "the limit did not go on where the route gave the slot up");
+                    guardsResumed += first && spent && sameLand;
+                } else if (record.what == Breach::WaitsForClaim && seen) {
+                    policyViolation(property, property.cases, "a wait for a claim although a guard is in sight");
+                } else if (record.what == Breach::FighterDropped) {
+                    ++guardsDrops;
+                    const uint8_t *const one = sceneObject(uint16_t(record.first));
+                    if (!one || get<uint16_t>(one, 0x28) != ownId || modelWorker(one)) {
+                        policyViolation(property, property.cases, "a fighter that is none of the keeper's");
+                    } else if (record.second) {
+                        const int x = get<int32_t>(one, 0xF6) >> 12;
+                        bool close = false;
+                        for (const int guard : guards) close = close || std::abs(guard - x) <= 4;
+                        for (const int guard : guards) guardsOnOwn += guard <= ownEdge;
+                        if (!close || get<int32_t>(one, 0xFA) >> 12 != row || sceneOwner(x, row) != ownId)
+                            policyViolation(property, property.cases, "a fighter was dropped out of sight of the guards or off the keeper's ground");
+                    }
+                }
+            }
+            if (!active && !started && seen && army)
+                policyViolation(property, property.cases, "a guard in sight of the keeper's ground was not fought");
+            if (after != before) {
+                guardsSteps += unsigned(after - before);
+                if (active || started || after < before || before > ownEdge || after > ownEdge + 1)
+                    policyViolation(property, property.cases, "the cursor stepped on during the fight or from unclaimed ground");
+            } else if (!ended && !active && !started) {
+                ++guardsClaimHolds;
+                guardsAtTarget += before == targetX;
+                if (before != targetX && before <= ownEdge)
+                    policyViolation(property, property.cases, "the cursor rested on claimed ground with the guards out of sight");
+            }
+        }
+        if (acted) ++property.fired;
+        if (testMemory.breachCount(Breach::Started)) ++property.nativeOutcome; // natively the route arrives
+        logActions = false;
+        boundsLimit = 3000;
+        testMemory.objectiveRouteAnswer = testMemory.stalledAnswer = false;
+        testMemory.objectiveKindAnswer = Objective::ManaVault;
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
     // [defence.hero_combat] in the threat reader 004F9B90. Creatures of the heroes (sometimes of a rival as well) stand at
     // the place of a message; one thing the keeper has (or none) lies at some distance. Within its reach, or with a rival
     // there, the outcome is the native one; else no task is made, no attacker is named and the message counts as read.
@@ -17978,6 +22131,84 @@ namespace {
             policyViolation(property, property.cases, "the Guard Room of the order was not the next room");
     }
 
+    // [scheduler] park_rooms and the room selection 004F93B0: the room that is built beside the task slot counts as standing.
+    // The oracle is the selection itself without a parked room, the parked type made unavailable: both scans then pass it
+    // over before anything is asked about it. A Guard Room beside the slot counts among the standing ones.
+    uint64_t parkedChoiceMoved = 0, parkedChoiceSame = 0, parkedChoiceNone = 0, parkedChoiceGuard = 0, parkedChoiceResearch = 0;
+    void parkedChoiceProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::Selection, rng, arguments);
+        quietStubs();
+        uint8_t *const computer = arena.computer;
+        const bool guard = rng.chance(15);
+        if (guard) {
+            computer[0x4C6 + rng.below(15)] = 9;
+            arena.script.availability[9] = 3;
+            for (uint8_t *room : roomsOf(arena.player))
+                if (room[0x18] == 9) room[0x18] = 0x1F; // none stands
+        }
+        // Now and then nothing is left to build and one room can be researched: the second scan decides.
+        if (!guard && rng.chance(25)) {
+            static constexpr uint8_t late[] = {16, 18, 19, 20, 21, 23, 24, 25, 26};
+            const uint8_t only = late[rng.below(9)];
+            for (unsigned r = 1; r <= 26; ++r)
+                if (arena.script.availability[r] >= 2) arena.script.availability[r] = 1;
+            arena.script.availability[only] = 2;
+            for (uint8_t *room : roomsOf(arena.player))
+                if (room[0x18] == only) room[0x18] = 0x1F;
+        }
+        // Mostly a type the selection would choose now.
+        std::memcpy(&initial, &arena, sizeof(arena));
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.guardInOrder = guard;
+        use.guardMaximum = 1;
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        trace.clear();
+        aao::recon::selectRoom(keeper, use);
+        const uint8_t plain = arena.computer[0x99];
+        const bool plainSet = (get<uint32_t>(arena.computer, 0) & 0x10) && !(get<uint32_t>(initial.computer, 0) & 0x10);
+        // Research was chosen (the second scan): mostly the first room of that scan that can be researched is the parked one.
+        uint8_t researched = 0;
+        for (unsigned index = 1; index <= 26 && !researched; ++index) {
+            const uint8_t room = index <= 15 ? initial.computer[0x4C6 + index] : uint8_t(index);
+            if (room && room < 32 && initial.script.availability[room] == 2) researched = room;
+        }
+        const uint8_t type = guard ? uint8_t(9)
+            : plainSet && plain == 0xE5 && researched && rng.chance(70) ? researched
+            : plainSet && plain != 0xE5 && plain != 3 && rng.chance(70) ? plain : uint8_t(1 + rng.below(26));
+        const bool parked = rng.chance(80), expansion = rng.chance(10);
+        // The oracle.
+        std::memcpy(&arena, &initial, sizeof(arena));
+        if (parked) arena.script.availability[type] = 0;
+        trace.clear();
+        const int oracle = aao::recon::selectRoom(keeper, use);
+        std::memcpy(&afterOriginal, &arena, sizeof(arena));
+        // The selection beside a parked room.
+        std::memcpy(&arena, &initial, sizeof(arena));
+        auto &room = testMemory.developmentMemory.parkedRoom.room;
+        room.held = parked;
+        room.token = uint8_t(type | (expansion ? 0x80 : 0));
+        trace.clear();
+        const int result = aao::recon::selectRoom(keeper, use);
+        ++property.cases;
+        if (result != oracle || std::memcmp(arena.computer, afterOriginal.computer, sizeof(arena.computer)) != 0)
+            policyViolation(property, property.cases, guard
+                ? "a second Guard Room was chosen beside the one that is being built"
+                : "a room of the type that is being built beside the task slot was chosen, or the choice differs otherwise");
+        const bool moved = parked && plainSet && plain == type;
+        parkedChoiceResearch += parked && plainSet && plain == 0xE5 && type == researched && afterOriginal.computer[0x99] != 0xE5;
+        parkedChoiceMoved += moved && !guard;
+        parkedChoiceGuard += moved && guard;
+        parkedChoiceSame += parked && !moved;
+        parkedChoiceNone += !parked;
+        property.fired += moved;
+        property.nativeOutcome += moved; // natively the room has no tile and is chosen again
+        testMemory.developmentMemory = {};
+    }
+
     // Use::storageRecovery: the room selection 004F93B0 and a room whose starting funds the keeper cannot store. The
     // mirror below is written apart from the reconstruction: the store is the standing Heart's sixteen tiles and every
     // tile of the standing Treasuries at the level's limits, the funds are the price test's. The native selection is
@@ -18130,10 +22361,20 @@ namespace {
             // Mostly given up with the Treasury's availability as it is now; sometimes with the other one.
             if ((arena.script.availability[1] != 3) != rng.chance(40)) state.unavailable |= 1u << type;
         }
-        if (rng.chance(45)) {
-            // Mostly a room of the order, so that the recovery under way is often the one of the room judged first.
-            const uint8_t ordered = computer[0x4C6 + rng.below(4)];
-            state.room = uint8_t(rng.chance(75) && ordered >= 1 && ordered <= 26 ? ordered : 1 + rng.below(26));
+        if (rng.chance(60)) {
+            // Mostly the room the native selection takes first, so that the recovery under way is often its.
+            std::memcpy(&initial, &arena, sizeof(arena));
+            trace.clear();
+            aao::recon::selectRoom(keeper, native);
+            const uint8_t first = arena.computer[0x99];
+            std::memcpy(&arena, &initial, sizeof(arena));
+            trace.clear();
+            const bool judged = rng.chance(75) && first >= 1 && first <= 26;
+            state.room = uint8_t(judged ? first : 1 + rng.below(26));
+            if (judged && rng.chance(80)) { // seen blocked, and not given up yet
+                state.blocked |= 1u << first;
+                state.givenUp &= ~(1u << first);
+            }
             state.token = uint8_t(rng.chance(50) ? 1 : 0x81);
             state.area = uint8_t(rng.chance(50) ? 0 : 9 + rng.below(60));
             // A quarter: the store grew after a wait that would be over without it.
@@ -18354,6 +22595,25 @@ namespace {
         put<int32_t>(levelTables, 0x58, heartBefore);
     }
 
+    // The room becomes a rectangle of tiles on the keeper's own floor, chained row by row, with ground beside it.
+    void wholeRoom(uint8_t *room, Rng &rng) {
+        const int w = 2 + int(rng.below(4)), h = 2 + int(rng.below(4));
+        const int left = 4 + int(rng.below(18)), top = 4 + int(rng.below(18));
+        for (int y = top - 3; y < top + h + 3; ++y)
+            for (int x = left - 3; x < left + w + 3; ++x) {
+                sceneTile(x, y, 0, ownId);
+                put<uint16_t>(element(x, y), 2, 0);
+            }
+        room[0x2D] = uint8_t(left);
+        room[0x2E] = uint8_t(top);
+        for (int i = 0; i < w * h; ++i) {
+            uint8_t *const at = element(left + i % w, top + i / w);
+            put<uint16_t>(at, 2, uint16_t(get<uint16_t>(room, 4) & 0xFFF));
+            at[4] = uint8_t(i + 1 < w * h ? left + (i + 1) % w : left);
+            at[5] = uint8_t(i + 1 < w * h ? top + (i + 1) / w : top - 1); // the end: a tile without a room
+        }
+    }
+
     // Use::storageRecovery, the plan: room planning 004FC690 says whether the token it takes from the next-room slot is
     // the one the selection chose for the recovery. With a store that is not known the planning is the native one.
     uint64_t storagePlanRecovery = 0, storagePlanOther = 0;
@@ -18364,6 +22624,15 @@ namespace {
         Arguments arguments;
         prepare(Mode::Planning, rng, arguments);
         quietStubs();
+        const bool whole = rng.chance(70);
+        if (whole) { // a room that can be enlarged; one that has lost tiles is planned otherwise (broken_room)
+            const uint8_t type = uint8_t(arena.computer[0x99] & 0x7F);
+            const auto rooms = roomsOf(arena.player);
+            for (uint8_t *room : rooms) room[0x18] = room == rooms[0] ? type : room[0x18] == type ? uint8_t(0x1F) : room[0x18];
+            if (!rooms.empty()) wholeRoom(rooms[0], rng);
+        } else {
+            arena.computer[0x99] &= 0x7F;
+        }
         put<int32_t>(levelTables, 0x54, 0); // no limits: the recovery judges nothing
         put<int32_t>(levelTables, 0x58, 0);
         std::memcpy(&initial, &arena, sizeof(arena));
@@ -18388,7 +22657,9 @@ namespace {
         const uint8_t token = state.token;
         runPolicy(Mode::Planning, arguments, enhanced);
         ++property.cases;
-        if (trace != originalTrace || std::memcmp(&afterOriginal, &arena, sizeof(arena)))
+        const bool expands = (afterOriginal.computer[0x98] | arena.computer[0x98]) & 0x80;
+        const bool broken = expands && (!whole || roomsOf(arena.player).empty() || (afterOriginal.computer[0x98] & 0x7F) != (slot & 0x7F));
+        if (!broken && (trace != originalTrace || std::memcmp(&afterOriginal, &arena, sizeof(arena))))
             policyViolation(property, property.cases, "planning differs from the native one although no store is known");
         // A set slot is taken as it is; a free one is filled by the selection, which ends the earlier plan first.
         const bool recovery = (flags & 0x10) && pending && token == slot;
@@ -18463,6 +22734,17 @@ namespace {
                 const uint8_t *const entry = tile(x, y);
                 x = entry[4];
                 y = entry[5];
+            }
+            if (maxX < minX || maxY < minY) { // the two tiles span nothing: the rectangle round all of them
+                x = initial.rooms[0][0x2D], y = initial.rooms[0][0x2E], steps = 0;
+                while (x < unsigned(mapWidth) && y < unsigned(mapHeight) && (get<uint16_t>(tile(x, y), 2) & 0xFFF) && steps < 65536) {
+                    if (!steps++) minX = maxX = x, minY = maxY = y;
+                    minX = std::min<long long>(minX, x), maxX = std::max<long long>(maxX, x);
+                    minY = std::min<long long>(minY, y), maxY = std::max<long long>(maxY, y);
+                    const uint8_t *const entry = tile(x, y);
+                    x = entry[4];
+                    y = entry[5];
+                }
             }
         }
         const int planX = before.digRoomAtX, planY = before.digRoomAtY;
@@ -18565,6 +22847,12 @@ namespace {
             if (expansionSlot) {
                 arena.computer[0x99] = 0x81;
                 put<uint32_t>(arena.computer, 0, get<uint32_t>(arena.computer, 0) | 0x10);
+                // The keeper has one Treasury, a whole room on its own floor with ground beside it.
+                const auto rooms = roomsOf(arena.player);
+                for (uint8_t *room : rooms) room[0x18] = room == rooms[0] ? uint8_t(1) : room[0x18] == 1 ? uint8_t(0x1F) : room[0x18];
+                sceneTerrain();
+                if (!rooms.empty()) wholeRoom(rooms[0], draws);
+                arena.script.placeDensity = 255;
             }
             put<uint32_t>(arena.world, 4, uint32_t(reinterpret_cast<uintptr_t>(arena.clock))); // the tick
             std::memcpy(&initial, &arena, sizeof(arena));
@@ -18573,7 +22861,8 @@ namespace {
             if (!scene) checked = draws.chance(50); // kept for the further scenes, so that both kinds stay as frequent
             plain.validatePlots = enhanced.validatePlots = checked;
             plain.memory = enhanced.memory = &testMemory;
-            enhanced.storageRecovery = true;
+            // The recovery without a plan of its own expands as without it, but for rooms that have lost tiles (broken_room).
+            enhanced.storageRecovery = plain.storageRecovery = true;
             flags = get<uint32_t>(initial.computer, 0);
             slot = initial.computer[0x99];
             testMemory.reset();
@@ -18821,7 +23110,8 @@ namespace {
             if (rng.chance(25) && slot < aao::recon::Memory::Development::Welfare::slots) { // the step has seen it before
                 auto &entry = memory.creatures[slot++];
                 entry.tag = get<uint16_t>(own[i], 4);
-                entry.need = uint8_t(t24Need(own[i]));
+                entry.type = typeOfTag(get<uint16_t>(own[i], 4));
+            entry.need = uint8_t(t24Need(own[i]));
                 const bool expired = rng.chance(50);
                 entry.since = expired ? now - enhanced.welfareHoldLimitTicks - rng.below(500)
                                       : now - rng.below(enhanced.welfareHoldLimitTicks);
@@ -18941,6 +23231,108 @@ namespace {
                                           : unsigned(std::strtoul(fields.c_str() + found + std::strlen(key) + 2, nullptr, 10));
     }
 
+    // [training] train_to_level in the first part of the job moves 00503690: a creature in the hand that has no room of
+    // any of its jobs is set down at home (the Lair nearest the Heart, else the Heart) for the one action its pass costs,
+    // and the hand is free again. With a room of one of its jobs, and without a training level, the call is the native
+    // one. The native call without such a room takes every action and leaves the creature in the hand (the defect).
+    uint64_t heldSetDown = 0, heldSetDownHeart = 0, heldPlaced = 0, heldNoLevel = 0;
+    void heldWithoutRoomProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::JobMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        arena.script.refuseDensity = 0;
+        const auto rooms = roomsOf(arena.player);
+        const auto own = ownCreatures();
+        if (rooms.size() < 3 || own.empty()) return;
+        for (uint8_t *room : rooms) {
+            room[0x18] = 0x1F;
+            room[0x9A] = 1;
+        }
+        const bool lair = rng.chance(70);
+        t24Room(rooms[0], 5, 12, 20, 2, 2);
+        put<uint16_t>(arena.player, 0xB43, 13);
+        put<uint16_t>(arena.player, 0xB45, 21);
+        if (lair) t24Room(rooms[1], 2, 5, 5, 3, 3);
+        uint8_t *fighter = nullptr;
+        for (uint8_t *creature : own) {
+            put<int32_t>(creature, 0x2BC, 1);       // the second part lifts nobody: the first part alone is looked at
+            put<int32_t>(creature, 0x24E + 0x3C, 0); // no mood, which would be its job class
+            if (!fighter && !modelWorker(creature)) fighter = creature;
+        }
+        if (!fighter) return;
+        auto &thing = *reinterpret_cast<dk2::CCreature *>(fighter);
+        auto *const definition = model::definition(thing);
+        std::vector<uint8_t> jobRooms; // the room types of its jobs, in the order of its job slots
+        for (uint32_t slot = 0; slot < model::jobSlots(*definition); ++slot)
+            if (const uint8_t type = model::jobRoomType(model::jobClass(model::jobSlot(*definition, slot)))) jobRooms.push_back(type);
+        const bool withRoom = !jobRooms.empty() && rng.chance(35);
+        if (withRoom) t24Room(rooms[2], jobRooms[rng.below(uint32_t(jobRooms.size()))], 18, 8, 3, 3);
+        bool placed = false; // the mirror of the first part's room search: a standing room of the type of one of its jobs
+        for (const uint8_t type : jobRooms)
+            for (const uint8_t *room : rooms) placed = placed || (room[0x18] == type && !(room[0x9A] & 1));
+        makeLiftable(rng, fighter);
+        put<uint32_t>(fighter, 0x25E, t24CalmState());
+        arena.player[0x1BF] = 0;
+        arena.player[0x1C0] = 8;
+        auto &player = *reinterpret_cast<dk2::CPlayer *>(arena.player);
+        const uint16_t tag = get<uint16_t>(fighter, 4);
+        player.fun_4BFBD0(&thing);
+        player.takeThingInHand(tag);
+        if (arena.player[0x1BF] != 1) return;
+        aao::recon::Use native, enhanced;
+        native.jobMoves = native.researcherRoom = native.armyReadiness = native.researchJobTest = native.trainingJobTest = true;
+        native.memory = &testMemory;
+        enhanced = native;
+        const bool level = rng.chance(85);
+        enhanced.trainToLevel = level ? 1 + rng.below(9) : 0;
+        arguments.actionsLeft = char(1 + rng.below(8));
+        put<uint32_t>(arena.clock, 4, 5000 + rng.below(100000));
+        std::memcpy(&initial, &arena, sizeof(arena));
+        testMemory.reset();
+        testMemory.branchEvents.clear();
+        const uint32_t nativeResult = runFrom(initial, Mode::JobMoves, arguments, native, "native policy");
+        std::memcpy(&afterOriginal, &arena, sizeof(arena));
+        testMemory.reset();
+        testMemory.branchEvents.clear();
+        const uint32_t result = runFrom(initial, Mode::JobMoves, arguments, enhanced, "enhanced policy");
+        ++property.cases;
+        const unsigned set = testMemory.eventCount("HELD_CREATURE_SET_DOWN");
+        std::string fields;
+        for (const auto &event : testMemory.branchEvents)
+            if (event.reason == "HELD_CREATURE_SET_DOWN") fields = event.fields;
+        testMemory.branchEvents.clear();
+        if (!placed && (uint8_t(nativeResult) != 0 || afterOriginal.player[0x1BF] != 1))
+            policyViolation(property, property.cases, "the native call did not keep a creature without a job room in the hand");
+        if (placed || !level) {
+            if (set || result != nativeResult || std::memcmp(&arena, &afterOriginal, sizeof(arena)) != 0)
+                policyViolation(property, property.cases, "the job moves differ with a job room, or without a training level");
+            heldPlaced += placed;
+            heldNoLevel += !placed;
+            property.nativeOutcome += 1;
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+            return;
+        }
+        ++property.fired;
+        if (set != 1 || t24Field(fields, "creature") != tag)
+            policyViolation(property, property.cases, "the creature without a job room was not reported as set down, once");
+        if (arena.player[0x1BF] != 0) policyViolation(property, property.cases, "the creature without a job room stayed in the hand");
+        if (uint8_t(result) != uint8_t(uint8_t(arguments.actionsLeft) - 1))
+            policyViolation(property, property.cases, "setting the creature down did not cost exactly one action");
+        const int x = get<int32_t>(fighter, 0xF6) >> 12, y = get<int32_t>(fighter, 0xFA) >> 12;
+        if (get<uint32_t>(fighter, 0x25E) != model::stateDropped)
+            policyViolation(property, property.cases, "the creature without a job room was not dropped");
+        else if (lair ? t24RoomAt(x, y) != rooms[1] : (x != 13 || y != 21))
+            policyViolation(property, property.cases, "the creature was not set down at the Lair, or at the Heart without one");
+        for (size_t i = 0; i < std::size(arena.creatures); ++i)
+            if (arena.creatures[i] != fighter &&
+                std::memcmp(arena.creatures[i], initial.creatures[i], sizeof(arena.creatures[0])) != 0)
+                policyViolation(property, property.cases, "another creature changed when the held one was set down");
+        heldSetDown += lair;
+        heldSetDownHeart += !lair;
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
     // [creatures.welfare], the step of the hand: at most one creature for one unit of the budget; it has had its need for
     // need_ticks, its kind of help is switched on, and it is dropped on a tile of the keeper's Hatchery with food or of
     // its Treasury (else Heart) with gold; a creature that can plainly be helped is not left while the hand is free, and
@@ -18952,7 +23344,8 @@ namespace {
     uint64_t welfareFed = 0, welfarePaid = 0, welfareWaited = 0, welfareRefused = 0, welfareLeft = 0, welfareCriticalCarried = 0;
     uint64_t welfareHoused = 0, welfareLairFull = 0, welfareEarly = 0, welfareSoon = 0, welfareArmyFighter = 0,
              welfareBedFirst = 0, welfareOnWayHome = 0;
-    uint64_t angryKept = 0, angryNative = 0;
+    uint64_t angryKept = 0, angryNative = 0, angryWaits = 0;
+    uint64_t welfareAgain = 0, welfareHeartPays = 0, welfareFullest = 0, welfareSold = 0, welfareAngrier = 0, welfareWayHeld = 0;
     void welfareStepProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -18966,13 +23359,32 @@ namespace {
             room[0x18] = 0x1F;
             room[0x9A] = 1;
         }
-        const bool food = rng.chance(80), gold = rng.chance(70), heartGold = rng.chance(50);
+        // The Treasury holds much, a few coins or nothing, and now and then waits for its sale ([rooms.captured]): then it
+        // is no help. The Heart holds some gold or none.
+        const bool food = rng.chance(80), heartGold = rng.chance(50), selling = rng.chance(12);
+        const uint32_t treasuryGold = rng.chance(70) ? (rng.chance(70) ? 5000u : 3u) : 0u;
+        const bool gold = treasuryGold != 0 && !selling;
+        const uint32_t heartAmount = heartGold ? (rng.chance(65) ? 700u : 2u) : 0u;
         t24Room(rooms[0], 4, 5, 5, 3, 3);
         put<uint16_t>(rooms[0], 0xC, food ? 0x345 : 0);
         t24Room(rooms[1], 1, 20, 6, 3, 3);
-        put<uint32_t>(rooms[1], 0x49, gold ? 5000 : 0);
+        put<uint32_t>(rooms[1], 0x49, treasuryGold);
+        // Where pay is to be had for what is owed: the Treasury when it holds that much, else the Heart when it does, else of
+        // the two the one with more gold.
+        const auto payRoom = [&](uint32_t owed) -> const uint8_t * {
+            const uint32_t inTreasury = gold ? treasuryGold : 0u, inHeart = heartAmount;
+            if (inTreasury && inTreasury >= owed) return rooms[1];
+            if (inHeart && inHeart >= owed) return rooms[2];
+            return inTreasury > inHeart ? rooms[1] : inHeart ? rooms[2] : nullptr;
+        };
+        const auto payCase = [&](uint32_t owed) { // which rule named the room
+            const uint32_t inTreasury = gold ? treasuryGold : 0u, inHeart = heartAmount;
+            if (inTreasury && inTreasury >= owed) return 0;
+            if (inHeart && inHeart >= owed) return inTreasury ? 1 : 0;
+            return inTreasury > inHeart ? 2 : 0;
+        };
         t24Room(rooms[2], 5, 12, 20, 2, 2);
-        put<uint32_t>(rooms[2], 0x49, heartGold ? 700 : 0);
+        put<uint32_t>(rooms[2], 0x49, heartAmount);
         // A Lair of nine tiles, with a free bed place or full.
         uint8_t *const lair = rooms.size() > 3 ? rooms[3] : nullptr;
         const bool beds = lair && rng.chance(75);
@@ -19025,6 +23437,16 @@ namespace {
         testMemory.developmentMemory = {};
         testMemory.branchEvents.clear();
         auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        testMemory.capturedMemory = {};
+        if (selling) { // a tile of the Treasury waits for its sale
+            use.sellCapturedEnemy = true;
+            auto &captured = testMemory.capturedRooms(keeper, unsigned(keeper.world->cmap.width), unsigned(keeper.world->cmap.height));
+            captured.pending[0] = {};
+            captured.pending[0].x = 21;
+            captured.pending[0].y = 7;
+            captured.pendingCount = 1;
+            welfareSold += treasuryGold != 0;
+        }
         struct Seen { uint16_t tag = 0; unsigned need = t24None; uint32_t since = 0, carried = 0; bool ever = false; };
         std::vector<Seen> seen;
         static uint8_t creaturesBefore[sizeof(arena.creatures)];
@@ -19070,7 +23492,11 @@ namespace {
                 : grievance == 2 && bedless && use.welfareCritical ? unsigned(t24Homeless) : unsigned(t24None);
             const uint8_t *const room = need == t24None ? nullptr
                 : need == t24Hungry ? (food ? rooms[0] : nullptr)
-                : need == t24Homeless ? (beds ? lair : nullptr) : gold ? rooms[1] : heartGold ? rooms[2] : nullptr;
+                : need == t24Homeless ? (beds ? lair : nullptr) : payRoom(get<uint32_t>(angry, 0x470));
+            if (need == t24Unpaid) {
+                welfareHeartPays += payCase(get<uint32_t>(angry, 0x470)) == 1;
+                welfareFullest += payCase(get<uint32_t>(angry, 0x470)) == 2;
+            }
             const bool possible = room && !fights;
             const bool sure = possible && t24Liftable(angry);
             std::memcpy(&initial, &arena, sizeof(arena));
@@ -19089,7 +23515,13 @@ namespace {
             const bool kept = testMemory.eventCount("ANGRY_CREATURE_TO_REMEDY") != 0;
             if ((kept && !possible) || (sure && !kept))
                 policyViolation(property, property.cases, "an angry creature went to the wrong place for its grievance");
-            if (!kept) {
+            if (!kept && room) { // its remedy stands and the hand cannot take it now: it is not disposed of
+                if (answer != 1 || std::memcmp(&arena, &initial, sizeof(arena)) != 0 ||
+                    testMemory.eventCount("ANGRY_CREATURE_KEPT") != 1 || testMemory.eventCount("ANGRY_CREATURE_DISPOSAL") != 0)
+                    policyViolation(property, property.cases,
+                        "an angry creature whose remedy stands was disposed of, or not reported as kept");
+                ++angryWaits;
+            } else if (!kept) {
                 if (answer != nativeAnswer || std::memcmp(&arena, &afterOriginal, sizeof(arena)) != 0)
                     policyViolation(property, property.cases, "the disposal of an angry creature is not the native one");
                 if (!modelWorker(angry) && testMemory.eventCount("ANGRY_CREATURE_DISPOSAL") != 1)
@@ -19268,6 +23700,40 @@ namespace {
                     welfareOnWayHome += sure;
                 }
             }
+            {   // After a carry: while the creature is on its way to its need it has twice need_ticks from the carry, however
+                // long the need has lasted; one that has not seen to it by then is carried again.
+                fresh();
+                uint16_t homeAim = 0, walkState = 0; // a walk (group 2) whose aim is a state of the home group
+                for (uint32_t state = 1; state < modelStates; ++state) {
+                    const uint8_t *const entry = at<uint8_t>(vaStateEntries + state * 25);
+                    if (entry[0x17] == 6 && !homeAim && state != model::stateDropped) homeAim = uint16_t(state);
+                    if (entry[0x17] == 2 && entry[0x16] != 7 && !walkState) walkState = uint16_t(state);
+                }
+                const uint32_t need = on.welfareNeedTicks, check = on.welfareCheckTicks;
+                if (homeAim && walkState && beds && check < 2 * need) {
+                    put<uint16_t>(one, 0x3B7, 0);
+                    put<uint32_t>(one, 0x28A, 0);
+                    const int fromX = get<int32_t>(one, 0x1A) >> 12, fromY = get<int32_t>(one, 0x1E) >> 12;
+                    const bool sure = !modelWorker(one) && !standsIn(one, lair) && plain(one);
+                    look(on, tick);
+                    const uint32_t first = tick + need + check;
+                    const std::string carry = look(on, first);
+                    if (sure && !carry.empty() && carriedTo(carry, one, lair, " need=homeless ")) {
+                        // It got no bed there and walks off, on its way to make its home.
+                        moveToTile(one, fromX, fromY);
+                        put<uint32_t>(one, 0x25E, walkState);
+                        reinterpret_cast<dk2::CCreature *>(one)->cstate.utilityNewState = homeAim;
+                        put<uint16_t>(one, 0x46D, 0x200);
+                        if (!look(on, first + std::max(need + 1, check)).empty())
+                            policyViolation(property, property.cases, "a creature on its way after a carry was taken before its time");
+                        const bool still = plain(one);
+                        const std::string later = look(on, first + 2 * need + check);
+                        if (still && later.empty())
+                            policyViolation(property, property.cases, "a creature the carry brought nothing was left after its time");
+                        welfareWayHeld += !later.empty();
+                    }
+                }
+            }
             {   // Early, and the greatest anger: an unhappy creature with a new need is carried at once, to the room of the
                 // need whose anger is the greater (of equals to food); without critical_recovery it waits for need_ticks.
                 fresh();
@@ -19350,6 +23816,14 @@ namespace {
             arena.script.refuseDensity = refuse;
             for (uint8_t *creature : own) put<uint32_t>(creature, 0x28A, rng.below(use.welfareCritical ? 2 : 3));
         }
+        // A walk (state group 2) and the states of eating and of taking pay it can lead to: a creature on its way to its need.
+        uint16_t wayWalk = 0, eatAim = 0, payAim = 0;
+        for (uint32_t state = 1; state < modelStates; ++state) {
+            const uint8_t *const entry = at<uint8_t>(vaStateEntries + state * 25);
+            if (entry[0x17] == 2 && entry[0x16] != 7 && !wayWalk && state != model::stateDropped) wayWalk = uint16_t(state);
+            if (entry[0x17] == 8 && !eatAim) eatAim = uint16_t(state);
+            if (entry[0x17] == 20 && !payAim) payAim = uint16_t(state);
+        }
         for (int call = 0; call < 30; ++call) {
             tick += use.welfareCheckTicks + rng.below(200);
             put<uint32_t>(arena.clock, 4, tick);
@@ -19363,6 +23837,16 @@ namespace {
                     if (room && room[0x18] == 4 && rng.chance(80)) put<uint32_t>(creature, 0x29A, 0);
                     if (room && (room[0x18] == 1 || room[0x18] == 5) && rng.chance(80)) put<uint32_t>(creature, 0x470, 0);
                     if (room && room[0x18] == 2 && rng.chance(80)) put<uint16_t>(creature, 0x3B7, uint16_t(objectIdBase));
+                    // The carry brought nothing and the creature walks off: it stands elsewhere at the next look.
+                    if (rng.chance(40)) {
+                        moveToTile(creature, 15, 14 + int(rng.below(3)));
+                        // Now and then it is on its way back to its food or its pay by then: the carry has its time.
+                        const uint16_t aim = get<uint32_t>(creature, 0x29A) ? eatAim : get<uint32_t>(creature, 0x470) ? payAim : uint16_t(0);
+                        if (wayWalk && aim && rng.chance(60)) {
+                            put<uint32_t>(creature, 0x25E, wayWalk);
+                            reinterpret_cast<dk2::CCreature *>(creature)->cstate.utilityNewState = aim;
+                        }
+                    }
                     continue;
                 }
                 if (modelWorker(creature)) continue;
@@ -19412,10 +23896,10 @@ namespace {
             }
             seen.erase(std::remove_if(seen.begin(), seen.end(), [&](const Seen &one) {
                 return std::find(present.begin(), present.end(), one.tag) == present.end(); }), seen.end());
-            const auto remedy = [&](unsigned need) -> const uint8_t * {
+            const auto remedy = [&](unsigned need, const uint8_t *creature) -> const uint8_t * {
                 if (need == t24Hungry) return food ? rooms[0] : nullptr;
                 if (need == t24Homeless) return beds ? lair : nullptr;
-                return gold ? rooms[1] : heartGold ? rooms[2] : nullptr;
+                return payRoom(get<uint32_t>(creature, 0x470));
             };
             const auto due = [&](uint16_t tag, const Seen &entry) {
                 if (entry.need != t24Hungry && entry.need != t24Unpaid && entry.need != t24Homeless) return false;
@@ -19426,22 +23910,32 @@ namespace {
                 // critical_recovery: an unhappy creature does not wait for need_ticks.
                 const bool early = use.welfareCritical && get<uint32_t>(creature, 0x28A) >= 1;
                 if (!early && tick - entry.since < use.welfareNeedTicks) return false;
-                if (entry.carried && tick - entry.carried < 2 * use.welfareNeedTicks) return false;
-                const uint8_t *const room = remedy(entry.need);
+                // After a carry the creature has its time only while it sees to its need.
+                if (entry.carried && tick - entry.carried < 2 * use.welfareNeedTicks && t24OnWay(creature)) return false;
+                const uint8_t *const room = remedy(entry.need, creature);
                 return room && t24RoomAt(get<int32_t>(creature, 0x1A) >> 12, get<int32_t>(creature, 0x1E) >> 12) != room;
             };
-            const auto rank = [&](uint16_t tag, const Seen &entry) {
-                return uint64_t(get<uint32_t>(sceneObject(tag), 0x28A)) << 40 | uint64_t(tick - entry.since);
+            // The mood first, then the greatest grievance (the creature nearest to leaving), then the longest need.
+            const auto grievance = [&](uint16_t tag) {
+                const uint8_t *const creature = sceneObject(tag);
+                int32_t anger = get<int32_t>(creature, 0x26E);
+                for (unsigned bucket = 1; bucket < 6; ++bucket) anger = std::max(anger, get<int32_t>(creature, 0x26E + 4 * bucket));
+                return anger <= 0 ? uint64_t(0) : anger > 0xFFFFF ? uint64_t(0xFFFFF) : uint64_t(anger);
             };
-            uint64_t surest = 0;
+            const auto rank = [&](uint16_t tag, const Seen &entry) {
+                return uint64_t(get<uint32_t>(sceneObject(tag), 0x28A) & 3) << 58 | grievance(tag) << 32 | uint64_t(tick - entry.since);
+            };
+            uint64_t surest = 0, longest = 0;
             bool sure = false;
             for (const auto &entry : seen) {
                 const uint8_t *const creature = sceneObject(entry.tag);
-                if (!due(entry.tag, entry) || entry.ever || modelFights(creature) ||
+
+                if (!due(entry.tag, entry) || modelFights(creature) ||
                     get<uint32_t>(creature, 0x25E) != calm || !t24Liftable(creature))
                     continue;
                 sure = true;
                 surest = std::max(surest, rank(entry.tag, entry));
+                longest = std::max<uint64_t>(longest, tick - entry.since);
             }
             const uint8_t budget = uint8_t(rng.below(3));
             std::memcpy(creaturesBefore, arena.creatures, sizeof(creaturesBefore));
@@ -19483,10 +23977,16 @@ namespace {
                 std::string::npos)
                 policyViolation(property, property.cases, "the record names another need");
             welfareEarly += tick - entry->since < use.welfareNeedTicks;
-            if (sure && rank(tag, *entry) < surest && !entry->ever)
+            if (sure && rank(tag, *entry) < surest)
                 policyViolation(property, property.cases, "a calmer creature or a shorter need went first");
+            welfareAngrier += sure && uint64_t(tick - entry->since) < longest; // the angrier one before the one that waited longer
+            welfareAgain += entry->ever;
+            if (entry->need == t24Unpaid) {
+                welfareHeartPays += payCase(get<uint32_t>(creature, 0x470)) == 1;
+                welfareFullest += payCase(get<uint32_t>(creature, 0x470)) == 2;
+            }
             const int x = int(t24Field(fields, "x")), y = int(t24Field(fields, "y"));
-            if (!inMap(x, y) || t24RoomAt(x, y) != remedy(entry->need))
+            if (!inMap(x, y) || t24RoomAt(x, y) != remedy(entry->need, creature))
                 policyViolation(property, property.cases, "the creature was not carried to the room of its need");
             entry->carried = tick;
             entry->ever = true;
@@ -19514,7 +24014,8 @@ namespace {
     // the switch nothing happens.
     // [attack.army] drop_in_sight: without a cursor's work, the claim an army by hand waits for (a tile
     // beyond the keeper's ground, asked for less than frontClaimTicks ago) is the work; an older wish is none.
-    uint64_t relocated = 0, relocationEnough = 0, relocationNoWork = 0, relocationRefused = 0, relocationFront = 0;
+    uint64_t relocated = 0, relocationEnough = 0, relocationNoWork = 0, relocationRefused = 0, relocationFront = 0,
+             relocationFought = 0;
     void impRelocationProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -19541,7 +24042,11 @@ namespace {
         const int refX = frontCase ? workX + 1 : workX, refY = workY; // where the work waits
         if (frontCase) sceneTile(refX, refY, 0, neutralId);
         const uint32_t phases[] = {2, 3, 7};
-        sceneKeeper(phases[rng.below(3)], 0, workX, workY, workX, workY);
+        const uint32_t phase = phases[rng.below(3)];
+        sceneKeeper(phase, 0, workX, workY, workX, workY);
+        // In a third of the routes the guards of the objective are being fought: its tile is no work then.
+        const bool fought = phase == 7 && rng.chance(33);
+        const bool taskWork = work && !fought;
         put<uint16_t>(arena.taskStack, 0x4678 + 2 * 2, 0); // no dig mark
         aao::recon::Use use = reconstructedUse();
         use.memory = &testMemory;
@@ -19564,6 +24069,8 @@ namespace {
             claim.tick = get<uint32_t>(arena.clock, 4) - (frontFresh ? rng.below(600) : 600 + rng.below(1000));
         }
         const bool frontWork = frontCase && frontFresh;
+        testMemory.routeMemory.breach.active = fought;
+        testMemory.routeMemory.breach.kind = 2;
         auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
         const auto idle = [&](const uint8_t *imp) { return get<uint32_t>(imp, 0x25E) == 10 || get<uint32_t>(imp, 0x25E) == 12; };
         const auto away = [&](const uint8_t *imp) {
@@ -19584,7 +24091,7 @@ namespace {
             free.push_back(imp);
         }
         const uint8_t budget = uint8_t(rng.below(3));
-        const bool wanted = use.impRelocation && budget && (work || frontWork) && atWork < use.relocationImpsAtWork &&
+        const bool wanted = use.impRelocation && budget && (taskWork || frontWork) && atWork < use.relocationImpsAtWork &&
             !free.empty();
         std::memcpy(&initial, &arena, sizeof(arena));
         boundsLimit = 0xFFFFFFFFu;
@@ -19599,7 +24106,8 @@ namespace {
         if (wanted != (moves == 1))
             policyViolation(property, property.cases, wanted ? "no Imp was carried to work that waits" : "an Imp was carried without a reason");
         relocationEnough += use.impRelocation && budget && work && atWork >= use.relocationImpsAtWork;
-        relocationNoWork += use.impRelocation && budget && !work && !frontWork;
+        relocationNoWork += use.impRelocation && budget && !taskWork && !frontWork;
+        relocationFought += use.impRelocation && budget && work && fought && !free.empty();
         if (!moves) {
             if (std::memcmp(initial.creatures, arena.creatures, sizeof(arena.creatures)) != 0)
                 policyViolation(property, property.cases, "a creature changed without a relocation");
@@ -19636,6 +24144,3585 @@ namespace {
             ++relocated;
         } else {
             ++relocationRefused;
+        }
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [scheduler] park_rooms: the same marked plot is built once in the task slot by the tile build and once parked beside
+    // it, with the same Imps at work. Both end with the same tiles, the parked one never later; the slot's route is left
+    // byte for byte as it was, no tick places more tiles than allowed or spends more units than tiles, a tile the keeper
+    // cannot pay beside the bridges of its route waits, and no other room is planned meanwhile.
+    uint64_t parkedBuilt = 0, parkedFaster = 0, parkedPoor = 0, parkedPromised = 0, parkedFree = 0, parkedReplanned = 0,
+        parkedSeveral = 0, parkedPlanning = 0, parkedShaped = 0;
+    void parkedRoomProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        arena.script.taskDensity = 0;
+        sceneTerrain();
+        arena.terrain[0][0x1CB] |= 1; // open ground can be claimed
+        arena.script.sceneWorld = 1;
+        const auto rooms = roomsOf(arena.player);
+        if (rooms.empty()) return;
+        for (uint8_t *room : rooms) room[0x18] = 0x1F;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 2, neutralId);
+        const int width = 1 + int(rng.below(5)), height = 1 + int(rng.below(5));
+        const int left = 6 + int(rng.below(6)), top = 6 + int(rng.below(6));
+        for (int y = top; y < top + height; ++y)
+            for (int x = left; x < left + width; ++x)
+                sceneTile(x, y, rng.chance(60) ? 1 : 0, neutralId);
+        for (int y = top; y < top + height; ++y)
+            for (int x = left; x < left + width; ++x)
+                if (rng.chance(15)) sceneTile(x, y, 0, ownId);
+        if (rng.chance(15)) sceneTile(left + int(rng.below(uint32_t(width))), top, 2, neutralId); // rock: never a tile of it
+        sceneAlliances(true);
+        const uint8_t type = uint8_t(rng.chance(30) ? 1 : 2 + rng.below(5)), token = uint8_t(type | (rng.chance(25) ? 0x80 : 0));
+        const uint32_t price = 50 + rng.below(200);
+        for (auto &data : arena.roomData) put<uint16_t>(data, 0x43F, uint16_t(300));
+        put<uint16_t>(arena.roomData[type], 0x43F, uint16_t(price));
+        arena.script.availability[8] = arena.script.availability[0x11] = 3;
+        arena.script.sceneRoom = get<uint16_t>(rooms[0], 4);
+        rooms[0][0x18] = type;
+
+        // The route in the slot: a corridor far from the plot, perhaps with open water on its planned path.
+        const int routeX = 22, routeY = 24;
+        const unsigned water = rng.chance(40) ? 1 + rng.below(3) : 0;
+        for (int i = 0; i < 6; ++i) sceneTile(routeX + i, routeY, unsigned(i) < water ? 3 : 1, neutralId);
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.scheduler = use.parkRooms = true;
+        use.parkedTilesPerTick = 1 + rng.below(4);
+        use.freeRoomTiles = rng.chance(40);
+        use.validatePlots = rng.chance(50);
+        use.plotStallTicks = use.validatePlots && rng.chance(30) ? 200 + rng.below(300) : 0;
+        use.localTreasury = type == 1 && token == 1 && rng.chance(50);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.shape = {};
+        testMemory.branchEvents.clear();
+        put<uint32_t>(arena.clock, 4, 5000 + rng.below(100000));
+        const bool shaped = use.localTreasury && width > 1 && height > 1;
+        if (shaped) {
+            auto &shape = testMemory.shape;
+            shape.active = true;
+            shape.x = uint16_t(left);
+            shape.y = uint16_t(top);
+            shape.width = uint8_t(width);
+            shape.height = uint8_t(height);
+            for (int y = 0; y < height; ++y) shape.rows[y] = (1u << width) - 1;
+            shape.rows[0] &= ~1u; // a corner is no part of it
+        }
+        const auto wantedShape = testMemory.shape;
+        const bool rich = rng.chance(60);
+        const int32_t money = rich ? 1000000 : int32_t(rng.below(price * 6 + water * 300 + 1));
+        put<int32_t>(arena.player, 0x7E, money);
+        const auto plot = [&](uint32_t phase) {
+            sceneKeeper(phase, 0, left, top, left, top);
+            arena.computer[0x98] = token;
+            put<uint8_t>(arena.computer, 0x8F, 1);
+            put<uint8_t>(arena.computer, 0x90, 1);
+            put<uint8_t>(arena.computer, 0x91, 0);
+            put<uint8_t>(arena.computer, 0x92, uint8_t(width));
+            put<uint8_t>(arena.computer, 0x93, uint8_t(height));
+        };
+        plot(3);
+        std::memcpy(&initial, &arena, sizeof(arena));
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const uint32_t workSeed = rng.below(1u << 30);
+        const uint32_t start = get<uint32_t>(arena.clock, 4);
+        boundsLimit = 0xFFFFFFFFu;
+        // The Imps: every tick one tile of the plot is dug or claimed, the same ones in both runs.
+        const bool lazy = use.plotStallTicks && rng.chance(60); // no Imp comes: the stall rule ends the plot
+        const auto work = [&](unsigned tick) {
+            if (lazy) return;
+            uint32_t mix = (workSeed + tick) * 2654435761u;
+            mix ^= mix >> 15;
+            const int x = left + int(mix % uint32_t(width)), y = top + int((mix >> 8) % uint32_t(height));
+            if (element(x, y)[0xA] == 1) element(x, y)[0xA] = 0;
+            else if (element(x, y)[0xA] == 0) put<uint16_t>(element(x, y), 8, uint16_t((get<uint16_t>(element(x, y), 8) & ~0xFFF) | ownId));
+        };
+        const auto tiles = [&] {
+            std::vector<bool> out;
+            for (int y = top; y < top + height; ++y)
+                for (int x = left; x < left + width; ++x) out.push_back((get<uint16_t>(element(x, y), 2) & 0xFFF) != 0);
+            return out;
+        };
+        const auto count = [](const std::vector<bool> &all) { return unsigned(std::count(all.begin(), all.end(), true)); };
+        constexpr unsigned ticks = 700;
+
+        // In the slot.
+        unsigned slotTicks = ticks;
+        aao::recon::Use inSlot = use;
+        inSlot.scheduler = inSlot.parkRooms = false;
+        for (unsigned tick = 0; tick < ticks; ++tick) {
+            put<uint32_t>(arena.clock, 4, start + tick);
+            work(tick);
+            const unsigned before = count(tiles());
+            trace.clear();
+            aao::recon::roomTileBuild(keeper, 1, inSlot);
+            put<int32_t>(arena.player, 0x7E, get<int32_t>(arena.player, 0x7E) - int32_t((count(tiles()) - before) * price));
+            if (get<int32_t>(arena.player, 0x7E) < 0) put<int32_t>(arena.player, 0x7E, 0); // the free tile
+            if (phaseOf(get<uint32_t>(arena.computer, 0)) != 3) {
+                slotTicks = tick;
+                break;
+            }
+        }
+        const auto slotTiles = tiles();
+        const bool slotEnded = slotTicks < ticks;
+        const uint32_t slotPhase = phaseOf(get<uint32_t>(arena.computer, 0));
+
+        // Parked.
+        std::memcpy(&arena, &initial, sizeof(arena));
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.shape = wantedShape;
+        trace.clear();
+        const bool parked = aao::recon::parkRoom(keeper, use);
+        ++property.cases;
+        const auto &room = testMemory.developmentMemory.parkedRoom.room;
+        if (!parked || phaseOf(get<uint32_t>(arena.computer, 0)) != 4 || !room.held || room.token != token)
+            policyViolation(property, property.cases, "a marked room did not leave the slot");
+        if (aao::recon::parkRoom(keeper, use)) policyViolation(property, property.cases, "an empty slot parked a room");
+        sceneKeeper(7, 4, routeX, routeY, routeX + 5, routeY);
+        put<int32_t>(arena.computer, 4, 300 + int32_t(rng.below(100))); // the route's own clock
+        auto &plan = testMemory.routeMemory.plan;
+        plan.valid = true;
+        plan.targetX = uint16_t(routeX + 5);
+        plan.targetY = uint16_t(routeY);
+        plan.length = 6;
+        for (int i = 0; i < 6; ++i) {
+            plan.x[i] = uint16_t(routeX + i);
+            plan.y[i] = uint16_t(routeY);
+        }
+        const uint32_t promised = water * 300;
+        uint8_t slot[0x30];
+        unsigned parkedTicks = ticks;
+        for (unsigned tick = 0; tick < ticks; ++tick) {
+            put<uint32_t>(arena.clock, 4, start + tick);
+            work(tick);
+            const unsigned before = count(tiles());
+            const int32_t gold = get<int32_t>(arena.player, 0x7E);
+            const uint32_t flags = get<uint32_t>(arena.computer, 0);
+            std::memcpy(slot, arena.computer + 0x6A, sizeof(slot));
+            const int32_t counter = get<int32_t>(arena.computer, 4);
+            const uint8_t budget = uint8_t(1 + rng.below(5));
+            trace.clear();
+            const uint8_t left_ = uint8_t(aao::recon::buildBesideSlot(keeper, char(budget), use));
+            const unsigned placed = count(tiles()) - before;
+            if (left_ > budget || unsigned(budget - left_) != placed || placed > use.parkedTilesPerTick)
+                policyViolation(property, property.cases, "the units spent, the tiles placed and the limit do not fit");
+            if (get<uint32_t>(arena.computer, 0) != flags || get<int32_t>(arena.computer, 4) != counter ||
+                std::memcmp(slot, arena.computer + 0x6A, 0x96 - 0x6A) != 0)
+                policyViolation(property, property.cases, "the parked room changed the task slot");
+            if (placed && promised && uint32_t(gold) < promised + price)
+                policyViolation(property, property.cases, "a tile took the gold the route needs for its bridges");
+            if (placed && !use.freeRoomTiles && uint32_t(gold) < price)
+                policyViolation(property, property.cases, "a tile was placed that the keeper could not pay");
+            if (testMemory.held.held)
+                policyViolation(property, property.cases, "the parked room was remembered as a plot that stopped for its gold");
+            if (room.held && !shaped && (get<uint16_t>(element(room.cursorX, room.cursorY), 2) & 0xFFF) != 0)
+                policyViolation(property, property.cases, "the parked room's cursor stands at a tile that is built");
+            // The scene takes the gold after the call: a second tile of one tick is seen here only.
+            put<int32_t>(arena.player, 0x7E, std::max(0, gold - int32_t(placed * price)));
+            parkedSeveral += placed > 1;
+            parkedPromised += !placed && promised && uint32_t(gold) >= price && uint32_t(gold) < promised + price && room.held;
+            parkedPoor += !placed && !use.freeRoomTiles && uint32_t(gold) < price && room.held;
+            parkedFree += placed && uint32_t(gold) < price;
+            if (tick == 1 && room.held) { // another room is not planned
+                std::memcpy(&initial, &arena, sizeof(arena));
+                aao::recon::planRoom(keeper, use);
+                if (std::memcmp(&initial, &arena, sizeof(arena)) != 0)
+                    policyViolation(property, property.cases, "a second room was planned beside the parked one");
+                ++parkedPlanning;
+            }
+            if (!room.held) {
+                parkedTicks = tick;
+                break;
+            }
+        }
+        boundsLimit = 3000;
+        // With gold for everything and no stall both runs end, and alike. A stall ends the two at other times: the parked room
+        // may have placed tiles by then the slot had not come to, and a plot with tiles is not given up as a whole.
+        if (rich && !use.plotStallTicks) {
+            if (slotEnded != (parkedTicks < ticks)) policyViolation(property, property.cases, "one of the two rooms was never finished");
+            else if (slotEnded && slotPhase == 4 && tiles() != slotTiles)
+                policyViolation(property, property.cases, "the parked room has other tiles than the one built in the slot");
+            if (slotEnded && slotPhase == 4 && parkedTicks > slotTicks)
+                policyViolation(property, property.cases, "the parked room was finished later than the one in the slot");
+            parkedFaster += slotEnded && parkedTicks < slotTicks;
+        }
+        for (const auto &event : testMemory.branchEvents) {
+            parkedBuilt += event.reason == "PARKED_ROOM_ENDED" && event.fields.find("outcome=BUILT") != std::string::npos;
+            parkedReplanned += event.reason == "PARKED_ROOM_ENDED" && event.fields.find("outcome=REPLANNED") != std::string::npos;
+        }
+        parkedShaped += shaped;
+        ++property.fired;
+        ++property.nativeOutcome;
+        testMemory.shape = {};
+        testMemory.routeMemory = {};
+        arena.script.sceneWorld = 0;
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [scheduler]: what counts as a wait of the task slot, when a loan is due, and what a loan leaves behind: the route
+    // on its tile and either a parked room or nothing changed.
+    uint64_t loanRooms = 0, loanVain = 0, loanDueCount = 0, loanEarly = 0, loanBusy = 0, loanSecond = 0, slotWaits = 0,
+        slotActs = 0, slotBegins = 0, loanFromMarking = 0, slotOperationWaits = 0, slotOperationEnds = 0, slotOperationPassed = 0;
+    void slotLoanProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        const auto own = ownCreatures();
+        if (own.size() < 3) return;
+        uint8_t *const definition = get<uint8_t *>(own[0], 0x370);
+        definition[0x686] = uint8_t(definition[0x686] | model::definitionWorker);
+        for (uint8_t *creature : own) {
+            const uint32_t pick = rng.below(4);
+            put<uint32_t>(creature, 0x25E, pick == 0 ? 10 : pick == 1 ? 12 : pick == 2 ? 21 : 13);
+        }
+        unsigned spare = 0;
+        for (const uint8_t *creature : own)
+            spare += modelWorker(creature) && get<int32_t>(creature, 0x40) > 0 && get<uint32_t>(creature, 0x25E) != 13;
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.scheduler = rng.chance(92);
+        use.parkRooms = rng.chance(92);
+        use.loanAfterTicks = rng.chance(90) ? 1 + rng.below(20) : 0;
+        use.loanMinimumImps = rng.below(6);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.branchEvents.clear();
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const uint32_t next = rng.chance(20) ? 2 : rng.chance(50) ? 4 : 6;
+        sceneKeeper(rng.chance(90) ? 7 : 6, next, 9, 9, 20, 9);
+        const uint8_t tokenBefore = arena.computer[0x98];
+        uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        const bool breach = rng.chance(8), army = rng.chance(8);
+        testMemory.routeMemory.breach.active = breach;
+        if (army) testMemory.armyMemory.phase = aao::recon::Memory::ArmyOperation::Phase::Fighting;
+        boundsLimit = 0xFFFFFFFFu;
+        ++property.cases;
+        // [hard_strategy.scheduler] during_operations in one case of three (no draw: the scenes stay): an operation that
+        // only waits counts as a wait.
+        use.hard.duringOperations = property.cases % 3 == 0;
+        const bool operations = use.hard.duringOperations;
+
+        // Turns of the slot: waits, but for one that changed something in some cases.
+        const unsigned turns = 1 + rng.below(30);
+        // In one case of four an operation stands for two turns in the middle and is over again: the route's wait for the
+        // loan begins anew after it, whether or not the operation's own waits count.
+        const unsigned opFrom = !breach && property.cases % 4 == 1 && turns > 4 ? turns / 3 : turns, opTo = opFrom < turns ? opFrom + 2 : turns;
+        slotOperationPassed += opFrom < turns && use.scheduler && !operations;
+        unsigned waited = 0;
+        for (unsigned turn = 0; turn < turns; ++turn) {
+            put<uint32_t>(arena.clock, 4, ++now);
+            const bool standing = breach || (turn >= opFrom && turn < opTo);
+            testMemory.routeMemory.breach.active = standing;
+            const auto mark = aao::recon::slotMark(keeper, use);
+            const bool acts = rng.chance(6);
+            if (acts) {
+                switch (rng.below(4)) {
+                    case 0: put<uint16_t>(arena.computer, 0x76, uint16_t(get<uint16_t>(arena.computer, 0x76) + 1)); break;
+                    case 1: put<int32_t>(arena.player, 0x7E, get<int32_t>(arena.player, 0x7E) - 5); break;
+                    case 2: put<uint16_t>(arena.taskStack, 0x4650, uint16_t(get<uint16_t>(arena.taskStack, 0x4650) - 1)); break;
+                    default: put<uint16_t>(arena.computer, 0x72, uint16_t(get<uint16_t>(arena.computer, 0x72) + 1)); break;
+                }
+            }
+            const bool begins = !breach && rng.chance(5) && !standing; // the turn began an operation at a door: no wait, whatever it changed
+            testMemory.routeMemory.breach.active = standing || begins;
+            // An operation that begins is a change; one that stands and only waits is a wait with during_operations.
+            const bool expected = use.scheduler && !begins && (operations || !standing) && !acts;
+            slotOperationWaits += expected && standing;
+            slotOperationEnds += use.scheduler && !operations && (standing || begins) && !acts;
+            if (aao::recon::slotWaited(keeper, use, mark) != expected)
+                policyViolation(property, property.cases, "a turn of the slot was taken for a wait, or a wait for an act");
+            testMemory.routeMemory.breach.active = breach;
+            slotBegins += begins && !acts && use.scheduler;
+            waited = acts || begins || (standing && !breach) ? 0 : waited + 1; // the operation is no wait: the clock begins anew after it
+            slotWaits += expected;
+            slotActs += acts;
+        }
+        const uint32_t phase = phaseOf(get<uint32_t>(arena.computer, 0));
+        const bool conditions = use.scheduler && use.parkRooms && use.loanAfterTicks && phase == 7 && next != 2 && !breach && !army &&
+            spare >= use.loanMinimumImps;
+        const bool long_ = waited && waited - 1 >= use.loanAfterTicks;
+        const bool due = aao::recon::loanDue(keeper, use);
+        if (due != (conditions && long_)) policyViolation(property, property.cases, "a loan was due without its conditions, or not with them");
+        loanDueCount += due;
+        loanEarly += conditions && !long_;
+        loanBusy += (breach || army) && long_;
+        if (!due) {
+            boundsLimit = 3000;
+            testMemory.routeMemory = {};
+            testMemory.armyMemory = {};
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+            return;
+        }
+        ++property.fired;
+        ++property.nativeOutcome;
+        std::memcpy(&initial, &arena, sizeof(arena));
+        aao::recon::SlotLoan loan;
+        aao::recon::beginLoan(keeper, use, loan);
+        if (phaseOf(get<uint32_t>(arena.computer, 0)) != 0) policyViolation(property, property.cases, "a loan did not free the slot");
+        // What the room planning may leave: a marked plot (phase 3), one still being marked (2), or anything else.
+        const uint32_t outcome = rng.chance(40) ? 3 : rng.chance(25) ? 2 : rng.chance(30) ? 7 : rng.below(2);
+        const uint8_t token = uint8_t(rng.chance(10) ? 0xE5 : 2 + rng.below(8));
+        put<uint32_t>(arena.computer, 0, (get<uint32_t>(arena.computer, 0) & ~0x3FC00000u) | outcome << 22 | (outcome == 7 ? 2u << 26 : 0u));
+        arena.computer[0x98] = token;
+        put<uint16_t>(arena.computer, 0x72, 14);
+        put<uint16_t>(arena.computer, 0x74, 15);
+        put<uint16_t>(arena.computer, 0x76, outcome == 2 ? 16 : 14);
+        put<uint16_t>(arena.computer, 0x78, 15);
+        put<uint8_t>(arena.computer, 0x8F, 1);
+        put<uint8_t>(arena.computer, 0x90, 1);
+        put<uint8_t>(arena.computer, 0x92, 3);
+        put<uint8_t>(arena.computer, 0x93, 3);
+        put<int32_t>(arena.computer, 4, 77); // the task's clock
+        const bool roomWanted = outcome == 3 || (outcome == 2 && token != 0xE5);
+        const bool room = aao::recon::endLoan(keeper, use, loan);
+        const auto &parked = testMemory.developmentMemory.parkedRoom.room;
+        if (room != roomWanted || parked.held != roomWanted ||
+            (room && (parked.token != token || parked.startX != 14 || parked.cursorX != 14 || parked.extentX != 3)))
+            policyViolation(property, property.cases, "a loan parked the wrong room, or none");
+        if (room) {
+            if (arena.computer[0x98] != token) policyViolation(property, property.cases, "the build slot does not name the parked room");
+            arena.computer[0x98] = tokenBefore;
+        }
+        if (std::memcmp(initial.computer, arena.computer, sizeof(arena.computer)) != 0)
+            policyViolation(property, property.cases, "the route is not on its tile as before the loan");
+        if (aao::recon::loanDue(keeper, use)) policyViolation(property, property.cases, "a second loan was due at once");
+        ++loanSecond;
+        (room ? loanRooms : loanVain) += 1;
+        loanFromMarking += room && outcome == 2;
+        boundsLimit = 3000;
+        testMemory.routeMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.developmentMemory = {};
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [scheduler] loan_after_ticks, the whole loan with the real room planning, site search and plot dig (0.9.8.2: the loan
+    // asked planning once, which only used up the Portal check the native planning leaves in the next-room slot after every
+    // room, so it never came to a room). The oracle is the same keeper with a free task slot: the calls the tick would
+    // make until a room is planned. The loan parks exactly that room, with the same dig orders and draws, when the gold
+    // reaches it beside the bridges of the route; else it leaves no trace: not in the keeper, no order, no clock.
+    uint64_t lentRooms = 0, lentAfterCheck = 0, lentRequests = 0, lentHeld = 0, lentPromised = 0, lentPoor = 0, lentNothing = 0,
+        lentClaims = 0, lentPassages = 0, lentNoSite = 0, lentExpansions = 0, lentShort = 0, lentUnresearched = 0;
+    struct RealPhases final : aao::recon::LoanPhases {
+        const aao::recon::Use &use;
+        explicit RealPhases(const aao::recon::Use &used) : use(used) {}
+        // The area of a room as RoomAreaScope (native_keeper.cpp) gives it: for the time of one call.
+        struct Area {
+            dk2::MyComputerPlayer &keeper;
+            uint8_t loaded;
+            Area(dk2::MyComputerPlayer &its, const aao::recon::Use &used, unsigned token) : keeper(its), loaded(its.defaultRoomSize) {
+                const unsigned type = token & 0x7F;
+                if (const unsigned narrow = aao::recon::narrowArea(keeper, used, token)) keeper.defaultRoomSize = uint8_t(narrow);
+                else if (type < 32 && used.roomTargetArea[type]) keeper.defaultRoomSize = used.roomTargetArea[type];
+            }
+            ~Area() { keeper.defaultRoomSize = loaded; }
+        };
+        void plan(dk2::MyComputerPlayer &keeper) override {
+            const bool resumes = !use.freeRoomTiles && !(keeper.flags & 0x10) && use.memory->plot(keeper).held;
+            if (!resumes) {
+                keeper.currentRoomToBuild = 0;
+                aao::recon::selectRoom(keeper, use); // returns at once when the next-room slot is set
+            }
+            const Area area(keeper, use, resumes ? 0u : unsigned(keeper.nextRoomToBuild));
+            aao::recon::planRoom(keeper, use);
+        }
+        void site(dk2::MyComputerPlayer &keeper) override {
+            const Area area(keeper, use, keeper.currentRoomToBuild);
+            aao::recon::selectRoomSite(keeper, 64, use);
+        }
+        void mark(dk2::MyComputerPlayer &keeper) override { aao::recon::digRoomPlot(keeper, 64, use); }
+    };
+    // A dungeon of five by five tiles around the Heart in earth, rock, liquids and open ground, with one room standing.
+    constexpr uint8_t roomSceneTypes[] = {1, 2, 4, 6, 7, 10};
+    struct RoomScene {
+        int ownX = 0, ownY = 0;
+        uint8_t standing = 0;
+        bool ok = false;
+    };
+    RoomScene roomScene(Rng &rng) {
+        roomTypesJudged = true;
+        wrongRoomTypes = 0;
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        sceneTerrain();
+        arena.terrain[0][0x1CB] |= 1;
+        arena.script.sceneWorld = 1;
+        arena.script.modelCallees = 1;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 1, neutralId);
+        const bool barren = rng.chance(12); // rock all around: no site
+        const int ownX = 6 + int(rng.below(12)), ownY = 6 + int(rng.below(12));
+        if (barren || rng.chance(35))
+            for (int y = ownY - 5; y < ownY + 10; ++y)
+                for (int x = ownX - 5; x < ownX + 10; ++x)
+                    if (inMap(x, y) && (barren || rng.chance(75))) sceneTile(x, y, 2, neutralId);
+        for (unsigned i = barren ? 0 : rng.below(8); i; --i) {
+            static const uint8_t kinds[] = {2, 2, 3, 4, 0, 1};
+            const uint8_t kind = kinds[rng.below(uint32_t(std::size(kinds)))];
+            const int x0 = int(rng.below(mapWidth)), y0 = int(rng.below(mapHeight));
+            const int w = 1 + int(rng.below(5)), h = 1 + int(rng.below(5));
+            for (int y = y0; y < y0 + h && y < mapHeight; ++y)
+                for (int x = x0; x < x0 + w && x < mapWidth; ++x) sceneTile(x, y, kind, neutralId);
+        }
+        sceneAlliances(false);
+        for (int y = ownY; y < ownY + 5; ++y)
+            for (int x = ownX; x < ownX + 5; ++x) sceneTile(x, y, 0, ownId);
+        const auto rooms = roomsOf(arena.player);
+        if (rooms.size() < 3) return {};
+        for (uint8_t *room : rooms) {
+            room[0x18] = 0x1F;
+            room[0x9A] = 1;
+            put<uint16_t>(room, 0x1D, ownId);
+        }
+        const int heartX = ownX + 1, heartY = ownY + 1;
+        t24Room(rooms[0], 5, heartX, heartY, 2, 2);
+        put<uint32_t>(rooms[0], 0x27, uint32_t(heartY) << 16 | uint32_t(heartX));
+        put<uint16_t>(arena.player, 0xB43, uint16_t(heartX));
+        put<uint16_t>(arena.player, 0xB45, uint16_t(heartY));
+        // A room that stands: the order passes its type over, and a creature may ask for more of it.
+        const auto &types = roomSceneTypes;
+        const uint8_t standing = types[rng.below(uint32_t(std::size(types)))];
+        t24Room(rooms[1], standing, ownX + 4, ownY + 4, 1, 1);
+        rooms[1][0x2D] = uint8_t(ownX + 4); // its slab chain: this one tile, then a tile without a room
+        rooms[1][0x2E] = uint8_t(ownY + 4);
+        element(ownX + 4, ownY + 4)[4] = element(ownX + 4, ownY + 4)[5] = 0;
+        arena.script.sceneRoom = get<uint16_t>(rooms[2], 4);
+        arena.script.routeFound = 0;
+        std::memset(arena.script.availability, 0, sizeof(arena.script.availability));
+        for (const uint8_t type : types) arena.script.availability[type] = rng.chance(90) ? 3 : uint8_t(rng.below(3));
+        if (rng.chance(12)) // every missing room is still to be researched
+            for (const uint8_t type : types) arena.script.availability[type] = 2;
+        arena.script.availability[8] = arena.script.availability[0x11] = 3;
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4)) moveToTile(creature, 0, 0);
+        for (int i = 0; i < modelObjects; ++i)
+            if (sceneObject(uint16_t(objectIdBase + i)) == arena.objects[i]) moveToTile(arena.objects[i], 0, 0);
+        for (auto &data : arena.roomData) put<uint16_t>(data, 0x43F, uint16_t(50 + rng.below(200)));
+        return {ownX, ownY, standing, true};
+    }
+    void loanPlanningProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        const RoomScene scene = roomScene(rng);
+        if (!scene.ok) return;
+        const auto &types = roomSceneTypes;
+        const int ownX = scene.ownX, ownY = scene.ownY;
+        const uint8_t standing = scene.standing;
+
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.scheduler = use.parkRooms = true;
+        use.loanAfterTicks = 30;
+        use.heartCentred = use.validatePlots = use.routePlanner = true;
+        use.plotStallTicks = 900;
+        use.fullSizeSites = rng.chance(60);
+        use.extendedConnectionTiles = rng.chance(60) ? 1 + rng.below(8) : 0;
+        use.farConnectionTiles = rng.chance(40) ? 16 : 0;
+        use.expansion = rng.chance(85); // without it the Portal check may claim a neutral Portal, and it goes first
+        use.expansionYieldTicks = 600;
+        use.neutralClaimTicks = rng.chance(50) ? 1200 : 0;
+        use.freeRoomTiles = rng.chance(50);
+        use.initialTilesPercent = rng.chance(60) ? 100 : 20 + rng.below(80);
+        static const uint8_t sizes[] = {9, 12, 16, 20, 25};
+        for (const uint8_t type : types)
+            use.roomTargetArea[type] = rng.chance(85) ? sizes[rng.below(uint32_t(std::size(sizes)))] : 0;
+
+        // The route in the slot, perhaps with open water ahead on its planned path.
+        const int routeX = 1, routeY = 1 + int(rng.below(3));
+        const unsigned water = rng.chance(35) ? 1 + rng.below(3) : 0;
+        for (int i = 0; i < 6; ++i) sceneTile(routeX + i, routeY, unsigned(i) < water ? 3 : 1, neutralId);
+        sceneKeeper(7, rng.chance(50) ? 4 : 6, routeX, routeY, routeX + 5, routeY);
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        put<int32_t>(arena.computer, 4, 300 + int32_t(rng.below(100)));
+        keeper.currentRoomToBuild = rng.chance(60) ? 0 : 3;
+        keeper.defaultRoomSize = 25;
+        keeper.buildFlags = (keeper.buildFlags & ~0x3C) | int(rng.chance(60) ? 0 : 1 + rng.below(2)) << 2; // the gap between rooms
+        keeper.openness = char(rng.below(60));
+        for (int i = 0; i < 16; ++i) arena.computer[0x4C6 + i] = 0;
+        for (unsigned i = 0, count = 1 + rng.below(8); i < count; ++i)
+            arena.computer[0x4C6 + i] = types[rng.below(uint32_t(std::size(types)))];
+        // The next-room slot: mostly the Portal check that planning leaves there.
+        const uint32_t slot = rng.below(100);
+        keeper.flags &= ~0x30;
+        const bool portalCheck = slot < 70, request = slot >= 85;
+        if (portalCheck) keeper.nextRoomToBuild = 3;
+        else if (request) keeper.nextRoomToBuild = uint8_t(rng.chance(50) ? standing | 0x80 : types[rng.below(uint32_t(std::size(types)))]);
+        if (portalCheck || request) keeper.flags |= 0x10;
+
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.shape = {};
+        testMemory.held = {};
+        testMemory.placements.clear();
+        testMemory.branchEvents.clear();
+        const uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        testMemory.developmentMemory.known = true;
+        testMemory.developmentMemory.lastTick = now - rng.below(600);
+        auto &plan = testMemory.routeMemory.plan;
+        plan.valid = true;
+        plan.targetX = uint16_t(routeX + 5);
+        plan.targetY = uint16_t(routeY);
+        plan.length = 6;
+        for (int i = 0; i < 6; ++i) {
+            plan.x[i] = uint16_t(routeX + i);
+            plan.y[i] = uint16_t(routeY);
+        }
+        if (!use.freeRoomTiles && rng.chance(20)) { // a plot that stopped for its gold
+            auto &held = testMemory.held;
+            held.held = true;
+            held.token = types[rng.below(uint32_t(std::size(types)))];
+            held.startX = held.cursorX = uint16_t(ownX + 6);
+            held.startY = held.cursorY = uint16_t(ownY);
+            held.stepX = held.stepY = held.rowFirst = 1;
+            held.extentX = held.extentY = 3;
+        }
+        const auto price = [&](unsigned type) { return uint32_t(get<uint16_t>(arena.roomData[type & 0x7F], 0x43F)); };
+        const uint32_t promised = water * price(8); // each water tile a wooden bridge
+        put<int32_t>(arena.player, 0x7E, rng.chance(75) ? 1000000 : int32_t(rng.below(5000)));
+        uint32_t money = get<uint32_t>(arena.player, 0x7E);
+        const auto heldBefore = testMemory.held;
+        const auto before = testMemory.developmentMemory;
+        const auto routeBefore = testMemory.routeMemory;
+        std::memcpy(&initial, &arena, sizeof(arena));
+        boundsLimit = 0xFFFFFFFFu;
+        logActions = true;
+        ++property.cases;
+
+        // The oracle: the free slot, tick after tick. Where it plans a room and the route has bridges ahead, the gold is
+        // now and then set between the room's price and that price with the bridges, and the oracle runs again.
+        const uint32_t part = promised && rng.chance(60) ? rng.below(promised + 1) : 0;
+        bool again = promised && part;
+    oracle:
+        actionLog.clear();
+        trace.clear();
+        RealPhases phases(use);
+        put<uint32_t>(arena.computer, 0, get<uint32_t>(arena.computer, 0) & ~0x3FC00000u);
+        put<int32_t>(arena.computer, 4, 0);
+        const auto phase = [&] { return phaseOf(get<uint32_t>(arena.computer, 0)); };
+        bool resumed = false;
+        for (int call = 0; call < (portalCheck ? 2 : 1) && phase() == 0; ++call) {
+            resumed = !use.freeRoomTiles && !(keeper.flags & 0x10) && testMemory.held.held;
+            phases.plan(keeper);
+        }
+        const uint32_t planned = phase();
+        const uint8_t token = keeper.currentRoomToBuild;
+        if (phase() == 1) phases.site(keeper);
+        const bool sited = phase() == 2;
+        if (sited) phases.mark(keeper);
+        const bool nativeRoom = phase() == 3 && token != 0xE5;
+        const unsigned type = token & 0x7F;
+        uint32_t needed = price(type);
+        if (!resumed) {
+            const uint32_t area = type < 32 && use.roomTargetArea[type] ? use.roomTargetArea[type] : 25u;
+            needed *= use.initialTilesPercent >= 100 ? area : (area * use.initialTilesPercent + 99) / 100;
+        }
+        if (again && nativeRoom) {
+            again = false;
+            std::memcpy(&arena, &initial, sizeof(arena));
+            put<int32_t>(arena.player, 0x7E, int32_t(needed + part));
+            money = needed + part;
+            std::memcpy(&initial, &arena, sizeof(arena));
+            testMemory.reset();
+            testMemory.developmentMemory = before;
+            testMemory.routeMemory = routeBefore;
+            testMemory.held = heldBefore;
+            goto oracle;
+        }
+        const bool paid = money >= promised && money - promised >= needed;
+        lentShort += nativeRoom && !paid && money >= needed;
+        const bool wanted = nativeRoom && paid;
+        static Arena native;
+        std::memcpy(&native, &arena, sizeof(arena));
+        const auto nativeActions = actionLog;
+
+        // The loan.
+        std::memcpy(&arena, &initial, sizeof(arena));
+        testMemory.reset();
+        testMemory.developmentMemory = before;
+        testMemory.routeMemory = routeBefore;
+        testMemory.held = heldBefore;
+        testMemory.branchEvents.clear();
+        actionLog.clear();
+        trace.clear();
+        const bool room = aao::recon::lendSlot(keeper, use, phases);
+        logActions = false;
+        boundsLimit = 3000;
+        const auto &nativeKeeper = *reinterpret_cast<const dk2::MyComputerPlayer *>(native.computer);
+        const auto &parked = testMemory.developmentMemory.parkedRoom.room;
+        if (room != wanted || parked.held != wanted)
+            policyViolation(property, property.cases, wanted ? "a room the free slot would begin was not begun by the loan"
+                                                             : "the loan began a room the free slot would not begin or the gold does not reach");
+        if (std::memcmp(initial.computer + 0x72, arena.computer + 0x72, 0x24) != 0 || phase() != 7 ||
+            nextPhaseOf(get<uint32_t>(arena.computer, 0)) != nextPhaseOf(get<uint32_t>(initial.computer, 0)) ||
+            get<int32_t>(arena.computer, 4) != get<int32_t>(initial.computer, 4) || keeper.defaultRoomSize != 25)
+            policyViolation(property, property.cases, "the route is not on its tile as before the loan");
+        if (std::memcmp(&testMemory.routeMemory, &routeBefore, sizeof(routeBefore)) != 0)
+            policyViolation(property, property.cases, "the loan touched the memory of the running route");
+        if (room && wanted) {
+            const auto same = [](const std::vector<LoggedAction> &a, const std::vector<LoggedAction> &b) {
+                return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [](const LoggedAction &l, const LoggedAction &r) {
+                    return l.position == r.position && l.kind == r.kind;
+                });
+            };
+            if (parked.token != nativeKeeper.currentRoomToBuild || parked.startX != nativeKeeper.digRoomAtX ||
+                parked.startY != nativeKeeper.digRoomAtY || parked.extentX != uint8_t(nativeKeeper.maxX) ||
+                parked.extentY != uint8_t(nativeKeeper.maxY) || parked.stepX != uint8_t(nativeKeeper.digDX) ||
+                parked.stepY != uint8_t(nativeKeeper.digDY))
+                policyViolation(property, property.cases, "the loan parked another plot than the free slot plans");
+            if (!same(actionLog, nativeActions)) policyViolation(property, property.cases, "the loan gave other dig orders than the free slot");
+            if (keeper.currentRoomToBuild != parked.token || keeper.nextRoomToBuild != nativeKeeper.nextRoomToBuild ||
+                ((keeper.flags ^ nativeKeeper.flags) & 0x10))
+                policyViolation(property, property.cases, "the build slots are not those the planning leaves");
+            if (testMemory.developmentMemory.lastTick != now)
+                policyViolation(property, property.cases, "a room was planned and the development turn does not know it");
+            ++property.fired;
+            ++lentRooms;
+            lentAfterCheck += portalCheck;
+            lentRequests += request;
+            lentHeld += resumed;
+            lentPromised += promised != 0;
+            lentExpansions += (token & 0x80) != 0;
+        } else if (!room) {
+            if (std::memcmp(initial.computer, arena.computer, sizeof(arena.computer)) != 0)
+                policyViolation(property, property.cases, "a loan in vain changed the keeper");
+            if (!actionLog.empty()) policyViolation(property, property.cases, "a loan in vain gave an order");
+            auto after = testMemory.developmentMemory;
+            after.slotWait = before.slotWait;
+            if (std::memcmp(&after, &before, sizeof(after)) != 0 || testMemory.held.held != heldBefore.held)
+                policyViolation(property, property.cases, "a loan in vain changed the keeper's memory");
+            const bool portal = type == 3 || type == 0x19;
+            const char *why = token == 0xE5 ? "why=NOTHING_TO_BUILD"
+                : planned == 7 && token != 0xE5 && (portal ? portalCheck : paid) ? "why=CLAIM"
+                : sited && token != 0xE5 && paid ? "why=PASSAGE" : planned == 1 && !sited && token != 0xE5 && paid ? "why=NO_SITE"
+                : !portal && token != 0xE5 && !paid && (planned == 5 || planned == 7 || nativeRoom) ? "why=GOLD" : nullptr;
+            if (why && !testMemory.eventCount("SLOT_LENT_IN_VAIN", why))
+                policyViolation(property, property.cases, "a loan in vain does not name its cause");
+            ++property.nativeOutcome;
+            lentPoor += planned == 5 || (nativeRoom && !paid);
+            lentClaims += planned == 7;
+            lentPassages += sited && !nativeRoom && phaseOf(get<uint32_t>(native.computer, 0)) == 7;
+            lentNoSite += planned == 1 && !sited;
+            lentNothing += planned == 0;
+            lentUnresearched += token == 0xE5;
+        }
+        testMemory.reset();
+        testMemory.held = {};
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.placements.clear();
+        testMemory.branchEvents.clear();
+        arena.script.sceneWorld = 0;
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [rooms.narrow]: the wall furniture of a line of tiles by the machine code 00454230 run as it is, on a world of its own
+    // (two of its functions), the solid tiles and the rooms of the arena. `order`: the tiles in the order the engine's loop
+    // over the room asks for them.
+    int __fastcall furnitureOnMap(void *, void *, int x, int y) { return inMap(x, y); }
+    uint8_t *__fastcall furnitureElement(void *, void *, int x, int y) {
+        static uint8_t outside[16];
+        return inMap(x, y) ? element(x, y) : outside;
+    }
+    using FurnitureCode = int(__fastcall *)(void *, void *, uint8_t *);
+    unsigned originalFurniture(uint8_t *room, const std::vector<std::pair<int, int>> &order) {
+        static void *vtable[0x90];
+        static void **world = vtable;
+        static uint8_t solid[mapWidth * mapHeight];
+        static uint32_t walls[8], holder[8];
+        vtable[0x1FC / 4] = reinterpret_cast<void *>(&furnitureOnMap);
+        vtable[0x1D8 / 4] = reinterpret_cast<void *>(&furnitureElement);
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) solid[y * mapWidth + x] = sceneFlags(x, y) & 1 ? 8 : 0;
+        walls[2] = mapWidth;
+        walls[4] = uint32_t(reinterpret_cast<uintptr_t>(solid));
+        holder[6] = uint32_t(reinterpret_cast<uintptr_t>(walls));
+        const uint32_t globals[4] = {0x006DA49C, 0x006DA490, 0x006DA498, 0x006DA4A4};
+        const uint32_t values[4] = {uint32_t(reinterpret_cast<uintptr_t>(arena.map)), mapWidth,
+            uint32_t(reinterpret_cast<uintptr_t>(holder)), uint32_t(reinterpret_cast<uintptr_t>(&world))};
+        uint32_t before[4];
+        for (int i = 0; i < 4; ++i) {
+            before[i] = *at<uint32_t>(globals[i]);
+            *at<uint32_t>(globals[i]) = values[i];
+        }
+        put<int32_t>(room, 0x92, -1);
+        put<int32_t>(room, 0x96, -1);
+        unsigned pieces = 0;
+        for (const auto &[x, y] : order) {
+            uint8_t direction = 0xFF;
+            pieces += reinterpret_cast<FurnitureCode>(at<void>(0x00454230))(element(x, y), nullptr, &direction) != 0;
+        }
+        for (int i = 0; i < 4; ++i) *at<uint32_t>(globals[i]) = before[i];
+        return pieces;
+    }
+
+    // The places a line is said to have are those of the machine code: straight lines and parts of the ring round a Heart,
+    // any walls on both sides.
+    uint64_t placesSome = 0, placesNone = 0, placesRing = 0, placesBothSides = 0;
+    void narrowPlacesProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        sceneTerrain();
+        put<uint32_t>(arena.terrain[2], 0x17B, 0x10001);
+        put<uint32_t>(arena.terrain[5], 0x17B, 0x10009);
+        const auto rooms = roomsOf(arena.player);
+        if (rooms.empty()) return;
+        for (int round = 0; round < 8; ++round) {
+            const uint32_t good = 40 + rng.below(61);
+            for (int y = 0; y < mapHeight; ++y)
+                for (int x = 0; x < mapWidth; ++x)
+                    sceneTile(x, y, rng.chance(good) ? (rng.chance(50) ? 2 : 5) : rng.chance(70) ? 1 : 0, neutralId);
+            std::vector<std::pair<int, int>> line;
+            const bool ring = rng.chance(50);
+            const unsigned length = 1 + rng.below(ring ? 30 : 12);
+            const int cx = 8 + int(rng.below(16)), cy = 8 + int(rng.below(16));
+            if (ring) {
+                std::vector<std::pair<int, int>> all;
+                for (int i = -4; i < 4; ++i) all.push_back({cx + i, cy - 4});
+                for (int i = -4; i < 4; ++i) all.push_back({cx + 4, cy + i});
+                for (int i = 4; i > -4; --i) all.push_back({cx + i, cy + 4});
+                for (int i = 4; i > -4; --i) all.push_back({cx - 4, cy + i});
+                const unsigned start = rng.below(32), step = rng.chance(50) ? 1 : 31;
+                for (unsigned i = 0; i < length; ++i) line.push_back(all[(start + i * step) % 32]);
+            } else {
+                const bool along = rng.chance(50);
+                for (unsigned i = 0; i < length; ++i) line.push_back(along ? std::make_pair(cx + int(i), cy) : std::make_pair(cx, cy + int(i)));
+            }
+            uint8_t x[32], y[32];
+            for (unsigned i = 0; i < length; ++i) {
+                if (!inMap(line[i].first, line[i].second)) return;
+                x[i] = uint8_t(line[i].first);
+                y[i] = uint8_t(line[i].second);
+                sceneTile(x[i], y[i], 0, ownId);
+                put<uint16_t>(element(x[i], y[i]), 2, get<uint16_t>(rooms[0], 4));
+            }
+            const auto wallAt = [&](unsigned i, unsigned side) {
+                static constexpr int steps[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+                const int wx = x[i] + steps[side][0], wy = y[i] + steps[side][1];
+                return inMap(wx, wy) && (sceneFlags(wx, wy) & 0x10001) == 0x10001;
+            };
+            const unsigned expected = originalFurniture(rooms[0], line);
+            const unsigned places = aao::recon::narrowPlaces(x, y, length, wallAt);
+            ++property.cases;
+            property.fired += expected != 0;
+            if (places != expected) policyViolation(property, property.cases, "the places of a line are not those of the machine code");
+            placesSome += expected != 0;
+            placesNone += expected == 0 && length > 2;
+            placesRing += ring && expected > 3;
+            for (unsigned i = 0; !ring && i < length; ++i) placesBothSides += expected && wallAt(i, 0) && wallAt(i, 2);
+        }
+    }
+
+    // [rooms.narrow] from the site to the grown room, the test playing the Imps (dig, claim, reinforce) and the engine (the
+    // room's furniture by the machine code, its capacity, whether it works). Checked against the arena:
+    //   - the line: one tile wide, every tile can be a tile of the room, each but a corner of the Heart's ring has a wall
+    //     that carries furniture or earth to reinforce on its named side, the first tiles have a place, the Torture Chamber
+    //     is never at the Heart; no line is missed when one lies beside the keeper's floor;
+    //   - the first plot is the first tiles, one fewer while their wall is no wall yet;
+    //   - a step is made exactly when it is due (the wall is ready or was waited for; the places are taken; a creature asked;
+    //     the wall came after the last tile), can be paid, and adds exactly the next tiles of the line up to a corner; a
+    //     tile that was lost is built again alone;
+    //   - the wall is never dug by a later plot or its passage, and no plot takes the line's ground.
+    uint64_t narrowHeart = 0, narrowStraight = 0, narrowNone = 0, narrowPassages = 0, narrowWaited = 0, narrowWallCame = 0,
+        narrowWaitOver = 0, narrowGrown = 0, narrowAskedFor = 0, narrowRepaired = 0, narrowPoor = 0, narrowCorner = 0,
+        narrowFull = 0, narrowQuiet = 0, narrowPlots = 0, narrowUnworking = 0, narrowExpansions = 0,
+        narrowWallsLost = 0, narrowEarth = 0, narrowNoPlace = 0, narrowAtEnd = 0;
+    void narrowRoomProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        sceneTerrain();
+        put<uint32_t>(arena.terrain[2], 0x17B, 0x10001); // rock
+        put<uint32_t>(arena.terrain[5], 0x17B, 0x10009); // a reinforced wall
+        arena.terrain[0][0x1CB] |= 1;
+        arena.script.sceneWorld = 1;
+        const int hx = 10 + int(rng.below(12)), hy = 10 + int(rng.below(12));
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 1, neutralId);
+        for (unsigned i = 3 + rng.below(8); i; --i) {
+            static const uint8_t kinds[] = {2, 2, 2, 3, 4, 0, 6, 7};
+            const uint8_t kind = kinds[rng.below(8)];
+            const int x0 = int(rng.below(mapWidth)), y0 = int(rng.below(mapHeight)), w = 1 + int(rng.below(6)), h = 1 + int(rng.below(6));
+            for (int y = y0; y < y0 + h && y < mapHeight; ++y)
+                for (int x = x0; x < x0 + w && x < mapWidth; ++x) sceneTile(x, y, kind, neutralId);
+        }
+        const bool closed = rng.chance(70); // the wall round the Heart
+        for (int y = hy - 3; y <= hy + 3; ++y)
+            for (int x = hx - 3; x <= hx + 3; ++x) {
+                const bool wall = std::max(std::abs(x - hx), std::abs(y - hy)) == 3;
+                sceneTile(x, y, wall ? uint8_t(closed ? 5 : 1) : uint8_t(0), wall ? neutralId : ownId);
+            }
+        if (rng.chance(80)) { // a way out, with some floor of the keeper's beyond it
+            const int side = int(rng.below(4)), off = int(rng.below(3)) - 1, reach = 3 + int(rng.below(4));
+            for (int i = 3; i <= 3 + reach; ++i) {
+                const int x = side == 0 ? hx + i : side == 1 ? hx - i : hx + off, y = side == 2 ? hy + i : side == 3 ? hy - i : hy + off;
+                if (x > 0 && y > 0 && x < mapWidth - 1 && y < mapHeight - 1) sceneTile(x, y, 0, ownId);
+            }
+        }
+        sceneAlliances(rng.chance(50));
+        scenePlayers();
+        const auto rooms = roomsOf(arena.player);
+        if (rooms.size() < 3) return;
+        for (uint8_t *room : rooms) {
+            room[0x18] = 0x1F;
+            room[0x9A] = 1;
+            put<uint16_t>(room, 0x1D, ownId);
+        }
+        rooms[0][0x18] = 5;
+        rooms[0][0x9A] = 0;
+        put<uint32_t>(rooms[0], 0x27, uint32_t(hy) << 16 | uint32_t(hx));
+        for (int y = hy - 2; y <= hy + 2; ++y)
+            for (int x = hx - 2; x <= hx + 2; ++x) put<uint16_t>(element(x, y), 2, get<uint16_t>(rooms[0], 4));
+        put<uint16_t>(arena.player, 0xB43, uint16_t(hx));
+        put<uint16_t>(arena.player, 0xB45, uint16_t(hy));
+        for (uint8_t *room : roomsOf(arena.neutral)) room[0x18] = 0x1F; // no neutral room of the type to claim
+        uint8_t *const built = rooms[1];
+        const uint16_t tag = get<uint16_t>(built, 4);
+        arena.script.sceneRoom = tag;
+        arena.script.routeFound = 0;
+        arena.script.availability[8] = arena.script.availability[0x11] = 0;
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4)) {
+                moveToTile(creature, 0, 0);
+                put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | (get<uint16_t>(creature, 0x28) == ownId ? 0u : 0x200000u));
+            }
+        for (int i = 0; i < modelObjects; ++i)
+            if (sceneObject(uint16_t(objectIdBase + i)) == arena.objects[i]) moveToTile(arena.objects[i], 0, 0);
+
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const uint8_t type = rng.chance(60) ? 10 : 12;
+        arena.script.availability[type] = 3;
+        const uint32_t price = type == 10 ? 600 : 1500;
+        put<uint16_t>(arena.roomData[type], 0x43F, uint16_t(price));
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.heartCentred = use.validatePlots = use.routePlanner = true;
+        use.narrowWorkshop = type == 10;
+        use.narrowTorture = type == 12;
+        use.narrowRing = rng.chance(70);
+        use.narrowFirst = rng.chance(80) ? 3 : 4 + rng.below(3);
+        use.narrowStep = 1 + rng.below(4);
+        use.narrowLength = std::max(use.narrowFirst, 5 + rng.below(6));
+        use.narrowMaximum = std::max(use.narrowFirst, rng.chance(60) ? 32u : 6 + rng.below(20));
+        use.narrowSpare = rng.below(3);
+        use.narrowWallWait = rng.chance(80) ? 300 + rng.below(900) : 0;
+        use.openHeartRing = rng.chance(60);
+        use.extendedConnectionTiles = 1 + rng.below(14);
+        use.farConnectionTiles = rng.chance(50) ? 1 + rng.below(20) : 0;
+        use.upkeepSafeTiles = 4;
+        use.upkeepQuietTicks = 60;
+        use.restoreRooms = use.expandRooms = rng.chance(60); // it leaves the narrow room alone
+        use.upkeepCheckTicks = 1;
+        use.roomTargetArea[type] = 25;
+        const unsigned limit = std::max(use.extendedConnectionTiles, use.farConnectionTiles);
+        testMemory.reset();
+        testMemory.held = {};
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.branchEvents.clear();
+        testMemory.placements.clear();
+        uint32_t tick = 5000;
+        put<uint32_t>(arena.clock, 4, tick);
+        put<int32_t>(arena.player, 0x7E, 10000000);
+        boundsLimit = 0xFFFFFFFFu;
+        sceneKeeper(1, 0, hx, hy, hx, hy);
+        keeper.currentRoomToBuild = type;
+        if (aao::recon::narrowArea(keeper, use, type) != use.narrowFirst || aao::recon::narrowArea(keeper, use, uint8_t(type | 0x80)) ||
+            aao::recon::narrowArea(keeper, use, type == 10 ? 12 : 10))
+            policyViolation(property, property.cases, "the first area of a narrow room is not the first tiles");
+        keeper.defaultRoomSize = uint8_t(use.narrowFirst);
+        logActions = scanBuffersReused = true;
+        trace.clear();
+        aao::recon::selectRoomSite(keeper, 3, use);
+        ++property.cases;
+        const auto &line = testMemory.developmentMemory.narrow[type == 12 ? 1 : 0];
+        static constexpr int steps[4][2] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
+        const auto wallState = [&](int x, int y) -> int {
+            if (!inMap(x, y) || !(sceneFlags(x, y) & 1)) return 0;
+            if (sceneFlags(x, y) & 0x10000) return 2;
+            return element(x, y)[0xA] == 1 && (sceneOwner(x, y) == ownId || sceneOwner(x, y) == neutralId) ? 1 : 0;
+        };
+        const auto usable = [&](int x, int y) { return siteTileUsable(x, y, {-1, -1}) && !siteBesideGem(x, y); };
+        const auto places = [&](unsigned count, int state) {
+            return aao::recon::narrowPlaces(line.x, line.y, std::min<unsigned>(count, line.count), [&](unsigned i, unsigned side) {
+                return wallState(line.x[i] + steps[side][0], line.y[i] + steps[side][1]) >= state;
+            });
+        };
+        const auto finish = [&] {
+            logActions = scanBuffersReused = false;
+            boundsLimit = 3000;
+            arena.script.sceneWorld = 0;
+            testMemory.developmentMemory = {};
+            testMemory.routeMemory = {};
+            testMemory.held = {};
+            testMemory.branchEvents.clear();
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+        };
+        if (!line.type) { // the room is given up here and planned as configured for a while
+            ++narrowNone;
+            if (phaseOf(get<uint32_t>(arena.computer, 0)) != 0 || !testMemory.developmentMemory.narrowSearch[type == 12 ? 1 : 0].none ||
+                aao::recon::narrowArea(keeper, use, type) != 0 || testMemory.eventCount("NARROW_ROOM_NO_LINE") != 1)
+                policyViolation(property, property.cases, "a room without a line was not given back to the ordinary search");
+            put<uint32_t>(arena.clock, 4, tick + 4800);
+            if (aao::recon::narrowArea(keeper, use, type) != use.narrowFirst)
+                policyViolation(property, property.cases, "a line is not looked for again");
+            // A straight line whose first tile lies beside the keeper's floor, away from the Heart, with ready walls.
+            const auto calm = [&](int x, int y) { return usable(x, y) && (std::abs(x - hx) > 4 || std::abs(y - hy) > 4); };
+            for (int y = 1; y < mapHeight - 1; ++y)
+                for (int x = 1; x < mapWidth - 1; ++x)
+                    for (int way = 0; way < 4; ++way)
+                        for (int turn = 1; turn < 4; turn += 2) {
+                            bool fits = true, beside = false;
+                            for (int i = 0; i < int(use.narrowFirst) && fits; ++i) {
+                                const int tx = x + i * steps[way][0], ty = y + i * steps[way][1], side = (way + turn) % 4;
+                                fits = calm(tx, ty) && wallState(tx + steps[side][0], ty + steps[side][1]) == 2;
+                                beside = beside || (fits && sceneOwner(tx, ty) == ownId);
+                            }
+                            if (fits && beside) policyViolation(property, property.cases, "a line on the keeper's own floor was missed");
+                        }
+            finish();
+            return;
+        }
+        ++property.fired;
+        ++property.nativeOutcome;
+        ++(line.heart ? narrowHeart : narrowStraight);
+        // The line.
+        if (line.count < use.narrowFirst || line.count > 32 || (line.heart && type == 12) || (!line.heart && line.count > use.narrowLength) ||
+            (line.heart && line.count > (use.narrowRing ? use.narrowMaximum : 7u)))
+            policyViolation(property, property.cases, "the length of a line is not the allowed one");
+        for (unsigned i = 0; i < line.count; ++i) {
+            const int x = line.x[i], y = line.y[i], ring = std::max(std::abs(x - hx), std::abs(y - hy));
+            const bool corner = std::abs(x - hx) == 4 && std::abs(y - hy) == 4;
+            if (!usable(x, y)) policyViolation(property, property.cases, "a line holds a tile that can be no tile of the room");
+            if (i && std::abs(x - int(line.x[i - 1])) + std::abs(y - int(line.y[i - 1])) != 1)
+                policyViolation(property, property.cases, "a line is not one tile after the other");
+            if (line.heart ? ring != 4 : ring <= 4) policyViolation(property, property.cases, "a line is not where it belongs");
+            int side = -1;
+            for (int s = 0; s < 4; ++s)
+                if (line.wall[i] == 1 << s) side = s;
+            if (line.heart ? (side < 0) != corner : side < 0) policyViolation(property, property.cases, "a tile names no side for its wall");
+            if (side >= 0 && !line.heart && !wallState(x + steps[side][0], y + steps[side][1]))
+                policyViolation(property, property.cases, "the wall of a line is no wall");
+            if (side >= 0 && line.heart && std::max(std::abs(x + steps[side][0] - hx), std::abs(y + steps[side][1] - hy)) != 3)
+                policyViolation(property, property.cases, "the wall of a line at the Heart is not the Heart's");
+        }
+        if (!places(3, 1)) policyViolation(property, property.cases, "the first tiles of a line have no place");
+        const unsigned firstTiles = places(3, 2) ? use.narrowFirst : 2;
+        const auto keeperTiles = [&](unsigned from, unsigned count) { // the plot of the keeper is these tiles of the line
+            const int w = int8_t(keeper.maxX), h = int8_t(keeper.maxY);
+            const int x0 = int(keeper.digRoomAtX) - (int8_t(keeper.digDX) < 0 ? w - 1 : 0);
+            const int y0 = int(keeper.digRoomAtY) - (int8_t(keeper.digDY) < 0 ? h - 1 : 0);
+            if (unsigned(w * h) != count) return false;
+            for (unsigned i = from; i < from + count; ++i)
+                if (line.x[i] < x0 || line.y[i] < y0 || line.x[i] >= x0 + w || line.y[i] >= y0 + h) return false;
+            return true;
+        };
+        if (line.given != firstTiles || !keeperTiles(0, firstTiles) || phaseOf(get<uint32_t>(arena.computer, 0)) != 2)
+            policyViolation(property, property.cases, "the first plot is not the first tiles of the line");
+        const bool lazyWalls = rng.chance(30);
+        uint32_t wallTick = 0;
+        std::vector<bool> mine(32, false); // the tiles of the line that are the room's
+        const auto engine = [&](bool changed) { // what the engine knows of the room
+            std::vector<std::pair<int, int>> tiles;
+            for (int y = 0; y < mapHeight; ++y)
+                for (int x = 0; x < mapWidth; ++x)
+                    if ((get<uint16_t>(element(x, y), 2) & 0xFFF) == (tag & 0xFFF)) tiles.push_back({x, y});
+            built[0x18] = tiles.empty() ? 0x1F : type;
+            built[0x9A] = tiles.empty();
+            put<uint16_t>(built, 0xA7, uint16_t(tiles.size()));
+            if (!tiles.empty()) put<uint32_t>(built, 0x27, uint32_t(tiles[0].second) << 16 | uint32_t(tiles[0].first));
+            const unsigned pieces = originalFurniture(built, tiles);
+            put<uint16_t>(built, 0x67, uint16_t(pieces ? pieces + (type == 10) : 0xFFFF));
+            if (changed) put<int32_t>(built, 0xA3, pieces != 0);
+        };
+        // The walls that are kept: of the first side, and of the tiles up to the next step. The Heart's may have a gap.
+        bool stood[32][4] = {};
+        const auto wallsStand = [&] {
+            const unsigned kept = std::min<unsigned>(line.count, std::max(line.given + 2u, 7u));
+            bool all = true;
+            for (unsigned i = 0; i < kept; ++i)
+                for (int s = 0; s < 4; ++s) {
+                    const bool now = (line.wall[i] >> s & 1) && wallState(line.x[i] + steps[s][0], line.y[i] + steps[s][1]);
+                    all = all && (now || !stood[i][s]);
+                    stood[i][s] = now;
+                }
+            return all;
+        };
+        wallsStand();
+        // The Imps dig, claim and build until the slot is free again.
+        const auto work = [&](bool obey) -> bool {
+            for (int step = 0; step < 3000; ++step) {
+                const uint32_t phase = phaseOf(get<uint32_t>(arena.computer, 0));
+                if (phase != 2 && phase != 3 && phase != 7) break;
+                tick += 2;
+                put<uint32_t>(arena.clock, 4, tick);
+                put<uint16_t>(arena.taskStack, 0x4650, 0x1F4);
+                actionLog.clear();
+                trace.clear();
+                if (phase == 2) aao::recon::digRoomPlot(keeper, 3, use);
+                else if (phase == 3) aao::recon::buildRoomTiles(keeper, 3, use);
+                else {
+                    ++narrowPassages;
+                    aao::recon::digRoute(keeper, 3, use);
+                }
+                for (const auto &action : actionLog) {
+                    if (action.kind != 0x28) continue;
+                    const int x = int(action.position & 0xFFFF), y = int(action.position >> 16);
+                    if (inMap(x, y) && (sceneFlags(x, y) & 8) && element(x, y)[0xA] != 7) sceneTile(x, y, 0, ownId);
+                }
+                for (int y = 1; y < mapHeight - 1; ++y)
+                    for (int x = 1; x < mapWidth - 1; ++x)
+                        if (!(sceneFlags(x, y) & 0x183) && sceneOwner(x, y) == neutralId && rng.chance(20))
+                            put<uint16_t>(element(x, y), 8, ownId);
+            }
+            const uint32_t phase = phaseOf(get<uint32_t>(arena.computer, 0));
+            keeper.flags &= 0xFC3FFFFF;
+            (void)obey;
+            return phase == 4 || phase == 0;
+        };
+        if (!work(true)) {
+            policyViolation(property, property.cases, "the first tiles were never finished");
+            finish();
+            return;
+        }
+        const auto standing = [&] {
+            unsigned count = 0;
+            for (unsigned i = 0; i < line.count; ++i)
+                mine[i] = (get<uint16_t>(element(line.x[i], line.y[i]), 2) & 0xFFF) == (tag & 0xFFF), count += mine[i];
+            return count;
+        };
+        if (standing() != firstTiles) {
+            finish(); // a passage or plot that was replanned (a tile the Imps could not reach); not looked at here
+            return;
+        }
+        engine(true);
+        use.freeRoomTiles = false;
+        const auto own = ownCreatures();
+        const auto roomTiles = [&] {
+            unsigned count = 0;
+            for (int y = 0; y < mapHeight; ++y)
+                for (int x = 0; x < mapWidth; ++x) count += (get<uint16_t>(element(x, y), 2) & 0xFFF) == (tag & 0xFFF);
+            return count;
+        };
+        uint32_t waited = 0, lostAt = 0, earthSince = 0;
+        unsigned lost = 99;
+        bool asked = false;
+        for (int round = 0; round < 60; ++round) {
+            tick += 60;
+            put<uint32_t>(arena.clock, 4, tick);
+            // The Imps reinforce the earth beside the keeper's floor.
+            if (!lazyWalls && rng.chance(25)) {
+                for (unsigned i = 0; i < line.count; ++i)
+                    for (int s = 0; s < 4; ++s) {
+                        const int x = line.x[i] + steps[s][0], y = line.y[i] + steps[s][1];
+                        if (sceneOwner(line.x[i], line.y[i]) == ownId && wallState(x, y) == 1) sceneTile(x, y, 5, ownId);
+                    }
+                engine(false);
+                wallTick = tick;
+            }
+            if (rng.chance(4)) { // a magic item takes the reinforcement of every wall away
+                for (unsigned i = 0; i < line.count; ++i)
+                    for (int s = 0; s < 4; ++s) {
+                        const int x = line.x[i] + steps[s][0], y = line.y[i] + steps[s][1];
+                        if (inMap(x, y) && element(x, y)[0xA] == 5) sceneTile(x, y, 1, uint16_t(sceneOwner(x, y)));
+                    }
+                engine(false);
+                ++narrowWallsLost;
+            }
+            // The creatures it attracts.
+            unsigned guests = 0, counts[3] = {};
+            const uint32_t many = rng.below(uint32_t(own.size()) + 1);
+            for (size_t i = 0; i < own.size(); ++i) {
+                uint8_t *const creature = own[i];
+                const uint8_t kind = i < many ? uint8_t(type == 12 ? 4 : rng.chance(50) ? 3 : 10) : uint8_t(11);
+                creature[0x36F] = kind;
+                put<uint16_t>(creature, 0x3CB, rng.chance(8) ? enemyId : uint16_t(0));
+                put<int32_t>(creature, 0x40, 100);
+                if (get<uint16_t>(creature, 0x3CB) == 0 && i < many) ++counts[kind == 3 ? 0 : kind == 10 ? 1 : 2];
+            }
+            guests = std::max({counts[0], counts[1], counts[2]});
+            if (lost == 99 && rng.chance(6) && line.given > 2) { // a tile is taken away
+                lost = rng.below(line.given);
+                put<uint16_t>(element(line.x[lost], line.y[lost]), 2, 0);
+                engine(true);
+                lostAt = 0;
+            }
+            if (rng.chance(10) && line.given < line.count) { // a creature finds the room full; at its end the line has no step for it: room planning would expand it natively
+                keeper.nextRoomToBuild = uint8_t(type | 0x80);
+                keeper.flags |= 0x10;
+                keeper.flags &= 0xFC3FFFFF;
+                put<int32_t>(arena.player, 0x7E, 10000000);
+                trace.clear();
+                aao::recon::planRoom(keeper, use);
+                if (phaseOf(get<uint32_t>(arena.computer, 0)) != 0) {
+                    policyViolation(property, property.cases, "a narrow room was expanded by the native planning");
+                    keeper.flags &= 0xFC3FFFFF;
+                }
+                keeper.flags &= ~0x30u;
+                keeper.nextRoomToBuild = 0;
+                asked = true;
+                ++narrowExpansions;
+            }
+            if (line.given == line.count && rng.chance(10)) { // at its end a line leaves the request to the ordinary growth
+                const auto flags = keeper.flags;
+                const uint8_t next = keeper.nextRoomToBuild, current = keeper.currentRoomToBuild;
+                const auto memory = testMemory.developmentMemory;
+                testMemory.developmentMemory.narrow[type == 12 ? 1 : 0].asked = false;
+                std::memcpy(&initial, &arena, sizeof(arena));
+                keeper.nextRoomToBuild = uint8_t(type | 0x80);
+                keeper.flags = (keeper.flags | 0x10) & 0xFC3FFFFF;
+                put<int32_t>(arena.player, 0x7E, 10000000);
+                aao::recon::planRoom(keeper, use);
+                if (line.asked) policyViolation(property, property.cases, "a line at its end kept a request for itself");
+                std::memcpy(&arena, &initial, sizeof(arena));
+                testMemory.developmentMemory = memory;
+                keeper.flags = flags;
+                keeper.nextRoomToBuild = next;
+                keeper.currentRoomToBuild = current;
+                ++narrowAtEnd;
+            }
+            const unsigned was = line.given;
+            const unsigned ready = places(std::max(was, 3u), 2);
+            const uint32_t capacity = get<uint16_t>(built, 0x67);
+            const bool works = get<int32_t>(built, 0xA3) != 0;
+            unsigned from = was, count = use.narrowStep;
+            bool due = false, ends = false;
+            if (lost != 99) {
+                if (!lostAt) lostAt = tick;
+                due = tick - lostAt >= use.upkeepQuietTicks;
+                from = lost;
+                count = 1;
+            } else if (was < line.count) {
+                if (was < use.narrowFirst) {
+                    if (!ready && !waited) waited = tick;
+                    due = ready || tick - waited >= use.narrowWallWait;
+                    count = use.narrowFirst - was;
+                    narrowWaited += !due;
+                } else {
+                    due = (ready && !works) || asked || (capacity == 0xFFFF ? 0u : capacity) <= guests + use.narrowSpare;
+                    if (!due) {
+                        earthSince = 0;
+                    } else if (!ready || works) { // only for more places, and the wall behind the standing tiles first
+                        const bool earth = places(was, 1) > places(was, 2);
+                        if (!earth) earthSince = 0;
+                        else if (!earthSince) earthSince = tick;
+                        const int state = earth ? 2 : 1;
+                        bool more = false;
+                        for (unsigned i = 1; i <= 6 && was + i <= line.count; ++i) more = more || places(was + i, state) > places(was, state);
+                        due = more && (!earth || tick - earthSince >= use.narrowWallWait);
+                        ends = !more && !earth;
+                        narrowEarth += earth && !due;
+                        narrowNoPlace += ends;
+                    }
+                }
+            }
+            count = std::min(count, line.count - from);
+            unsigned straight = 1;
+            for (; straight < count; ++straight) {
+                bool column = true, row = true;
+                for (unsigned i = 0; i <= straight; ++i) {
+                    column = column && line.x[from + i] == line.x[from];
+                    row = row && line.y[from + i] == line.y[from];
+                }
+                if (!column && !row) break;
+            }
+            const bool corner = straight < count;
+            count = straight;
+            const bool poor = rng.chance(15);
+            put<int32_t>(arena.player, 0x7E, poor ? int32_t(price * count) - 1 : int32_t(price * count + rng.below(5000)));
+            const unsigned before = roomTiles();
+            actionLog.clear();
+            trace.clear();
+            const unsigned planned = line.count;
+            const bool step = aao::recon::pursueObjective(keeper, use);
+            if (!ends && line.count != planned) policyViolation(property, property.cases, "a line ends though it can still have places");
+            if (step != (due && !poor)) {
+                policyViolation(property, property.cases, step ? "a narrow room grew without a reason or without the gold" : "a step that is due was not made");
+                break;
+            }
+            if (ends && line.count != was) policyViolation(property, property.cases, "a line without another place goes on");
+            narrowPoor += due && poor;
+            narrowQuiet += !due && lost == 99 && was >= use.narrowFirst && was < line.count;
+            if (!step) {
+                if (due && poor && testMemory.eventCount("NARROW_ROOM_WAITS", "cause=GOLD") == 0)
+                    policyViolation(property, property.cases, "the wait for the gold was not recorded");
+                continue;
+            }
+            if (!keeperTiles(from, count) || line.given != std::max(was, from + count)) {
+                policyViolation(property, property.cases, "a step is not the next tiles of the line");
+                break;
+            }
+            if (keeper.currentRoomToBuild != uint8_t(type | 0x80)) policyViolation(property, property.cases, "a step is no expansion of the room");
+            put<int32_t>(arena.player, 0x7E, 10000000);
+            work(true);
+            narrowGrown += lost == 99 && was >= use.narrowFirst;
+            narrowAskedFor += asked && lost == 99;
+            narrowRepaired += lost != 99;
+            narrowCorner += corner && lost == 99;
+            narrowUnworking += lost == 99 && was >= use.narrowFirst && ready && !works;
+            if (was < use.narrowFirst && lost == 99) ++(ready ? narrowWallCame : narrowWaitOver);
+            if (lost == 99) waited = 0;
+            asked = false;
+            earthSince = 0;
+            lost = 99;
+            if (roomTiles() != before + count) policyViolation(property, property.cases, "a step built other tiles than its own");
+            engine(true);
+            narrowFull += line.given == line.count;
+            if (!wallsStand()) policyViolation(property, property.cases, "the wall of a narrow room was dug");
+        }
+        // Another room now: neither its plot nor its passage touches the line or its walls.
+        for (int again = 0; again < 4; ++again) {
+            put<uint32_t>(arena.clock, 4, tick + 100);
+            sceneKeeper(1, 0, hx, hy, hx, hy);
+            keeper.currentRoomToBuild = 6;
+            keeper.defaultRoomSize = uint8_t(again == 0 ? 9 : again == 1 ? 12 : again == 2 ? 16 : 25);
+            testMemory.placements.clear();
+            testMemory.routeMemory = {};
+            trace.clear();
+            aao::recon::selectRoomSite(keeper, 3, use);
+            const unsigned kept = std::min<unsigned>(line.count, std::max(line.given + 2u, 7u));
+            const auto touches = [&](int x, int y) {
+                for (unsigned i = 0; i < kept; ++i) {
+                    if (line.x[i] == x && line.y[i] == y) return true;
+                    for (int s = 0; s < 4; ++s)
+                        if ((line.wall[i] >> s & 1) && line.x[i] + steps[s][0] == x && line.y[i] + steps[s][1] == y) return true;
+                }
+                return false;
+            };
+            if (phaseOf(get<uint32_t>(arena.computer, 0)) == 2) {
+                ++narrowPlots;
+                const int w = int8_t(keeper.maxX), h = int8_t(keeper.maxY);
+                const int x0 = int(keeper.digRoomAtX) - (int8_t(keeper.digDX) < 0 ? w - 1 : 0);
+                const int y0 = int(keeper.digRoomAtY) - (int8_t(keeper.digDY) < 0 ? h - 1 : 0);
+                for (int y = y0; y < y0 + h; ++y)
+                    for (int x = x0; x < x0 + w; ++x)
+                        if (touches(x, y)) policyViolation(property, property.cases, "a plot takes the ground or the wall of a narrow room");
+            }
+        }
+        finish();
+    }
+
+    // What the other parts of the keeper do for a narrow room and for a part of the army:
+    //   - a route pays for a tile of the wall as for the Heart's own ring, and its plan is the cheapest one by that price;
+    //   - an Imp is carried to the earth the first tiles wait for, and one that reinforces there is left to it;
+    //   - the battle step casts no Call to Arms while a part of the army is out, unless the fight is at the Heart.
+    uint64_t workDetour = 0, workThrough = 0, workCarried = 0, workLeft = 0, workTaken = 0, workNoCall = 0, workHomeCall = 0, workDefenceNoCall = 0;
+    void narrowRouteScene(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        arena.script.creatureMutate = arena.script.jobMutate = 0;
+        sceneTerrain();
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, rng.chance(8) ? 1 : 0, neutralId);
+        const int row = 12 + int(rng.below(6)), fromX = 3, targetX = 28, wallX = 12 + int(rng.below(8));
+        for (int y = row - 1; y <= row + 1; ++y)
+            for (int x = 2; x <= fromX; ++x) sceneTile(x, y, 0, ownId);
+        sceneTile(targetX, row, 0, neutralId);
+        sceneAlliances(false);
+        scenePlayers();
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4)) moveToTile(creature, 1, 1);
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.routePlanner = use.expansion = use.narrowTorture = true;
+        use.routeCosts = randomRouteCosts(rng, false);
+        use.routeCosts.threatened = use.routeCosts.guarded = 0;
+        use.routeCosts.heartRing = rng.chance(50) ? 1 + rng.below(6) : 60;
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.branchEvents.clear();
+        testMemory.objectiveRouteAnswer = true;
+        auto &line = testMemory.developmentMemory.narrow[1];
+        line.type = 12;
+        line.given = 5;
+        line.count = 7;
+        const bool around = rng.chance(60); // else the wall goes from edge to edge of the way
+        for (int i = 0; i < 7; ++i) {
+            line.x[i] = uint8_t(wallX - 1);
+            line.y[i] = uint8_t(row - 3 + i);
+            line.wall[i] = 2; // east
+            sceneTile(wallX, row - 3 + i, 1, neutralId);
+        }
+        if (!around)
+            for (int y = 1; y < mapHeight - 1; ++y)
+                if (y < row - 3 || y > row + 3) sceneTile(wallX, y, 2, neutralId);
+        sceneKeeper(7, 4, fromX, row, targetX, row);
+        arena.script.routeFound = 0;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        SceneRule rule;
+        std::vector<uint8_t> grid(size_t(mapWidth) * mapHeight);
+        const auto isWall = [&](int x, int y) { return x == wallX && y >= row - 3 && y <= row + 3; };
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x)
+                grid[size_t(y) * mapWidth + x] = uint8_t(uint8_t(sceneGround(rule, x, y)) | (isWall(x, y) ? 0x80 : 0));
+        RouteCosts costs = use.routeCosts;
+        costs.threatened = use.routeCosts.heartRing; // the reference charges the mark as `threatened`
+        const uint32_t reference = referenceRoute(grid, mapWidth, mapHeight, row * mapWidth + fromX, row * mapWidth + targetX, costs);
+        boundsLimit = 0xFFFFFFFFu;
+        trace.clear();
+        aao::recon::digRoute(keeper, 1, use);
+        boundsLimit = 3000;
+        ++property.cases;
+        if (testMemory.planned.size() != 1 || testMemory.planned[0].cost != reference) {
+            policyViolation(property, property.cases, "the plan beside a narrow room is not the cheapest");
+        } else {
+            ++property.fired;
+            const auto &plan = testMemory.routeMemory.plan;
+            bool through = false;
+            for (unsigned i = 1; i < plan.length; ++i) through = through || isWall(plan.x[i], plan.y[i]);
+            ++(through ? workThrough : workDetour);
+            if (through != (testMemory.eventCount("ROUTE_THROUGH_NARROW_WALL") == 1))
+                policyViolation(property, property.cases, "a route through a narrow room's wall was not recorded once");
+        }
+        testMemory.objectiveRouteAnswer = false;
+        testMemory.routeMemory = {};
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+    }
+
+    void narrowImpScene(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        const auto own = ownCreatures();
+        if (own.size() < 2) return;
+        uint8_t *const definition = get<uint8_t *>(own[0], 0x370);
+        definition[0x686] = uint8_t(definition[0x686] | model::definitionWorker);
+        arena.script.refuseDensity = 0;
+        const bool taken = rng.chance(50); // the Imp reinforces beside the wall, and a dig waits far away
+        const int x0 = 14, y0 = 14;
+        const unsigned given = rng.chance(75) ? 2 : 3;
+        const bool grows = given == 3 && rng.chance(50); // a later step waits for the wall of the standing tiles
+        const bool claimed = taken || rng.chance(85);
+        for (int i = 0; i < 3; ++i) {
+            sceneTile(x0 + i, y0 - 1, 1, neutralId);
+            sceneTile(x0 + i, y0, 0, claimed || taken ? ownId : neutralId);
+        }
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.impLogistics = use.scheduler = true;
+        use.logisticsPerImpTicks = 30;
+        use.logisticsMinimumWalk = 4;
+        use.logisticsReinforcing = 0;
+        use.logisticsMoves = 4;
+        use.realCapacity = rng.chance(50);
+        use.narrowWorkshop = true;
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+        put<uint32_t>(arena.clock, 4, 5000);
+        sceneKeeper(0, 0, 5, 5, 5, 5);
+        put<uint16_t>(arena.taskStack, 0x4656 + 2, 0);
+        put<uint16_t>(arena.taskStack, 0x4656 + 4, 0);
+        put<uint16_t>(arena.taskStack, 0x4678 + 2, 0);
+        put<uint16_t>(arena.taskStack, 0x4678 + 4, 0);
+        auto &line = testMemory.developmentMemory.narrow[0];
+        line.type = 10;
+        line.count = 7;
+        line.given = uint8_t(given);
+        line.waitTick = grows ? 4990 : 0;
+        for (int i = 0; i < 7; ++i) {
+            line.x[i] = uint8_t(x0 + i);
+            line.y[i] = uint8_t(y0);
+            line.wall[i] = 1; // north
+        }
+        const int workX = 24, workY = 24;
+        if (taken) { // the running plot's tile
+            sceneTile(workX, workY, 1, neutralId);
+            sceneKeeper(2, 0, workX, workY, workX, workY);
+            put<uint8_t>(arena.computer, 0x8F, 1);
+            put<uint8_t>(arena.computer, 0x90, 1);
+            put<uint8_t>(arena.computer, 0x92, 1);
+            put<uint8_t>(arena.computer, 0x93, 1);
+        }
+        for (uint8_t *creature : own) {
+            makeLiftable(rng, creature);
+            put<int32_t>(creature, 0x37A, 0);
+            put<uint16_t>(creature, 0x3C5, 0);
+            put<int32_t>(creature, 0x3FB, 0);
+            put<int32_t>(creature, 0x40, 100);
+            put<uint32_t>(creature, 0x25E, taken ? 21 : 10);
+            put<uint32_t>(creature, 0x24E + 0xDF, taken ? 21 : 10);
+            creature[0x24E + 0x98] = taken ? 9 : 2;
+            put<int32_t>(creature, 0x24E + 0x8C, 5);
+            put<int32_t>(creature, 0x24E + 0x90, 27);
+            if (taken) moveToTile(creature, x0 + 1, y0);
+            else moveToTile(creature, 25, 25);
+        }
+        std::memcpy(&initial, &arena, sizeof(arena));
+        const auto memory = testMemory.developmentMemory;
+        const auto run = [&](bool lines) {
+            std::memcpy(&arena, &initial, sizeof(arena));
+            testMemory.developmentMemory = memory;
+            use.narrowWorkshop = lines;
+            trace.clear();
+            boundsLimit = 0xFFFFFFFFu;
+            aao::recon::sendSpareImps(*reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer), 4, use);
+            boundsLimit = 3000;
+            unsigned beside = 0, away = 0;
+            for (const uint8_t *creature : own) {
+                if (get<uint32_t>(creature, 0x25E) != model::stateDropped) continue;
+                const int x = get<int32_t>(creature, 0xF6) >> 12, y = get<int32_t>(creature, 0xFA) >> 12;
+                const bool close = std::abs(x - (x0 + 1)) <= 3 && std::abs(y - (y0 - 1)) <= 2;
+                ++(close ? beside : away);
+            }
+            return std::make_pair(beside, away);
+        };
+        ++property.cases;
+        const auto with = run(true), without = run(false);
+        const bool waits = (given < 3 || grows) && claimed;
+        if (taken) {
+            if (waits ? with.second != 0 : with != without)
+                policyViolation(property, property.cases, "an Imp that reinforces a narrow room's wall was taken away");
+            workLeft += waits && without.second != 0;
+        } else {
+            if (without.first) policyViolation(property, property.cases, "an Imp was sent to a wall nobody waits for");
+            if (waits ? with.first == 0 : with.first != 0)
+                policyViolation(property, property.cases, waits ? "no Imp was sent to the wall of a narrow room" : "an Imp was sent to a narrow room that waits for none");
+            workCarried += with.first != 0;
+        }
+        property.fired += with != without;
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    void partCallScene(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::BattleStep, rng, arguments);
+        quietStubs();
+        arena.script.battleMutate = arena.script.creatureMutate = 0;
+        put<uint32_t>(arena.computer, 0, get<uint32_t>(arena.computer, 0) & ~0x80u);
+        put<uint16_t>(arena.player, 0xB43, 16);
+        put<uint16_t>(arena.player, 0xB45, 16);
+        for (uint8_t *creature : ownCreatures()) { // on the map
+            put<int32_t>(creature, 0x1A, get<int32_t>(creature, 0x1A) & 0x1FFFF);
+            put<int32_t>(creature, 0x1E, get<int32_t>(creature, 0x1E) & 0x1FFFF);
+        }
+        modelPush();
+        struct ImageGuard {
+            ~ImageGuard() { modelRestoreImage(); }
+        } imageGuard;
+        static Arena start, native;
+        std::memcpy(&start, &arena, sizeof(arena));
+        aao::recon::Use use;
+        use.battleStep = use.localStrength = true;
+        testMemory.reset();
+        testMemory.armyMemory = {};
+        const uint32_t expected = runFrom(start, Mode::BattleStep, arguments, use, "native policy");
+        std::memcpy(&native, &arena, sizeof(arena));
+        const bool cast = (get<uint32_t>(arena.computer, 0) & 0x80u) != 0;
+        ++property.cases;
+        use.memory = &testMemory;
+        use.forceBannerAll = true;
+        const auto run = [&](bool active, bool whole, unsigned radius) {
+            testMemory.reset();
+            testMemory.branchEvents.clear();
+            testMemory.armyMemory = {};
+            testMemory.armyMemory.phase = active ? aao::recon::Memory::ArmyOperation::Phase::Fighting : aao::recon::Memory::ArmyOperation::Phase::Idle;
+            testMemory.armyMemory.sized = true;
+            testMemory.armyMemory.whole = whole;
+            use.homeRadiusTiles = radius;
+            return runFrom(start, Mode::BattleStep, arguments, use, "a part of the army is out");
+        };
+        const uint32_t choice = rng.below(3);
+        const uint32_t same = run(choice != 0, choice == 1, choice == 2 ? 60 : 0);
+        if (same != expected || std::memcmp(&native, &arena, sizeof(arena)) != 0)
+            policyViolation(property, property.cases, "the battle step changed without a part of the army away from home");
+        workHomeCall += choice == 2 && cast;
+        run(true, false, 0);
+        if (get<uint32_t>(arena.computer, 0) & 0x80u) policyViolation(property, property.cases, "the battle step cast Call to Arms for a part of the army");
+        if (cast && testMemory.eventCount("CALL_TO_ARMS_NOT_FOR_A_PART") == 0)
+            policyViolation(property, property.cases, "the refused call was not recorded");
+        workNoCall += cast;
+        property.fired += cast;
+        // [defence] heart_defence_percent: nor while defenders are brought home for the Heart, with nobody out.
+        testMemory.reset();
+        testMemory.branchEvents.clear();
+        testMemory.armyMemory = {};
+        testMemory.developmentMemory = {};
+        testMemory.developmentMemory.homeDefence.active = true;
+        use.forceBannerAll = false;
+        use.heartDefencePercent = 100;
+        runFrom(start, Mode::BattleStep, arguments, use, "defenders are brought home");
+        if (get<uint32_t>(arena.computer, 0) & 0x80u)
+            policyViolation(property, property.cases, "the battle step cast Call to Arms during a defence of the Heart");
+        workDefenceNoCall += cast;
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.branchEvents.clear();
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    void narrowWorkProperty(PolicyProperty &property, Rng &rng) {
+        const uint32_t scene = rng.below(3);
+        if (scene == 0) narrowRouteScene(property, rng);
+        else if (scene == 1) narrowImpScene(property, rng);
+        else partCallScene(property, rng);
+    }
+
+    // [attack.force] on the field of army_by_hand: the attacked keeper's fighters stand in sight of the border, more of them
+    // far behind it, and mostly a trap. Computed here: the strength of both sides (threat of the type at its level by the
+    // share of its health), the whole defence, and the group.
+    //   - The army starts exactly when its strength has start_percent of what stands there and minimum_percent of the
+    //     expectation (what stands there and distant_percent of the others), or, after wait_limit_ticks without a better
+    //     share, minimum_percent of the expectation; never with less. Captives count on neither side; one of its own that
+    //     fights there already counts.
+    //   - An enemy in the keeper's own home is met at once by everybody, whatever the strengths and the hold of a retreat.
+    //   - The group is the strongest first until it has send_percent of the defence, everybody when it started below
+    //     start_percent. Nobody else is dropped, and no Call to Arms is cast for a part of the army.
+    //   - The attack begins when gather_percent of the group's strength stands at the front; a group that is not gathered by
+    //     the limit goes home when what is there has not start_percent.
+    //   - Later: a stronger defence brings more fighters at once; one that all who are left could not match at
+    //     minimum_percent ends the offensive, without a loss; an army that is ahead and makes progress goes on beyond the
+    //     hold of its call, and one that makes none ends with it.
+    uint64_t forceStrong = 0, forceWaited = 0, forceNever = 0, forceParts = 0, forceWhole = 0, forceNotGathered = 0,
+        forceRaised = 0, forceHopeless = 0, forceWentOn = 0, forceClockEnds = 0, forceNoCall = 0, forceCalled = 0, forceTraps = 0,
+        forcePartGathered = 0, forceAlone = 0, forceHeart = 0, forceHome = 0, forceHomeHeld = 0, forceNotHome = 0, forceCaptives = 0,
+        forceFighting = 0, forceLocal = 0, forceBreach = 0, forceCutOff = 0, forceDetour = 0, forceKeptOut = 0, forceKeptHome = 0, homeHard[6] = {};
+    uint64_t homeDanger = 0, homeTogether = 0, homeSeveral = 0, homeRegrouped = 0, homeNobody = 0, homeEnded = 0, homeLost = 0, homeLostInDanger = 0,
+        homeSafeRoom = 0, homeLeft = 0, homeFew = 0, homeLong = 0;
+    void sceneStrengths(Rng &rng) { // the level tables and every type's base threat and health
+        for (size_t offset = 0xE1; offset + 2 <= 0x3BB; offset += 2)
+            put<uint16_t>(reinterpret_cast<uint8_t *>(dk2::g_pObj6F2550), offset, uint16_t(100 + rng.below(300)));
+        for (int i = 0; i < modelDefinitions; ++i) {
+            put<uint16_t>(arena.definitions[i], 0x698, uint16_t(20 + rng.below(200)));
+            put<uint16_t>(arena.definitions[i], 0x692, uint16_t(100 + rng.below(900)));
+        }
+    }
+    uint32_t standingReference(const uint8_t *creature) {
+        const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+        const int64_t full = model::fullHealth(thing), health = std::min<int64_t>(get<int32_t>(creature, 0x40), full);
+        const int64_t threat = std::max<int64_t>(0, model::threatAtLevel(*model::definition(thing), model::level(thing)));
+        return full > 0 && health > 0 ? uint32_t(threat * health / full) : 0;
+    }
+    void attackForceProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::AttackManagement, rng, arguments);
+        quietStubs();
+        auto &script = arena.script;
+        script.attackMutate = script.creatureMutate = script.jobMutate = script.prisonMutate = script.retreatMutate = 0;
+        script.tallMap = false;
+        put<int32_t>(arena.world, 0x9DA + 0xC, mapWidth);
+        script.routeTestDensity = 255;
+        script.refuseDensity = 0;
+        script.actionCalls = 0;
+        script.actionLimit = 1000000;
+        uint8_t *const computer = arena.computer;
+        sceneTerrain();
+        sceneThreatTables();
+        sceneAlliances(true);
+        const auto foreign = roomsOf(arena.neutral);
+        const auto rooms = roomsOf(arena.player);
+        if (foreign.empty() || rooms.empty()) return;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x) sceneTile(x, y, 2, neutralId);
+        // The battle may be near the enemy Heart: then everybody goes.
+        // An enemy near the keeper's Heart. 1: open ground to it; 2: the enemy's own Heart is nearer; 3: a longer way than the
+        // radius; between them 4: a wall with a shut door, or earth; 5: rock with a way round; 6: rock; 7: water.
+        const int homeScene = rng.chance(60) ? (rng.chance(50) ? 1 : 1 + int(rng.below(7))) : 0;
+        const bool wades = rng.chance(50);
+        const int top = 6, border = 12, heartX = homeScene == 2 ? 20 : homeScene ? 30 : rng.chance(15) ? 24 : 27, heartY = homeScene && homeScene != 2 ? 15 : 11,
+            strip = 5;
+        for (int y = top; y <= top + 10; ++y)
+            for (int x = 2; x <= 30; ++x) sceneTile(x, y, 0, x <= border ? ownId : x <= border + strip ? neutralId : enemyId);
+        if (homeScene && homeScene != 2)
+            for (int y = top + 1; y <= top + 10; ++y) sceneTile(22, y, 2, neutralId); // a long way to the enemy's Heart
+        const bool earth = homeScene == 4 && rng.chance(50);
+        if (homeScene >= 4)
+            for (int y = top; y <= top + 10; ++y) {
+                const bool gap = (homeScene == 5 && y == top + 6) || (homeScene == 4 && !earth && y == top + 4);
+                if (!gap) sceneTile(8, y, homeScene == 7 ? 3 : earth ? 1 : 2, neutralId);
+            }
+        scenePlayers();
+        const unsigned number = arena.enemy[0x10FC] & 0xF;
+        put<uint32_t>(arena.playerList, 0xA, uint32_t(reinterpret_cast<uintptr_t>(arena.attacked)) + attackedPlayerSize - number * attackedPlayerSize);
+        const uint16_t attackedBit = uint16_t(1u << number);
+        for (uint8_t *room : foreign)
+            if (room[0x18] == 5) room[0x18] = 0x1F;
+        foreign[0][0x18] = 5;
+        foreign[0][0x9A] = 0;
+        put<uint16_t>(foreign[0], 0x27, uint16_t(heartX));
+        put<uint16_t>(foreign[0], 0x29, uint16_t(heartY));
+        put<uint16_t>(arena.attacked, 0x36, get<uint16_t>(foreign[0], 4));
+        put<uint16_t>(arena.enemy, 0xB43, uint16_t(heartX));
+        put<uint16_t>(arena.enemy, 0xB45, uint16_t(heartY));
+        for (uint8_t *room : rooms)
+            if (room[0x18] == 5 || room[0x18] == 2) room[0x18] = 0x1F;
+        rooms[0][0x18] = 5;
+        rooms[0][0x9A] = 0;
+        put<uint16_t>(arena.player, 0xB43, 4);
+        put<uint16_t>(arena.player, 0xB45, uint16_t(top + 1));
+        sceneStrengths(rng);
+        auto fighters = stableFighters(rng, 4, top + 3);
+        if (fighters.size() < 3) return;
+        // The enemy's fighters, in their keeper's list: the first in sight of the border, the others near it or far away.
+        std::vector<uint8_t *> foes;
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId && !modelWorker(creature)) foes.push_back(creature);
+        if (foes.empty()) return;
+        for (size_t i = foes.size(); i > 1; --i) std::swap(foes[i - 1], foes[rng.below(uint32_t(i))]);
+        if (!homeScene || rng.chance(30)) foes.resize(1 + rng.below(uint32_t(foes.size())));
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) == enemyId && std::find(foes.begin(), foes.end(), creature) == foes.end())
+                put<uint16_t>(creature, 0x28, neutralId);
+        const int enemyX = border + 2, enemyY = top + 2 + int(rng.below(homeScene ? 5 : 7));
+        for (size_t i = 0; i < foes.size(); ++i) {
+            uint8_t *const foe = foes[i];
+            put<uint32_t>(foe, 0x3E6, get<uint32_t>(foe, 0x3E6) & ~0x200000u);
+            put<uint16_t>(foe, 0x3CB, 0);
+            foe[0x403] = uint8_t(1 + rng.below(homeScene ? 2 : 8));
+            put<int32_t>(foe, 0x40, std::max(1, int(model::fullHealth(*reinterpret_cast<dk2::CCreature *>(foe))) * int(30 + rng.below(71)) / 100));
+            if (homeScene) { // who walks through water; the definitions are shared, so for all of them alike
+                uint8_t *const definition = get<uint8_t *>(foe, 0x370);
+                definition[0x686] = uint8_t((definition[0x686] & ~0x30u) | (wades ? 0x10u : 0u));
+            }
+            put<uint16_t>(foe, 0x10, i + 1 < foes.size() ? get<uint16_t>(foes[i + 1], 4) : uint16_t(0));
+            if (i == 0) moveToTile(foe, enemyX, enemyY);
+            else if (homeScene && !rng.chance(60)) moveToTile(foe, border + 2, top + int(rng.below(6)));
+            else if (homeScene) { // it stays at its own home, and is a strong one
+                moveToTile(foe, 30, top + int(rng.below(11)));
+                foe[0x403] = 10;
+                put<int32_t>(foe, 0x40, int(model::fullHealth(*reinterpret_cast<dk2::CCreature *>(foe))));
+            }
+            else if (rng.chance(50)) moveToTile(foe, border + 3 + int(rng.below(3)), top + int(rng.below(11)));
+            else moveToTile(foe, 30, top + int(rng.below(11)));
+            if (i && rng.chance(20)) put<uint16_t>(foe, 0x3CB, ownId), ++forceCaptives; // a prisoner is no defence
+        }
+        put<uint16_t>(arena.enemy, 6, get<uint16_t>(foes[0], 4));
+        for (uint8_t *creature : fighters)
+            put<int32_t>(creature, 0x40, std::max(1, int(model::fullHealth(*reinterpret_cast<dk2::CCreature *>(creature))) * int(50 + rng.below(51)) / 100));
+        if (homeScene == 4 && !earth) {
+            uint8_t *const door = makeDoor(8, top + 4, 200);
+            put<uint16_t>(door, 0x28, ownId);
+        }
+        uint32_t trapThreat = 0;
+        if (rng.chance(40)) {
+            trapThreat = 1 + rng.below(400);
+            setTrapKind(makeTrap(border + 4, enemyY, enemyId, 500, true, 3, false), testFearTrap, int16_t(trapThreat));
+        }
+        uint64_t local = trapThreat, distant = 0, strength = 0, fighting = 0;
+        for (const uint8_t *foe : foes)
+            if (!get<uint16_t>(foe, 0x3CB)) ((get<int32_t>(foe, 0x1A) >> 12) == 30 ? distant : local) += standingReference(foe);
+        if (!homeScene && fighters.size() > 4 && rng.chance(20)) { // one fights there already: it counts, and nobody carries it
+            uint8_t *const engaged = fighters.back();
+            fighters.pop_back();
+            put<int32_t>(engaged, 0x37A, 1); // in a battle, with an enemy
+            reinterpret_cast<dk2::CCreature *>(engaged)->attackingId = get<uint16_t>(foes[0], 4);
+            moveToTile(engaged, border - 1, enemyY);
+            fighting = standingReference(engaged);
+            ++forceFighting;
+        }
+        // [hard_strategy.exchanges] before_training: a creature an exchange waits for is no part of an offensive's group or
+        // strength; at home it counts like every other fighter. One case of four (no draw: the scenes stay); the scene's
+        // creatures have any byte as their type, the kept one gets a type of its own.
+        // The arena's creatures outlive the case, so every changed type is put back when the case ends.
+        uint8_t *keptOne = nullptr;
+        constexpr unsigned keptType = 63;
+        struct TypesBack {
+            std::vector<std::pair<dk2::CCreature *, unsigned>> were;
+            void set(dk2::CCreature &one, unsigned type) {
+                were.emplace_back(&one, unsigned(one.typeId));
+                one.typeId = decltype(one.typeId)(type);
+            }
+            ~TypesBack() {
+                for (auto it = were.rbegin(); it != were.rend(); ++it) it->first->typeId = decltype(it->first->typeId)(it->second);
+            }
+        } typesBack;
+        if (fighters.size() > 3 && property.cases % 4 == 3) {
+            keptOne = fighters.back();
+            if (!homeScene) fighters.pop_back();
+            for (uint8_t *creature : ownCreatures()) {
+                auto &one = *reinterpret_cast<dk2::CCreature *>(creature);
+                if (one.typeId == keptType) typesBack.set(one, keptType - 1);
+            }
+            typesBack.set(*reinterpret_cast<dk2::CCreature *>(keptOne), keptType);
+        }
+        std::vector<uint32_t> values;
+        for (const uint8_t *creature : fighters) values.push_back(standingReference(creature)), strength += values.back();
+        std::sort(values.rbegin(), values.rend());
+        if (!local || !strength) return;
+        const uint32_t part = rng.chance(50) ? 50 : rng.below(101);
+        const uint64_t defence = local + distant * part / 100;
+        const uint32_t percent = uint32_t(std::min<uint64_t>((strength + fighting) * 100 / defence, 100000));
+        const uint32_t there = uint32_t(std::min<uint64_t>((strength + fighting) * 100 / local, 100000));
+
+        aao::recon::Use use = reconstructedUse();
+        use.attackManagement = use.attackFront = use.callToArmsRemoval = true;
+        use.memory = &testMemory;
+        use.army = use.armyReinforce = use.armyWithoutCall = use.armyDropInSight = use.armyCastAtFront = true;
+        use.armyMinimumLevel = 1;
+        use.armyMinimumHealthPercent = 0;
+        use.armyMinimumFighters = 1 + rng.below(2);
+        use.armyReserveFighters = rng.below(3); // the group is what goes, whatever the reserve
+        use.armyMusterPercent = 100;
+        use.armyMusterLimitTicks = 300;
+        use.armyRedeployTicks = use.armyHandRedeployTicks = 100000;
+        use.armyFrontTiles = 8;
+        use.armyCallHoldTicks = 400;
+        use.armyReturn = false;
+        use.armyRetreat = true;
+        use.retreatAfterLosses = 50;
+        use.retreatHoldTicks = 300;
+        use.retreatLimitTicks = 100;
+        use.force = use.forceContinue = use.forceBannerAll = true;
+        if (keptOne) {
+            use.sacrifice = true;
+            use.hard.exchangesFirst = true;
+            use.hard.exchangeReserve = 200;
+            use.expelCheckTicks = 1000000;
+            use.sacrificeMaxLevel = 10;
+            use.templeExchange = uint64_t(1) << keptType;
+            use.templeMaximum[keptType] = 0;
+        }
+        use.homeRadiusTiles = 0; // an offensive, whatever lies between
+        const uint32_t kind = rng.below(4); // 0, 1: strong enough; 2: only after the wait; 3: never
+        use.forceDistant = part;
+        use.forceStart = kind < 2 || (kind == 3 && rng.chance(50)) ? 1 + rng.below(there + 1) : there + 1 + rng.below(100);
+        if (use.forceStart > there && kind < 2) use.forceStart = std::max(1u, there);
+        use.forceMinimum = kind == 3 ? percent + 1 : std::max(1u, percent - std::min(percent - (percent ? 1 : 0), rng.below(50)));
+        if (kind < 2) use.forceMinimum = std::min(use.forceMinimum, use.forceStart);
+        use.forceSend = use.forceStart + rng.below(100);
+        use.forceGather = 40 + rng.below(61);
+        use.forceWaitLimit = 100 + rng.below(400);
+        use.forceReassess = 15 + rng.below(30);
+        use.forceProgress = 60 + rng.below(100);
+        const bool strong = there >= use.forceStart && percent >= use.forceMinimum, may = percent >= use.forceMinimum;
+        forceLocal += strong && percent < use.forceStart;
+        // The group.
+        const uint64_t needed = defence * use.forceSend / 100;
+        size_t groupCount = 0;
+        uint64_t groupValue = 0;
+        for (const uint32_t value : values) {
+            if (strong && groupValue >= needed && groupCount >= use.armyMinimumFighters) break;
+            groupValue += value;
+            ++groupCount;
+        }
+
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.branchEvents.clear();
+        testMemory.routeMemory = {};
+        auto &army = testMemory.armyMemory;
+        using Phase = aao::recon::Memory::ArmyOperation::Phase;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(computer);
+        put<uint32_t>(computer, 0x4B2, (get<uint32_t>(computer, 0x4B2) & ~(0xFu << 19)) | 1u << 19);
+        computer[0x4D7] = 0;
+        put<uint32_t>(computer, 0x4B6, (get<uint32_t>(computer, 0x4B6) & ~0xC000000u) | 0x4000000u);
+        put<uint16_t>(computer, 0x4E9, 300);
+        computer[0x4EB] = computer[0x4ED] = 0;
+        computer[0x4EE] = uint8_t(10 + rng.below(60));
+        put<int32_t>(computer, 0x4EF, 0);
+        put<int32_t>(computer, 0x4F3, 0);
+        put<uint32_t>(computer, 0, get<uint32_t>(computer, 0) & ~(0x80u | 0x3C0000u));
+        put<uint16_t>(computer, 0x9B, attackedBit);
+        put<uint16_t>(arena.player, 0x138, 0);
+        put<uint32_t>(arena.player, 0x76, get<uint32_t>(arena.player, 0x76) & ~0x4u);
+        arena.player[0x1BF] = 0;
+        arena.player[0x1C0] = 8;
+        arena.spells[0][0] = 3;
+        put<int32_t>(arena.player, 0x6E, 1);
+        const bool spell = rng.chance(50);
+        put<int32_t>(arena.spells[0], 1, spell ? 3 : 2);
+        for (int i = 0; i < 12; ++i) {
+            std::memset(arena.spellData[i], 0, sizeof(arena.spellData[i]));
+            arena.spellData[i][0x75] = uint8_t(i + 1);
+            put<int32_t>(arena.spellData[i], 0x58, 1500);
+        }
+        put<uint32_t>(arena.world, 0x1604, uint32_t(reinterpret_cast<uintptr_t>(arena.spellData)));
+        put<int32_t>(arena.world, 0x160C, 12);
+        put<int32_t>(arena.player, 0x82, 1000000);
+        castTagForTest = 0x333;
+        boundsLimit = 0xFFFFFFFFu;
+        logActions = true;
+        ++property.cases;
+        ++property.fired;
+        forceTraps += trapThreat != 0;
+        if (keptOne) {
+            testMemory.developmentMemory.sacrifice.awaited = uint64_t(1) << keptType;
+            testMemory.developmentMemory.sacrifice.awaitedTick = 5000;
+        }
+        const auto inGroup = [&](const uint8_t *creature) {
+            for (unsigned i = 0; i < army.groupCount; ++i)
+                if (army.group[i].tag == get<uint16_t>(creature, 4)) return true;
+            return false;
+        };
+        const auto cast = [&] { return (get<uint32_t>(computer, 0) & 0x80u) != 0; };
+        uint32_t tick = 5000;
+        const uint32_t firstTick = tick;
+        const auto step = [&] {
+            put<uint32_t>(arena.clock, 4, tick);
+            trace.clear();
+            actionLog.clear();
+            aao::recon::manageAttack(keeper, 1, use);
+            aao::recon::commandArmy(keeper, 1, use);
+            for (uint8_t *creature : fighters)
+                if (get<uint32_t>(creature, 0x25E) == model::stateDropped && !inGroup(creature) && army.phase != Phase::Returning &&
+                    army.phase != Phase::Idle)
+                    policyViolation(property, property.cases, "a fighter outside the group was dropped at the front");
+            if (keptOne && !homeScene) {
+                if (inGroup(keptOne) || get<uint32_t>(keptOne, 0x25E) == model::stateDropped)
+                    policyViolation(property, property.cases, "a creature an exchange waits for was counted in or sent with an offensive");
+                forceKeptOut += army.groupCount != 0;
+            }
+            forceKeptHome += keptOne && homeScene && inGroup(keptOne);
+        };
+        const auto finish = [&] {
+            castTagForTest = 0;
+            logActions = false;
+            boundsLimit = 3000;
+            put<uint16_t>(arena.enemy, 6, 0);
+            testMemory.armyMemory = {};
+            testMemory.developmentMemory = {};
+            testMemory.branchEvents.clear();
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+        };
+        if (homeScene) {
+            const bool walks = homeScene == 1 || homeScene == 5 || (homeScene == 7 && wades); // the enemy can walk to the Heart
+            use.homeRadiusTiles = homeScene == 3 ? 5 : 20;
+            const bool near_ = homeScene == 1 && rng.chance(35); // the Heart lies a few steps from the enemy
+            if (near_) put<uint16_t>(arena.player, 0xB43, 9);
+            // A Lair beside the battle and a Treasury away from it, or neither.
+            const bool lairNear = !near_ && homeScene == 1 && rooms.size() > 2 && rng.chance(60);
+            if (lairNear) {
+                t24Room(rooms[1], 2, 10, top + 9, 2, 2);
+                t24Room(rooms[2], 1, 2, top + 9, 2, 2);
+            }
+            const bool failed = rng.chance(40);
+            uint32_t mine = there; // the own strength in percent of what stands there
+            if (failed && rng.chance(20)) { // two fighters are left
+                for (size_t k = 2; k < fighters.size(); ++k) put<uint32_t>(fighters[k], 0x3E6, get<uint32_t>(fighters[k], 0x3E6) | 0x200000u);
+                fighters.resize(2);
+                values = {standingReference(fighters[0]), standingReference(fighters[1])};
+                std::sort(values.rbegin(), values.rend());
+                mine = uint32_t(std::min<uint64_t>((uint64_t(values[0]) + values[1]) * 100 / local, 100000));
+                ++homeFew;
+            }
+            use.forceStart = 50 + rng.below(1000);
+            use.forceSend = 100 + rng.below(60);
+            use.forceMinimum = rng.chance(50) ? std::max(1u, mine - std::min(mine - (mine ? 1 : 0), rng.below(50))) : mine + 1 + rng.below(100);
+            use.retreatAfterLosses = 1 + rng.below(3);
+            use.armyReinforce = true;
+            // [hard_strategy.offence]: the fewest fighters and the share of a first stand, and the hold of a lost one (no
+            // draw: the scenes stay). 1: one fighter too few; 2: just enough; 3: a share just missed; 4: just met; 5: a hold
+            // longer than the retreat's.
+            const unsigned hardHome = unsigned(property.cases % 6);
+            if (hardHome == 1) use.hard.homeFighters = unsigned(fighters.size()) + 1;
+            if (hardHome == 2) use.hard.homeFighters = unsigned(fighters.size());
+            if (hardHome == 3) use.hard.homePercent = mine + 1;
+            if (hardHome == 4) use.hard.homePercent = std::max(1u, mine);
+            if (hardHome == 5) use.hard.homeHoldTicks = 500;
+            const uint32_t standHold = use.hard.homeHoldTicks ? use.hard.homeHoldTicks : use.retreatHoldTicks;
+            auto &development = testMemory.developmentMemory;
+            const bool held = rng.chance(40);
+            if (held) {
+                auto &recovery = development.recovery;
+                recovery = {};
+                recovery.active = true;
+                recovery.attacked = attackedBit;
+                recovery.tick = tick;
+                recovery.holdUntil = tick + 5000;
+                recovery.defence = 1000000;
+                recovery.enemyThen = 1;
+            }
+            if (failed) development.homeStand.failedUntil = tick + (hardHome == 5 ? 450 : 200); // 450: past the retreat's hold
+            // Some fighters cannot be carried for a while.
+            uint32_t busyState = 0;
+            while (at<uint8_t>(vaStateEntries + busyState * 25)[0x16] != 7 || busyState == model::stateDropped) ++busyState;
+            std::vector<uint8_t *> busy;
+            const bool some = fighters.size() > 2 && rng.chance(40); // three can be carried, the others only later
+            const uint32_t freeAt = tick + (some ? 200 : rng.below(260));
+            if (some) {
+                use.forceGather = 100;
+                use.forceSend = 2000;
+            }
+            for (uint8_t *creature : fighters)
+                if (some ? creature != fighters[0] && creature != fighters[1] && creature != fighters[2] : rng.chance(45)) busy.push_back(creature), put<uint32_t>(creature, 0x25E, busyState);
+            const auto isBusy = [&](const uint8_t *creature) { return std::find(busy.begin(), busy.end(), creature) != busy.end(); };
+            const auto wasSent = [&](const uint8_t *creature) {
+                for (const auto &sent : army.sent)
+                    if (sent.tag == get<uint16_t>(creature, 4)) return true;
+                return false;
+            };
+            const auto fallen = [&](const uint8_t *creature) { return (get<uint32_t>(creature, 0x3E6) & 0x200000u) != 0; };
+            // One tick, with the judgement of the hand: who can be dropped now, and was a drop due.
+            unsigned waveLeft = 0;
+            uint32_t waveAt = 0;
+            const auto homeStep = [&] {
+                landDropped();
+                const bool busyFreed = tick >= freeAt && !busy.empty();
+                if (busyFreed) {
+                    for (uint8_t *creature : busy) put<uint32_t>(creature, 0x25E, 0x88);
+                    busy.clear();
+                }
+                const bool idle = army.phase == Phase::Idle, mustering = army.phase == Phase::Mustering, was = army.home;
+                const uint32_t started = army.startTick, local_ = army.expectedLocal, wanted = army.groupValue;
+                const unsigned before = army.deployed + army.reinforced;
+                uint64_t can = 0, there_ = 0;
+                unsigned count = 0;
+                std::vector<const uint8_t *> open;
+                for (const uint8_t *creature : fighters) {
+                    if (fallen(creature)) continue;
+                    if (wasSent(creature)) there_ += standingReference(creature);
+                    else if (!isBusy(creature)) open.push_back(creature);
+                }
+                step();
+                if (!army.home || army.phase == Phase::Returning || army.phase == Phase::Idle || cast()) return;
+                for (const uint8_t *creature : open)
+                    if (inGroup(creature)) can += standingReference(creature), ++count;
+                const bool dropped = army.deployed + army.reinforced > before;
+                if (waveLeft && !count) waveLeft = 0;
+                if (!waveLeft && dropped) {
+                    const bool muster = mustering || idle;
+                    const uint64_t value = can + there_;
+                    const uint32_t since = muster ? (idle ? tick : started) : waveAt;
+                    const bool enough = muster ? value * 100 >= uint64_t(idle || !was ? army.groupValue : wanted) * use.forceGather
+                                               : value * 100 >= uint64_t(std::min(local_, army.expectedLocal)) * use.forceMinimum;
+                    if (!army.danger && !enough && !(count >= 3 && tick - since >= 60))
+                        policyViolation(property, property.cases, "a fighter was sent into the defence of home alone");
+                    ++(army.danger ? homeDanger : enough ? homeTogether : homeSeveral);
+                    waveLeft = count;
+                    waveAt = tick;
+                } else if (!dropped && !waveLeft && count && mustering && was && !army.danger && army.phase == Phase::Mustering &&
+                           can * 100 >= uint64_t(army.groupValue) * use.forceGather && !army.mustered) {
+                    policyViolation(property, property.cases, "a group that could go together was held back");
+                } else if (!dropped && count && was && army.frontline && army.danger && !waveLeft) {
+                    policyViolation(property, property.cases, "a fighter was held back from a Heart in danger");
+                } else if (!dropped && count && was && army.frontline && waveLeft && !busyFreed) {
+                    policyViolation(property, property.cases, "a wave stopped before its last fighter");
+                }
+                if (dropped && waveLeft) --waveLeft;
+            };
+            const bool outmatched = mine < use.forceMinimum;
+            for (int k = 0; k < 4 && army.phase == Phase::Idle; ++k, tick += 3) homeStep();
+            const char *const threat = walks ? "threat=reachable" : homeScene == 4 ? "threat=breach" : homeScene >= 6 ? "threat=cut_off" : "";
+            if (*threat ? testMemory.eventCount("HOME_THREAT", threat) == 0 : testMemory.eventCount("HOME_THREAT") != 0)
+                policyViolation(property, property.cases, "the enemy's way to the Heart was judged wrong");
+            if (!walks) {
+                if (army.home || (held && army.phase != Phase::Idle)) policyViolation(property, property.cases, "a fight away from home was taken for its defence");
+                ++(homeScene < 4 ? forceNotHome : homeScene == 4 ? forceBreach : forceCutOff);
+                finish();
+                return;
+            }
+            bool danger = false;
+            for (const auto &event : testMemory.branchEvents)
+                if (event.reason == "HOME_THREAT") {
+                    const int ex = int(t24Field(event.fields, "x")), ey = int(t24Field(event.fields, "y")), way = int(t24Field(event.fields, "way"));
+                    const int hx = near_ ? 9 : 4, hy = top + 1;
+                    if (homeScene == 1 && way != std::max(0, std::abs(ex - hx) - 2) + std::max(0, std::abs(ey - hy) - 2))
+                        policyViolation(property, property.cases, "the length of the way to the Heart is wrong");
+                    danger = way <= 4;
+                }
+            // A first stand of Hard: its fewest fighters and its share of what stands there, but not with the enemy at the
+            // Heart. Nothing is begun, and the attack response is not told that the battle is the army's.
+            if (!failed && !danger && (hardHome == 1 || hardHome == 3)) {
+                if (army.phase != Phase::Idle || army.home) policyViolation(property, property.cases, "a stand at home below Hard's fewest fighters or share was begun");
+                if (development.homeStand.tick) policyViolation(property, property.cases, "the attack response was kept from a battle the army does not take");
+                if (testMemory.eventCount("ARMY_WAITS", hardHome == 1 ? "cause=TOO_FEW_FIGHTERS" : "cause=HOME_OUTMATCHED") == 0)
+                    policyViolation(property, property.cases, "the wait of a stand at home was not recorded");
+                ++homeHard[hardHome];
+                finish();
+                return;
+            }
+            homeHard[hardHome] += !failed && !danger && (hardHome == 2 || hardHome == 4);
+            homeHard[0] += !failed && danger && (hardHome == 1 || hardHome == 3); // in danger whoever is there goes
+            // After a lost stand: the strength for the enemy there and three fighters, or a danger for the Heart.
+            const bool go = !failed || (fighters.size() >= 3 && (danger || !outmatched));
+            if (!go) {
+                if (army.phase != Phase::Idle || (!danger && !development.homeStand.tick))
+                    policyViolation(property, property.cases, "a lost stand was repeated without the strength for it");
+                const uint32_t until = development.homeStand.failedUntil;
+                for (; tick < until - 3; tick += 3) homeStep();
+                if (army.phase != Phase::Idle) policyViolation(property, property.cases, "a lost stand was repeated during its hold");
+                for (; tick < until + 40 && army.phase == Phase::Idle; tick += 3) homeStep();
+                // After the hold a stand is a first one again: Hard's fewest fighters and share hold for it.
+                const bool hardWaits = !danger && (hardHome == 1 || hardHome == 3);
+                if ((army.phase == Phase::Idle) != hardWaits)
+                    policyViolation(property, property.cases, hardWaits ? "a stand below Hard's fewest fighters or share followed the hold" : "nobody defended home after the hold");
+                ++homeRegrouped;
+                finish();
+                return;
+            }
+            // At once, by the strongest until they have send_percent of what stands there; in danger by everybody.
+            size_t most = 0;
+            uint64_t sum = 0;
+            for (const uint32_t value : values) {
+                if (!danger && sum >= local * use.forceSend / 100 && most >= use.armyMinimumFighters) break;
+                sum += value;
+                ++most;
+            }
+            if (!army.home || army.phase == Phase::Idle || army.danger != danger || army.groupCount != most || army.groupValue != sum) {
+                policyViolation(property, property.cases, "the defence of home waited for the strength of an offensive");
+                finish();
+                return;
+            }
+            if (danger ? development.homeStand.tick != 0 : development.homeStand.tick == 0)
+                policyViolation(property, property.cases, "the attack response is not told whose the battle is");
+            ++forceHome;
+            forceHomeHeld += held;
+            forceDetour += homeScene == 5;
+            const uint32_t begun = army.startTick;
+            const int engageX = army.engageX, engageY = army.engageY;
+            // The try ends 120 ticks after its begin when nobody can be dropped then. A group whose first fighter is dropped
+            // at that very look needs one look for each further fighter (one drop a look), one to call it gathered and one
+            // to begin the fight: 126 + 3 for each fighter, which for more than three is past the 135 ticks of a small one.
+            const uint32_t gatherEnd = begun + std::max<uint32_t>(135, 126 + 3 * army.groupCount);
+            for (; tick < gatherEnd && army.phase == Phase::Mustering; tick += 3) homeStep();
+            if (army.phase == Phase::Mustering) policyViolation(property, property.cases, "the gathering at home knew no end");
+            if (testMemory.eventCount("ARMY_NOT_GATHERED")) {
+                if (army.phase != Phase::Idle && army.phase != Phase::Returning) policyViolation(property, property.cases, "a stand nobody came to went on");
+                ++homeNobody;
+                finish();
+                return;
+            }
+            if (cast() || army.phase != Phase::Fighting) {
+                finish();
+                return;
+            }
+            for (int k = 0; k < 12; ++k, tick += 3) homeStep();
+            if (rng.chance(40)) { // the way shut behind them, or the enemies gone: what goes on is an offensive
+                if (rng.chance(50))
+                    for (int y = top; y <= top + 10; ++y) sceneTile(near_ ? 13 : 7, y, 2, neutralId);
+                else
+                    for (uint8_t *foe : foes) moveToTile(foe, 30, top);
+                testMemory.branchEvents.clear();
+                for (const uint32_t until = tick + 700; tick < until && !testMemory.eventCount("ARMY_RETURNS"); tick += 3) homeStep();
+                if (!testMemory.eventCount("ARMY_RETURNS")) policyViolation(property, property.cases, "the defence of a home without enemies went on");
+                ++homeEnded;
+                finish();
+                return;
+            }
+            if (rng.chance(25)) { // nobody falls: no clock ends the defence
+                testMemory.branchEvents.clear();
+                for (const uint32_t until = army.castTick + use.armyCallHoldTicks + 30; tick < until; tick += 3) homeStep();
+                if (testMemory.eventCount("ARMY_RETURNS")) policyViolation(property, property.cases, "the clock ended the defence of home");
+                ++homeLong;
+                finish();
+                return;
+            }
+            // Too strong an enemy, and losses.
+            setTrapKind(makeTrap(border + 3, enemyY, enemyId, 500, true, 3, false), testFearTrap, 30000);
+            const bool all = rng.chance(40);
+            unsigned fell = 0, alive = 0;
+            for (uint8_t *creature : fighters) {
+                if (!wasSent(creature)) continue;
+                if (get<uint32_t>(creature, 0x25E) == model::stateDropped) { // still in the air
+                    ++alive;
+                    continue;
+                }
+                if (all || fell < use.retreatAfterLosses) put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x200000u), ++fell;
+                else ++alive;
+            }
+            testMemory.branchEvents.clear();
+            const uint32_t lostAt = tick;
+            homeStep();
+            tick += 3;
+            const bool ends = fell && (alive == 0 || (fell >= use.retreatAfterLosses && !army.danger && !danger));
+            const bool ended = testMemory.eventCount("ARMY_RETREAT_STARTED") != 0;
+            if (ends != ended)
+                policyViolation(property, property.cases, ended ? "a stand was given up too soon" : "a lost stand went on");
+            if (ended) {
+                ++(danger ? homeLostInDanger : homeLost);
+                if (development.homeStand.failedUntil != lostAt + standHold) policyViolation(property, property.cases, "a lost stand was not remembered");
+                homeHard[5] += hardHome == 5;
+                for (int k = 0; k < 20; ++k, tick += 3) homeStep();
+                for (const uint8_t *creature : fighters) {
+                    if (fallen(creature)) continue;
+                    const int cx = get<int32_t>(creature, 0x1A) >> 12, cy = get<int32_t>(creature, 0x1E) >> 12;
+                    const bool beside = (cx - engageX) * (cx - engageX) + (cy - engageY) * (cy - engageY) <= 64;
+                    if (!danger && beside && wasSent(creature)) policyViolation(property, property.cases, "a survivor was left in a lost battle");
+                    if (lairNear && !danger && cx >= 2 && cx <= 3 && cy >= top + 9) ++homeSafeRoom;
+                }
+                if (!danger && army.phase != Phase::Idle) policyViolation(property, property.cases, "a lost stand was repeated at once");
+            }
+            finish();
+            return;
+        }
+        // The start.
+        for (; tick < firstTick + use.forceWaitLimit + 200 && army.phase == Phase::Idle; tick += 3) step();
+        const bool started = testMemory.eventCount("ARMY_GROUP_CHOSEN") != 0;
+        const uint32_t startedAt = started ? army.startTick - firstTick : 0;
+        if (started != may) {
+            policyViolation(property, property.cases, started ? "an army below the lowest share attacked" : "an army strong enough did not attack");
+            finish();
+            return;
+        }
+        if (!started) {
+            ++forceNever;
+            if (testMemory.eventCount("ARMY_WAITS", "cause=OUTMATCHED") == 0)
+                policyViolation(property, property.cases, "the wait of an outmatched army was not recorded");
+            finish();
+            return;
+        }
+        ++property.nativeOutcome;
+        if (strong ? startedAt > 3 : startedAt < use.forceWaitLimit || startedAt > use.forceWaitLimit + 36)
+            policyViolation(property, property.cases, "the army did not start at its time");
+        ++(strong ? forceStrong : forceWaited);
+        const int heartDx = int(army.engageX) - heartX, heartDy = int(army.engageY) - heartY;
+        if (heartDx * heartDx + heartDy * heartDy <= 12 * 12) {
+            groupCount = fighters.size(); // near the enemy Heart nobody stays at home
+            groupValue = strength;
+            forceHeart += strong;
+        }
+        if (army.groupCount != groupCount || army.groupValue != groupValue || army.expected != defence || army.whole != (groupCount == fighters.size()))
+            policyViolation(property, property.cases, "the group is not the strongest fighters the defence calls for");
+        ++(army.whole ? forceWhole : forceParts);
+        // Gathering. Now and then most of the group is knocked out on the way.
+        const bool broken = rng.chance(20) && groupCount > 1;
+        if (broken) {
+            unsigned left = 1;
+            for (uint8_t *creature : fighters)
+                if (inGroup(creature) && left != 0) left = 0;
+                else if (inGroup(creature)) put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | 0x200000u);
+        }
+        bool early = false;
+        const uint32_t gatherEnd = tick + use.armyMusterLimitTicks + 60;
+        for (; tick < gatherEnd && army.phase == Phase::Mustering; tick += 3) {
+            landDropped();
+            uint64_t there = 0;
+            for (uint8_t *creature : fighters)
+                if (inGroup(creature) && (get<int32_t>(creature, 0x1A) >> 12) > 5 && !(get<uint32_t>(creature, 0x3E6) & 0x200000u))
+                    there += standingReference(creature);
+            step();
+            if (army.phase == Phase::Fighting) {
+                uint64_t now = 0;
+                for (uint8_t *creature : fighters)
+                    if (inGroup(creature) && ((get<int32_t>(creature, 0x1A) >> 12) > 5 || get<uint32_t>(creature, 0x25E) == model::stateDropped))
+                        now += standingReference(creature);
+                early = now * 100 < groupValue * use.forceGather && there * 100 < groupValue * use.forceGather && !broken;
+            }
+        }
+        if (early) policyViolation(property, property.cases, "the attack began before the share of the group was gathered");
+        if (broken) {
+            uint64_t left = 0;
+            for (uint8_t *creature : fighters)
+                if (inGroup(creature) && !(get<uint32_t>(creature, 0x3E6) & 0x200000u)) left += standingReference(creature);
+            const bool home = testMemory.eventCount("ARMY_NOT_GATHERED") != 0;
+            if ((left * 100 < local * use.forceStart || left * 100 < defence * use.forceMinimum) && left * 100 < groupValue * use.forceGather && !home && army.phase != Phase::Idle &&
+                army.phase != Phase::Returning)
+                policyViolation(property, property.cases, "a group too weak and not gathered attacked");
+            forceNotGathered += home;
+            finish();
+            return;
+        }
+        if (army.phase != Phase::Fighting) {
+            policyViolation(property, property.cases, "a gathered group did not attack");
+            finish();
+            return;
+        }
+        forcePartGathered += use.forceGather < 90;
+        for (int i = 0; i < 5; ++i, tick += 3) { landDropped(); step(); }
+        if (!army.whole && (cast() || testMemory.eventCount("ARMY_CALL_JOINS"))) policyViolation(property, property.cases, "a Call to Arms was cast for a part of the army");
+        forceNoCall += !army.whole && spell;
+        forceCalled += army.whole && spell && cast();
+        for (int i = 0; i < 30 && army.phase == Phase::Fighting; ++i, tick += 3) { landDropped(); step(); } // the rest arrives
+        if (army.phase != Phase::Fighting) {
+            finish();
+            return;
+        }
+        const uint32_t scenario = rng.below(3);
+        testMemory.branchEvents.clear();
+        if (scenario == 0) { // the defence grows, the fighters at home could match it
+            // Now and then nobody can be brought, and the army stays all the same: everybody could still match the defence.
+            const bool alone = rng.chance(50);
+            uint64_t others = 0;
+            for (const uint8_t *foe : foes) others += standingReference(foe);
+            const uint64_t most = strength * 100 / (alone ? use.forceMinimum : std::max(use.forceStart, use.forceMinimum));
+            if (alone && most <= others + 1) {
+                finish();
+                return;
+            }
+            const uint32_t grown = uint32_t(std::min<uint64_t>(30000, alone ? most - others - 1 : most + 1));
+            use.armyReinforce = !alone;
+            army.progressTick = tick - 1000;
+            setTrapKind(makeTrap(border + 3, enemyY, enemyId, 500, true, 3, false), testFearTrap, int16_t(grown));
+            const unsigned before = army.groupCount;
+            const bool room = before < fighters.size() && !alone && grown < 30000; // a trap cannot be made stronger: then nobody need come
+            for (int i = 0; i < 25 && army.phase == Phase::Fighting; ++i, tick += 3) { landDropped(); step(); }
+            const bool raised = testMemory.eventCount("ARMY_GROUP_RAISED") != 0;
+            if (room && strength * 100 >= defence * use.forceMinimum && (!raised || army.groupCount <= before) && army.phase == Phase::Fighting)
+                policyViolation(property, property.cases, "a stronger defence brought no more fighters");
+            forceRaised += room && raised;
+            if (alone && grown < 30000 && testMemory.eventCount("ARMY_RETREAT_STARTED"))
+                policyViolation(property, property.cases, "an offensive was given up that the fighters at home could match");
+            forceAlone += alone;
+        } else if (scenario == 1) { // a defence nobody left could match
+            const uint64_t much = strength * 100 / use.forceMinimum + 100;
+            if (much < 30000) {
+                setTrapKind(makeTrap(border + 3, enemyY, enemyId, 500, true, 3, false), testFearTrap, int16_t(much));
+                army.progressTick = tick - 1000;
+                const uint32_t from = tick;
+                for (; tick < from + 4 * use.forceReassess + 60 && testMemory.eventCount("ARMY_RETREAT_STARTED") == 0; tick += 3) { landDropped(); step(); }
+                if (testMemory.eventCount("ARMY_RETREAT_STARTED") == 0)
+                    policyViolation(property, property.cases, "a hopeless offensive went on");
+                else if (tick - from < use.forceReassess)
+                    policyViolation(property, property.cases, "an offensive was given up at the first look");
+                ++forceHopeless;
+            }
+        } else { // ahead: with progress it outlasts the clock
+            for (size_t i = 1; i < foes.size(); ++i) put<uint32_t>(foes[i], 0x3E6, get<uint32_t>(foes[i], 0x3E6) | 0x200000u);
+            put<int32_t>(foes[0], 0x40, 1);
+            if (trapThreat) put<int32_t>(arena.objects[modelObjects - 2], 0x40, 0);
+            const uint32_t begun = army.castTick;
+            const uint32_t clock = begun + use.armyCallHoldTicks;
+            if (!cast()) {
+                bool ended = false;
+                for (; tick < clock + 150 && !ended; tick += 3) {
+                    army.foeLostValue += 1; // progress all the time
+                    landDropped();
+                    step();
+                    ended = army.phase != Phase::Fighting;
+                }
+                if (ended && testMemory.eventCount("ARMY_RETURNS", "cause=HAND_LIMIT"))
+                    policyViolation(property, property.cases, "an army that is ahead and makes progress was ended by the clock");
+                if (!ended) {
+                    ++forceWentOn;
+                    const uint32_t still = tick;
+                    for (; tick < still + use.forceProgress + 2 * use.forceReassess + 60 && army.phase == Phase::Fighting; tick += 3) { landDropped(); step(); }
+                    if (army.phase == Phase::Fighting && !cast()) policyViolation(property, property.cases, "an army without progress went on beyond its clock"); // a call that joined ends by its own test
+                    ++forceClockEnds;
+                }
+            }
+        }
+        finish();
+    }
+
+    // [creatures.imp_logistics] claim_objectives: a route to a Portal ends when its way is open; from then on the tile to
+    // claim next is served before all other work, until the Portal is the keeper's, somebody else's or nothing moves.
+    uint64_t claimBegun = 0, claimOther = 0, claimOwned = 0, claimLost = 0, claimStalled = 0, claimIdle = 0, claimWall = 0,
+        claimWork = 0, claimNear = 0, claimSides = 0, claimWay = 0, claimFar = 0, claimSlow = 0;
+    void objectiveClaimProperty(PolicyProperty &property, Rng &rng) {
+        using Objective = aao::recon::Memory::Objective;
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        arena.script.refuseDensity = 0;
+        const auto own = ownCreatures();
+        if (own.size() < 4) return;
+        uint8_t *const definition = get<uint8_t *>(own[0], 0x370);
+        definition[0x686] = uint8_t(definition[0x686] | model::definitionWorker);
+        std::vector<uint8_t *> imps;
+        for (uint8_t *creature : own)
+            if (modelWorker(creature)) imps.push_back(creature);
+        if (imps.size() < 2) return;
+
+        // The Portal in rock, an open way of some tiles from the keeper's field to it.
+        const int way = int(rng.below(6)), px = 21 + int(rng.below(5)), py = 8 + int(rng.below(14)), edge = px - 1 - way;
+        for (int y = 3; y <= 28; ++y)
+            for (int x = edge; x <= 28; ++x) sceneTile(x, y, 2, neutralId);
+        for (int x = edge; x < px; ++x) sceneTile(x, py, 0, neutralId);
+        for (int y = py - 1; y <= py + 1; ++y)
+            for (int x = px - 1; x <= px + 1; ++x) sceneTile(x, y, 0, neutralId);
+        const auto neutralRooms = roomsOf(arena.neutral);
+        if (neutralRooms.empty()) return;
+        t24Room(neutralRooms[0], 3, px - 1, py - 1, 3, 3);
+        put<uint16_t>(neutralRooms[0], 0x1D, neutralId);
+        for (int y = py - 1; y <= py + 1; ++y)
+            for (int x = px - 1; x <= px + 1; ++x) put<uint16_t>(element(x, y), 8, neutralId);
+        // Now and then the keeper's ground touches a second, longer way to the Portal: its end is not claimed next.
+        const bool second = way <= 1 && py >= 10 && rng.chance(60);
+        if (second) {
+            for (int y = py - 6; y < py - 1; ++y) sceneTile(px, y, 0, neutralId);
+            sceneTile(px, py - 7, 0, ownId);
+        }
+        for (uint8_t *creature : own) moveToTile(creature, 5, 5);
+        // Other work: a route in the slot that waits at earth on the other side of the field.
+        const int workX = 4 + int(rng.below(3)), workY = 25;
+        sceneTile(workX, workY, 1, neutralId);
+
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.impLogistics = true;
+        use.claimObjectives = rng.chance(92);
+        use.realCapacity = rng.chance(50);
+        use.expansion = true;
+        use.logisticsPerImpTicks = 30;
+        use.logisticsMinimumWalk = 3 + rng.below(6);
+        use.logisticsReinforcing = 1;
+        use.logisticsMoves = 1 + rng.below(3);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.branchEvents.clear();
+        uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        boundsLimit = 0xFFFFFFFFu;
+        const Objective kinds[] = {Objective::Portal, Objective::Portal, Objective::ManaVault, Objective::InfiniteGold};
+        testMemory.objectiveKindAnswer = kinds[rng.below(4)];
+        testMemory.objectiveRouteAnswer = true;
+        sceneKeeper(7, 4, px, py, px, py);
+        aao::recon::digRoute(keeper, 1, use);
+        testMemory.objectiveRouteAnswer = false;
+        ++property.cases;
+        const auto open = [&] {
+            for (const auto &claim : testMemory.developmentMemory.claims)
+                if (claim.active) return true;
+            return false;
+        };
+        const bool wanted = use.claimObjectives && testMemory.objectiveKindAnswer != Objective::InfiniteGold;
+        if (open() != wanted || testMemory.eventCount("CLAIM_STARTED") != (wanted ? 1u : 0u))
+            policyViolation(property, property.cases, "the claim of an objective whose way is open was not taken up, or another was");
+        testMemory.objectiveKindAnswer = Objective::ManaVault;
+        (wanted ? claimBegun : claimOther) += 1;
+        if (wanted) {
+            ++property.fired;
+            ++property.nativeOutcome;
+        }
+
+        const bool stalls = rng.chance(12), lost = !stalls && rng.chance(12);
+        const uint32_t pace = !stalls && rng.chance(30) ? 700 : 50; // slow, but a new tile each time: no stall
+        bool ended = !wanted;
+        for (int turn = 0; turn < 40 && !ended; ++turn) {
+            put<uint32_t>(arena.clock, 4, now += pace); // longer than an Imp just carried counts as on its way
+            // The tiles that may be claimed next: beside the keeper's open ground, nearest to the Portal's centre.
+            std::vector<int> depth(size_t(mapWidth) * mapHeight, -1);
+            std::vector<int> queue{py * mapWidth + px}, front;
+            depth[size_t(queue[0])] = 0;
+            for (size_t i = 0; i < queue.size(); ++i) {
+                const int x = queue[i] % mapWidth, y = queue[i] / mapWidth;
+                bool beside = false;
+                for (const auto &side : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+                    beside |= sceneOwner(x + side.first, y + side.second) == ownId && !(sceneFlags(x + side.first, y + side.second) & 1);
+                if (beside) {
+                    if (front.empty() || depth[size_t(queue[i])] <= depth[size_t(front[0])] + 2) front.push_back(queue[i]);
+                    continue;
+                }
+                for (const auto &side : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                    const int nx = x + side.first, ny = y + side.second;
+                    if (!inMap(nx, ny) || depth[size_t(ny * mapWidth + nx)] >= 0 || (sceneFlags(nx, ny) & 0x181) ||
+                        sceneOwner(nx, ny) == ownId)
+                        continue;
+                    depth[size_t(ny * mapWidth + nx)] = depth[size_t(queue[i])] + 1;
+                    queue.push_back(ny * mapWidth + nx);
+                }
+            }
+            if (front.empty()) {
+                policyViolation(property, property.cases, "the test's Portal has no way");
+                break;
+            }
+            claimSides += front.size() > 1;
+            claimFar += second;
+            claimSlow += pace > 50 && turn >= 2;
+            // The Imps: all idle, all at walls, or all digging the route's tile; now and then one idle beside the claim.
+            const uint32_t crew = rng.below(3);
+            const uint32_t job = crew == 0 ? 10 : crew == 1 ? 21 : 13;
+            for (uint8_t *creature : imps) {
+                makeLiftable(rng, creature);
+                put<uint32_t>(creature, 0x25E, job);
+                put<uint32_t>(creature, 0x24E + 0xDF, job);
+                creature[0x24E + 0x98] = job == 13 ? 1 : 9;
+                put<int32_t>(creature, 0x24E + 0x8C, workX);
+                put<int32_t>(creature, 0x24E + 0x90, workY);
+                put<int32_t>(creature, 0x37A, 0);
+                put<uint16_t>(creature, 0x3C5, 0);
+                put<int32_t>(creature, 0x3FB, 0);
+                moveToTile(creature, workX, workY - 1);
+            }
+            const int nearest = front[0];
+            const bool near_ = crew == 0 && rng.chance(20);
+            if (near_) moveToTile(imps[0], edge - 1 + (nearest % mapWidth - edge), nearest / mapWidth);
+            sceneKeeper(7, 6, workX, workY, workX, workY);
+            unsigned liftable = 0;
+            for (const uint8_t *creature : imps)
+                liftable += get<int32_t>(creature, 0x40) > 0 && mirrorCanBePicked(*reinterpret_cast<const dk2::CCreature *>(creature), ownId) &&
+                    !mirrorStateInSet(*reinterpret_cast<const dk2::CCreature *>(creature)) &&
+                    at<uint8_t>(vaStateEntries + job * 25)[0x16] != 7;
+            const bool any = crew == 1 ? liftable > 1 && imps.size() > 1 : liftable != 0;
+            testMemory.branchEvents.clear();
+            arena.player[0x1BF] = 0;
+            aao::recon::manageWorkforce(keeper, 2, use); // one Imp: the last unit is kept
+            const auto &events = testMemory.branchEvents;
+            const auto sent = std::find_if(events.begin(), events.end(), [](const auto &event) { return event.reason == "IMP_SENT"; });
+            if (sent != events.end()) {
+                const int tile = int(t24Field(sent->fields, "work_y")) * mapWidth + int(t24Field(sent->fields, "work_x"));
+                const bool objective = sent->fields.find("work=objective") != std::string::npos;
+                if (objective && std::find(front.begin(), front.end(), tile) == front.end())
+                    policyViolation(property, property.cases, "an Imp was sent to a tile of the way that cannot be claimed yet");
+                if (!objective && !(near_ && front.size() == 1))
+                    policyViolation(property, property.cases, "other work was served before the claim of the objective");
+                const char *const from = crew == 0 ? "taken_from=idle" : crew == 1 ? "taken_from=wall" : "taken_from=work";
+                if (objective && sent->fields.find(from) == std::string::npos)
+                    policyViolation(property, property.cases, "the claim took its Imp from elsewhere than the scene has them");
+                (crew == 0 ? claimIdle : crew == 1 ? claimWall : claimWork) += objective;
+            } else if (any && !near_) {
+                policyViolation(property, property.cases, "nobody was sent to the claim of the objective");
+            }
+            claimNear += near_ && (sent == events.end() || sent->fields.find("work=objective") == std::string::npos);
+            if (lost && turn == 3)
+                for (int y = py - 1; y <= py + 1; ++y)
+                    for (int x = px - 1; x <= px + 1; ++x) sceneTile(x, y, 0, enemyId);
+            else if (!stalls) { // the tile is claimed; one of a neutral room's gives the whole room
+                sceneTile(nearest % mapWidth, nearest / mapWidth, 0, ownId);
+                ++claimWay;
+                if (nearest % mapWidth >= px - 1)
+                    for (int y = py - 1; y <= py + 1; ++y)
+                        for (int x = px - 1; x <= px + 1; ++x) sceneTile(x, y, 0, ownId);
+            }
+            const uint16_t owner = sceneOwner(px, py);
+            if (owner != neutralId || (stalls && turn == 20)) {
+                testMemory.branchEvents.clear();
+                put<uint32_t>(arena.clock, 4, now += stalls ? 400 : 40);
+                aao::recon::manageWorkforce(keeper, 2, use);
+                const char *const how = owner == ownId ? "outcome=OWNED" : owner == neutralId ? "outcome=STALLED" : "outcome=LOST";
+                if (testMemory.eventCount("CLAIM_ENDED", how) != 1 || open())
+                    policyViolation(property, property.cases, "the claim of an objective did not end as it should");
+                (owner == ownId ? claimOwned : owner == neutralId ? claimStalled : claimLost) += 1;
+                ended = true;
+            } else if (!open()) {
+                policyViolation(property, property.cases, "the claim was given up while the objective is neutral");
+                break;
+            }
+        }
+        boundsLimit = 3000;
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [scheduler] prepare_room: the ground of the next room, from its choice to its use, on the real selection, site search
+    // and tile rules. The dig orders make tasks here, as in the game.
+    uint64_t groundPrepared = 0, groundPassages = 0, groundRefused = 0, groundPoor = 0, groundSuspended = 0, groundBack = 0,
+        groundReady = 0, groundUnpaid = 0, groundTaken = 0, groundBeside = 0, groundWaits = 0, groundStalled = 0,
+        groundOther = 0, groundLost = 0, groundAdopted = 0, groundGold = 0, groundNarrow = 0, groundNoLine = 0;
+    void preparedRoomProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        const RoomScene scene = roomScene(rng);
+        if (!scene.ok) return;
+        const auto &types = roomSceneTypes;
+        const int ownX = scene.ownX, ownY = scene.ownY;
+        if (rng.chance(50)) { // the dungeon is walled in but for one tile, and every plot needs a passage
+            const int gap = int(rng.below(4)), at = int(rng.below(5));
+            for (int i = -2; i <= 6; ++i)
+                for (const int ring : {-2, -1, 5, 6})
+                    for (const bool flip : {false, true}) {
+                        const int x = ownX + (flip ? ring : i), y = ownY + (flip ? i : ring);
+                        const bool side = flip ? (ring < 0 ? gap == 0 : gap == 1) : (ring < 0 ? gap == 2 : gap == 3);
+                        if (inMap(x, y) && element(x, y)[0xA] != 0) sceneTile(x, y, side && i == at ? 1 : 2, neutralId);
+                    }
+        }
+        if (rng.chance(30)) // gold in the ground around
+            for (int i = 0; i < 25; ++i) {
+                const int x = ownX - 6 + int(rng.below(17)), y = ownY - 6 + int(rng.below(17));
+                if (inMap(x, y) && element(x, y)[0xA] == 1) sceneTile(x, y, 6, neutralId);
+            }
+        for (const uint8_t type : types) arena.script.availability[type] = 3;
+
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.scheduler = use.parkRooms = use.impLogistics = use.prepareRoom = true;
+        use.goldFromWalls = rng.chance(50);
+        use.heartCentred = use.validatePlots = use.routePlanner = true;
+        use.plotStallTicks = 900;
+        use.extendedConnectionTiles = 1 + rng.below(12);
+        use.expansion = true;
+        use.freeRoomTiles = false;
+        use.initialTilesPercent = rng.chance(50) ? 100 : 20 + rng.below(80);
+        use.startTiles = rng.chance(30) ? 1 + rng.below(3) : 0;
+        use.prepareMinimumImps = 1 + rng.below(4);
+        use.preparePassageTiles = rng.below(13);
+        use.prepareWithinTicks = rng.below(1000);
+        static const uint8_t sizes[] = {9, 12, 16, 20, 25};
+        for (const uint8_t type : types) use.roomTargetArea[type] = sizes[rng.below(uint32_t(std::size(sizes)))];
+        use.narrowWorkshop = rng.chance(60); // [rooms.narrow]: then the ground of a Workshop is the first tiles of a line
+
+        const int routeX = 1, routeY = 1 + int(rng.below(3));
+        for (int i = 0; i < 6; ++i) sceneTile(routeX + i, routeY, 1, neutralId);
+        const bool free = rng.chance(40);
+        sceneKeeper(free ? 0 : 7, free ? 0 : 6, routeX, routeY, routeX + 5, routeY);
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        put<int32_t>(arena.computer, 4, 300);
+        keeper.defaultRoomSize = 25;
+        keeper.buildFlags &= ~0x3C;
+        keeper.openness = 0;
+        for (int i = 0; i < 16; ++i) arena.computer[0x4C6 + i] = 0;
+        std::vector<uint8_t> order(std::begin(types), std::end(types));
+        for (size_t i = order.size(); i > 1; --i) std::swap(order[i - 1], order[rng.below(uint32_t(i))]);
+        for (size_t i = 0; i < order.size(); ++i) arena.computer[0x4C6 + i] = order[i];
+        keeper.currentRoomToBuild = 0;
+        keeper.nextRoomToBuild = 3;
+        keeper.flags = (keeper.flags & ~0x30) | (rng.chance(70) ? 0x10 : 0);
+
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.shape = {};
+        testMemory.held = {};
+        testMemory.placements.clear();
+        testMemory.branchEvents.clear();
+        uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        auto &state = testMemory.developmentMemory;
+        state.known = true;
+        state.lastTick = now;
+        // The room under way, three by three, partly dug.
+        uint8_t building = order[0] == scene.standing ? order[1] : order[0];
+        const int underX = ownX + 5, underY = ownY + int(rng.below(3));
+        for (int y = underY; y < underY + 3; ++y)
+            for (int x = underX; x < underX + 3; ++x) sceneTile(x, y, rng.chance(50) ? 1 : 0, rng.chance(50) ? ownId : neutralId);
+        auto &under = state.parkedRoom;
+        under.room = {true, building, uint16_t(underX), uint16_t(underY), uint16_t(underX), uint16_t(underY), 1, 1, 1, 3, 3};
+        under.sinceTick = now;
+        const auto price = [&](unsigned type) { return uint32_t(get<uint16_t>(arena.roomData[type & 0x7F], 0x43F)); };
+        put<int32_t>(arena.player, 0x7E, rng.chance(75) ? 1000000 : int32_t(rng.below(9000)));
+        const uint32_t money = get<uint32_t>(arena.player, 0x7E);
+        state.income = {true, now - 100, rng.chance(50) ? 0 : rng.below(6000), 0};
+        state.capacity = {true, false, 0, use.prepareMinimumImps + rng.below(3), now, 0};
+        if (rng.chance(30)) state.capacity.places = rng.below(state.capacity.spare);
+        // One guard now and then.
+        const uint32_t guard = rng.chance(35) ? 1 + rng.below(9) : 0;
+        if (guard == 1) state.capacity.starved = true;
+        if (guard == 2) state.capacity.places = state.capacity.spare;
+        if (guard == 3) state.capacity.spare = use.prepareMinimumImps - 1;
+        if (guard == 4) state.capacity.tick = now - 1;
+        if (guard == 5) testMemory.armyMemory.phase = aao::recon::Memory::ArmyOperation::Phase::Mustering;
+        if (guard == 6) testMemory.routeMemory.breach.active = true;
+        if (guard == 7) state.claims[rng.below(4)].active = true;
+        if (guard == 8) state.prepare = {true, false, false, now - rng.below(120), 0};
+        if (guard == 9) under.room.held = false;
+
+        std::set<uint32_t> tasks;
+        digTasksForTest = &tasks;
+        RealPhases phases(use);
+        std::memcpy(&initial, &arena, sizeof(arena));
+        boundsLimit = 0xFFFFFFFFu;
+
+        // The next room as if the one under way stood.
+        const auto routeBefore = testMemory.routeMemory;
+        const auto stateBefore = state;
+        keeper.currentRoomToBuild = building;
+        keeper.flags &= ~0x10;
+        aao::recon::selectRoom(keeper, use);
+        const uint8_t next = keeper.nextRoomToBuild;
+        std::memcpy(&arena, &initial, sizeof(arena));
+        state = stateBefore;
+        testMemory.branchEvents.clear();
+        trace.clear();
+
+        ++property.cases;
+        const bool prepared = aao::recon::prepareRoom(keeper, use, phases);
+        const auto &ground = state.prepared;
+        std::memcpy(arena.computer + 0x4F7, initial.computer + 0x4F7, 4); // the untag clock every dig order sets
+        put<uint16_t>(arena.taskStack, 0x4650, get<uint16_t>(initial.taskStack, 0x4650));
+        const auto finish = [&] {
+            digTasksForTest = nullptr;
+            boundsLimit = 3000;
+            testMemory.reset();
+            testMemory.held = {};
+            testMemory.developmentMemory = {};
+            testMemory.routeMemory = {};
+            testMemory.armyMemory = {};
+            testMemory.placements.clear();
+            testMemory.branchEvents.clear();
+            arena.script.sceneWorld = 0;
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+        };
+        if (std::memcmp(initial.computer, arena.computer, sizeof(arena.computer)) != 0)
+            policyViolation(property, property.cases, "preparing ground changed the keeper's slots");
+        if (std::memcmp(&testMemory.routeMemory, &routeBefore, sizeof(routeBefore)) != 0)
+            policyViolation(property, property.cases, "preparing ground touched the running route");
+        if (get<uint32_t>(arena.player, 0x7E) != money) policyViolation(property, property.cases, "preparing ground cost gold");
+        if (prepared != ground.room.held) policyViolation(property, property.cases, "the answer and the memory differ");
+        if (guard && prepared) policyViolation(property, property.cases, "ground was prepared against a guard");
+        if (!prepared) {
+            if (!tasks.empty()) policyViolation(property, property.cases, "a try in vain gave a dig order");
+            auto after = state;
+            after.prepare = stateBefore.prepare;
+            groundNoLine += after.narrowSearch[0].none;
+            after.narrowSearch[0] = stateBefore.narrowSearch[0]; // that there is no line is kept
+            if (std::memcmp(&after, &stateBefore, sizeof(after)) != 0)
+                policyViolation(property, property.cases, "a try in vain changed the keeper's memory");
+            groundRefused += guard != 0;
+            groundPoor += testMemory.eventCount("GROUND_NOT_PREPARED", "why=GOLD ") != 0;
+            groundGold += testMemory.eventCount("GROUND_NOT_PREPARED", "why=GOLD_IN_GROUND") != 0;
+            return finish();
+        }
+        ++property.fired;
+        ++property.nativeOutcome;
+        ++groundPrepared;
+        groundPassages += ground.passage != 0;
+        if (ground.room.token != next) policyViolation(property, property.cases, "the ground is not for the next room of the order");
+        const bool narrow = use.narrowWorkshop && next == 10;
+        if (narrow) {
+            const auto &line = state.narrow[0];
+            ++groundNarrow;
+            if (line.type != 10 || !line.given || line.given > 3 || ground.room.extentX * ground.room.extentY != line.given ||
+                (ground.room.extentX != 1 && ground.room.extentY != 1))
+                policyViolation(property, property.cases, "the ground of a narrow Workshop is not the first tiles of its line");
+        } else if (state.narrow[0].type) {
+            policyViolation(property, property.cases, "the ground of another room left a line of a Workshop");
+        }
+        const uint32_t area = narrow ? 3 : use.roomTargetArea[next];
+        const uint32_t start = use.startTiles ? std::min(use.startTiles, area)
+            : use.initialTilesPercent >= 100 ? area : std::max(1u, (area * use.initialTilesPercent + 99) / 100);
+        const uint32_t needed = start * price(next);
+        unsigned missing = 0;
+        for (int y = underY; y < underY + 3; ++y)
+            for (int x = underX; x < underX + 3; ++x) missing += (get<uint16_t>(element(x, y), 2) & 0xFFF) == 0;
+        if (uint64_t(money) + uint64_t(stateBefore.income.perThousandTicks) * use.prepareWithinTicks / 1000 <
+            uint64_t(needed) + missing * price(building))
+            policyViolation(property, property.cases, "ground was prepared for a room that cannot be paid soon");
+        std::set<uint32_t> tiles, solid;
+        const auto position = [](int x, int y) { return uint32_t(y) << 16 | uint32_t(x); };
+        for (int y = ground.room.startY; y < ground.room.startY + ground.room.extentY; ++y)
+            for (int x = ground.room.startX; x < ground.room.startX + ground.room.extentX; ++x) {
+                const int realX = int8_t(ground.room.stepX) < 0 ? 2 * ground.room.startX - x : x;
+                const int realY = int8_t(ground.room.stepY) < 0 ? 2 * ground.room.startY - y : y;
+                tiles.insert(position(realX, realY));
+                if (realX >= underX && realX < underX + 3 && realY >= underY && realY < underY + 3)
+                    policyViolation(property, property.cases, "the prepared ground lies on the room under way");
+            }
+        const std::set<uint32_t> plot = tiles;
+        if (ground.passage > use.preparePassageTiles) policyViolation(property, property.cases, "the passage is longer than allowed");
+        for (unsigned i = 0; i < ground.passage; ++i) tiles.insert(position(ground.passageX[i], ground.passageY[i]));
+        for (const uint32_t tile : tiles) {
+            const int x = int(tile & 0xFFFF), y = int(tile >> 16);
+            const uint8_t kind = element(x, y)[0xA];
+            if (kind != 0 && kind != 1) policyViolation(property, property.cases, "the prepared ground holds a tile that is neither open nor earth");
+            if (kind == 1) solid.insert(tile);
+        }
+        if (tasks != solid) policyViolation(property, property.cases, "the dig orders are not the earth of the prepared ground");
+        { // The ground is joined to the dungeon: every tile is reached from the keeper's floor over the ground.
+            std::set<uint32_t> reached;
+            bool grew = true;
+            while (grew) {
+                grew = false;
+                for (const uint32_t tile : tiles) {
+                    if (reached.count(tile)) continue;
+                    const int x = int(tile & 0xFFFF), y = int(tile >> 16);
+                    bool beside = sceneOwner(x, y) == ownId && !(sceneFlags(x, y) & 1);
+                    for (const auto &side : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+                        const int nx = x + side.first, ny = y + side.second;
+                        beside |= inMap(nx, ny) && ((sceneOwner(nx, ny) == ownId && !(sceneFlags(nx, ny) & 1)) || reached.count(position(nx, ny)));
+                    }
+                    if (beside) reached.insert(tile), grew = true;
+                }
+            }
+            if (reached != tiles) policyViolation(property, property.cases, "the prepared ground is not joined to the dungeon");
+        }
+        const auto tick = [&](uint32_t ticks) {
+            put<uint32_t>(arena.clock, 4, now += ticks);
+            put<uint16_t>(arena.taskStack, 0x4650, 0x1F4);
+        };
+        const auto look = [&](uint32_t ticks) {
+            tick(ticks);
+            aao::recon::prepareRoom(keeper, use, phases);
+        };
+
+        // Other work has nobody: the marks are taken back, and come again when it has.
+        if (rng.chance(40) && !solid.empty()) {
+            const bool army = rng.chance(30);
+            if (army) testMemory.armyMemory.phase = aao::recon::Memory::ArmyOperation::Phase::Fighting;
+            else {
+                state.capacity.starved = true;
+                state.capacity.starvedTick = now;
+                look(20);
+                if (tasks != solid) policyViolation(property, property.cases, "the marks were taken back at once");
+            }
+            look(20);
+            if (!tasks.empty() || !ground.withdrawn) policyViolation(property, property.cases, "the marks stayed while other work has nobody");
+            ++groundSuspended;
+            state.capacity.starved = false;
+            testMemory.armyMemory = {};
+            look(20);
+            if (!tasks.empty()) policyViolation(property, property.cases, "the marks came back at once");
+            look(60);
+            if (tasks != solid || ground.withdrawn) policyViolation(property, property.cases, "the marks did not come back");
+            ++groundBack;
+        }
+        const uint32_t fate = rng.below(100);
+        if (fate < 10 && !solid.empty()) { // nobody comes
+            look(20);
+            look(800);
+            if (!ground.room.held) policyViolation(property, property.cases, "the ground was given up early");
+            look(150);
+            if (ground.room.held || !tasks.empty() || !testMemory.eventCount("GROUND_GIVEN_UP", "why=STALLED"))
+                policyViolation(property, property.cases, "ground nobody works at was not given up, or its marks stayed");
+            ++groundStalled;
+            return finish();
+        }
+        if (fate < 17) { // somebody else takes a tile of it
+            const uint32_t tile = *tiles.begin();
+            sceneTile(int(tile & 0xFFFF), int(tile >> 16), 0, enemyId);
+            look(20);
+            if (ground.room.held) policyViolation(property, property.cases, "ground a rival took was kept");
+            ++groundLost;
+            return finish();
+        }
+        // Dug and claimed, all but the passage at first in some cases.
+        const bool closed = ground.passage && element(ground.passageX[0], ground.passageY[0])[0xA] == 1 && rng.chance(60);
+        const auto claim = [&](uint32_t tile) {
+            sceneTile(int(tile & 0xFFFF), int(tile >> 16), 0, ownId);
+            tasks.erase(tile);
+        };
+        for (const uint32_t tile : tiles)
+            if (!closed || plot.count(tile)) claim(tile);
+        look(20);
+        if (!closed) {
+            if (!ground.ready || testMemory.eventCount("GROUND_READY") != 1)
+                policyViolation(property, property.cases, "ground that is dug and claimed is not ready");
+            ++groundReady;
+        }
+        // The room under way is finished.
+        t24Room(roomsOf(arena.player)[2], building, underX, underY, 3, 3);
+        state.parkedRoom = {};
+        const auto use_ = [&] { // as the slot's room planning, or beside the route in the slot
+            tick(20);
+            if (free) phases.plan(keeper);
+            else aao::recon::buildBesideSlot(keeper, 1, use);
+        };
+        if (closed) {
+            put<int32_t>(arena.player, 0x7E, 1000000);
+            use_();
+            if (!ground.room.held || state.parkedRoom.room.held || (free && phaseOf(get<uint32_t>(arena.computer, 0)) != 0))
+                policyViolation(property, property.cases, "a room was begun while the passage to its ground is closed");
+            ++groundWaits;
+            for (const uint32_t tile : tiles) claim(tile);
+            look(20);
+        }
+        if (fate < 27 && rng.chance(70)) { // the order has another room now, of another size
+            uint8_t other = 0;
+            for (const uint8_t type : types)
+                if (type != next && type != building && type != scene.standing && use.roomTargetArea[type] != area) other = type;
+            if (other) {
+                for (int i = 0; i < 16; ++i) arena.computer[0x4C6 + i] = i ? 0 : other;
+                keeper.flags &= ~0x10; // chosen anew
+                put<int32_t>(arena.player, 0x7E, 0); // nothing can be begun meanwhile
+                const auto ask = [&] {
+                    tick(130);
+                    const uint32_t flags = keeper.flags;
+                    aao::recon::buildBesideSlot(keeper, 1, use);
+                    keeper.flags = flags;
+                };
+                ask();
+                if (!ground.room.held) policyViolation(property, property.cases, "the ground was given up at the first other room");
+                ask();
+                ask();
+                if (ground.room.held || !testMemory.eventCount("GROUND_GIVEN_UP", "why=OTHER_ROOM"))
+                    policyViolation(property, property.cases, "ground no room of the order fits was kept");
+                ++groundOther;
+                return finish();
+            }
+        }
+        uint8_t token = next;
+        if (rng.chance(30)) { // another room of the same size may take it
+            for (const uint8_t type : types)
+                if (type != next && type != building && type != scene.standing && !narrow && (type != 10 || !use.narrowWorkshop)) {
+                    use.roomTargetArea[type] = uint8_t(area);
+                    token = type;
+                    break;
+                }
+            for (int i = 0; i < 16; ++i) arena.computer[0x4C6 + i] = i ? 0 : token;
+            keeper.flags &= ~0x10; // chosen anew
+        }
+        const uint32_t cost = start * price(token);
+        put<int32_t>(arena.player, 0x7E, int32_t(cost) - 1);
+        state.goldShort = {};
+        use_();
+        if (!ground.room.held || state.parkedRoom.room.held)
+            policyViolation(property, property.cases, "a room was begun that the keeper cannot pay");
+        if (state.goldShort.known != use.goldFromWalls || (use.goldFromWalls && state.goldShort.needed != cost))
+            policyViolation(property, property.cases, "the gold the next room lacks is not noted");
+        ++groundUnpaid;
+        // The slot goes back to where it was, with the gold in hand.
+        std::memcpy(arena.computer, initial.computer, 0xA0);
+        put<int32_t>(arena.player, 0x7E, int32_t(cost));
+        const auto was = ground;
+        use_();
+        const auto &room = state.parkedRoom.room;
+        if (ground.room.held || !room.held || room.token != token || room.startX != was.room.startX || room.startY != was.room.startY ||
+            room.extentX != was.room.extentX || room.extentY != was.room.extentY || room.stepX != was.room.stepX || room.stepY != was.room.stepY)
+            policyViolation(property, property.cases, "the next room did not take the ground prepared for it");
+        if (std::memcmp(initial.computer + 0x72, arena.computer + 0x72, 0x24) != 0 ||
+            phaseOf(get<uint32_t>(arena.computer, 0)) != (free ? 0u : 7u) || keeper.currentRoomToBuild != token ||
+            keeper.nextRoomToBuild != 3 || !(keeper.flags & 0x10))
+            policyViolation(property, property.cases, "the slot is not as before, or the build slots do not name the room");
+        (free ? groundTaken : groundBeside) += 1;
+        groundAdopted += token != next;
+        finish();
+    }
+
+    // A keeper whose missing rooms all wait for research: room planning takes the dig-only token 0xE5 and digs a plot ahead
+    // (004F93B0, 004FD23F). Round after round on the real planning, site search, plot dig and route, until the rooms open.
+    uint64_t pendingPlots = 0, pendingRoutes = 0, pendingNoSite = 0, pendingAgain = 0, pendingOpened = 0, pendingGem = 0, pendingDevice = 0,
+        pendingNative = 0, pendingMoved = 0;
+    void researchPendingProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        const RoomScene scene = roomScene(rng);
+        if (!scene.ok) return;
+        const auto &types = roomSceneTypes;
+        const bool gems = rng.chance(30), devices = rng.chance(30);
+        pendingGem += gems;
+        if (gems) // infinite gold in the ground around
+            for (int i = 0; i < 6; ++i) {
+                const int x = scene.ownX - 5 + int(rng.below(15)), y = scene.ownY - 5 + int(rng.below(15));
+                if (inMap(x, y) && element(x, y)[0xA] == 1) sceneTile(x, y, 7, neutralId);
+            }
+        // Each room waits for research, or is not on this map; one that stands is open.
+        for (const uint8_t type : types) arena.script.availability[type] = type == scene.standing ? 3 : rng.chance(75) ? 2 : 0;
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.heartCentred = rng.chance(85);
+        use.validatePlots = rng.chance(85);
+        use.routePlanner = true;
+        use.plotStallTicks = 900;
+        use.fullSizeSites = rng.chance(60);
+        use.extendedConnectionTiles = rng.chance(60) ? 1 + rng.below(8) : 0;
+        use.farConnectionTiles = rng.chance(40) ? 16 : 0;
+        use.clearDevices = rng.chance(50);
+        use.expansion = true;
+        use.storageRecovery = rng.chance(40);
+        use.neutralClaimTicks = rng.chance(50) ? 1200 : 0;
+        use.freeRoomTiles = rng.chance(50);
+        use.initialTilesPercent = rng.chance(50) ? 100 : 20 + rng.below(80);
+        use.startTiles = rng.chance(30) ? 1 + rng.below(3) : 0;
+        use.goldMarksByDemand = rng.chance(50);
+        use.scheduler = use.parkRooms = rng.chance(50);
+        use.loanAfterTicks = 30;
+        use.impLogistics = use.prepareRoom = use.parkRooms && rng.chance(50);
+        static const uint8_t sizes[] = {9, 12, 16, 20, 25};
+        for (const uint8_t type : types) use.roomTargetArea[type] = sizes[rng.below(uint32_t(std::size(sizes)))];
+        sceneKeeper(0, 0, 1, 1, 1, 1);
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        keeper.defaultRoomSize = sizes[rng.below(uint32_t(std::size(sizes)))];
+        keeper.buildFlags &= ~0x3C;
+        keeper.openness = 0;
+        for (int i = 0; i < 16; ++i) arena.computer[0x4C6 + i] = i < int(std::size(types)) ? types[i] : 0;
+        keeper.currentRoomToBuild = 0;
+        keeper.nextRoomToBuild = 3;
+        keeper.flags = (keeper.flags & ~0x30) | (rng.chance(60) ? 0x10 : 0);
+        put<int32_t>(arena.player, 0x7E, 1000000);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.shape = {};
+        testMemory.held = {};
+        testMemory.placements.clear();
+        testMemory.branchEvents.clear();
+        uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        testMemory.developmentMemory.known = true;
+        testMemory.developmentMemory.lastTick = now;
+        std::set<uint32_t> tasks;
+        digTasksForTest = &tasks;
+        boundsLimit = 0xFFFFFFFFu;
+        RealPhases phases(use);
+        const auto phase = [&] { return phaseOf(get<uint32_t>(arena.computer, 0)); };
+        ++property.cases;
+        const auto bad = [&](const char *what) { policyViolation(property, property.cases, what); };
+        // The Imps dig and claim what is marked. Returns how much solid ground they opened.
+        const auto work = [&] {
+            unsigned opened = 0;
+            for (const uint32_t tile : tasks) {
+                const int x = int(tile & 0xFFFF), y = int(tile >> 16);
+                if (!inMap(x, y) || element(x, y)[0xA] == 2) continue;
+                opened += element(x, y)[0xA] == 1 || element(x, y)[0xA] == 6;
+                sceneTile(x, y, 0, ownId);
+            }
+            tasks.clear();
+            return opened;
+        };
+        int plotX = -1, plotY = -1, deviceX = -1, deviceY = -1;
+        unsigned plots = 0, moved = 0;
+        for (int round = 0; round < 8; ++round) {
+            put<uint32_t>(arena.clock, 4, now += 50);
+            for (int call = 0; call < 3 && phase() == 0 && keeper.currentRoomToBuild != 0xE5; ++call) phases.plan(keeper);
+            if (keeper.currentRoomToBuild != 0xE5) { // nothing is open to research
+                if (phase() != 0) bad("a room the keeper may not build was planned");
+                break;
+            }
+            if (phase() == 1) phases.site(keeper);
+            if (phase() == 1) { // the native site phase asks once a tick
+                for (int i = 0; i < 60 && phase() == 1; ++i) phases.site(keeper);
+            }
+            if (phase() == 0) {
+                ++pendingNoSite;
+                keeper.currentRoomToBuild = 0;
+                break;
+            }
+            for (int step = 0; step < 200 && (phase() == 2 || phase() == 7); ++step) {
+                if (phase() == 7) {
+                    pendingRoutes += step == 1;
+                    aao::recon::digRoute(keeper, 8, use);
+                    if (phase() == 7) work();
+                } else phases.mark(keeper);
+            }
+            if (phase() == 3) bad("a plot that waits for research was given to the tile build");
+            if (phase() != 0) break; // a passage the scene does not let through
+            const int width = int8_t(keeper.maxX), height = int8_t(keeper.maxY);
+            const int x0 = int(keeper.digRoomAtX) - (int8_t(keeper.digDX) < 0 ? width - 1 : 0);
+            const int y0 = int(keeper.digRoomAtY) - (int8_t(keeper.digDY) < 0 ? height - 1 : 0);
+            if (use.heartCentred && use.validatePlots) // the native site search judges its plots by itself
+                for (int y = y0; y < y0 + height; ++y)
+                    for (int x = x0; x < x0 + width; ++x) {
+                        const uint8_t terrain = inMap(x, y) ? element(x, y)[0xA] : uint8_t(2);
+                        if (terrain == 2 || terrain == 3 || terrain == 4 || (inMap(x, y) && (get<uint16_t>(element(x, y), 2) & 0xFFF)))
+                            bad("the plot dug ahead holds a tile no room can stand on");
+                        if (x == deviceX && y == deviceY && !use.clearDevices) bad("the plot dug ahead holds a trap that is not sold");
+                        if (use.extendedConnectionTiles || use.farConnectionTiles) continue; // their last choice may
+                        for (const auto &side : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+                            if (inMap(x + side.first, y + side.second) && element(x + side.first, y + side.second)[0xA] == 7)
+                                bad("the plot dug ahead covers a side of infinite gold");
+                    }
+            const unsigned opened = work();
+            if (use.heartCentred && use.validatePlots && plots && deviceX < 0) {
+                pendingAgain += x0 == plotX && y0 == plotY && opened == 0;
+                // A passage just dug may open a site nearer to the Heart; then it settles.
+                moved += opened != 0;
+                if (opened && round >= 6) bad("plot after plot was dug for rooms that stay closed");
+            }
+            plotX = x0;
+            plotY = y0;
+            ++plots;
+            ++pendingPlots;
+            if (devices && plots == 1) { // a trap of the keeper on the ground that was dug
+                deviceX = x0 + int(rng.below(uint32_t(width)));
+                deviceY = y0 + int(rng.below(uint32_t(height)));
+                put<uint16_t>(makeDoor(deviceX, deviceY, 100), 0x28, ownId);
+                ++pendingDevice;
+            }
+            pendingNative += !use.heartCentred;
+            keeper.currentRoomToBuild = 0;
+        }
+        if (get<uint32_t>(arena.player, 0x7E) != 1000000) bad("a plot dug ahead cost gold");
+        // The research is done: the next plan is a room.
+        if (plots && phase() == 0) {
+            for (const uint8_t type : types)
+                if (arena.script.availability[type] == 2) arena.script.availability[type] = 3;
+            put<uint32_t>(arena.clock, 4, now += 50);
+            keeper.currentRoomToBuild = 0;
+            for (int call = 0; call < 3 && phase() == 0; ++call) phases.plan(keeper);
+            const uint8_t token = keeper.currentRoomToBuild;
+            if (phase() != 0 && std::find(std::begin(types), std::end(types), uint8_t(token & 0x7F)) == std::end(types))
+                bad("after the research something else than a room was planned");
+            pendingOpened += phase() == 1;
+        }
+        pendingMoved += moved != 0;
+        property.fired += plots != 0;
+        ++property.nativeOutcome;
+        digTasksForTest = nullptr;
+        boundsLimit = 3000;
+        testMemory.reset();
+        testMemory.held = {};
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [economy] route_width: beside the path of a planned route earth is marked too, while three Imps are spare.
+    uint64_t widthMarks = 0, widthBoth = 0, widthFew = 0, widthOff = 0, widthBlocked = 0;
+    void routeWidthProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        const auto own = ownCreatures();
+        if (own.size() < 4) return;
+        uint8_t *const definition = get<uint8_t *>(own[0], 0x370);
+        definition[0x686] = uint8_t(definition[0x686] | model::definitionWorker);
+        unsigned spare = 0;
+        const bool lazy = rng.chance(60);
+        for (uint8_t *creature : own) {
+            const uint32_t doing = lazy || rng.chance(40) ? (rng.chance(50) ? 10 : 21) : 13;
+            put<uint32_t>(creature, 0x25E, doing);
+            put<uint32_t>(creature, 0x24E + 0xDF, doing);
+            spare += modelWorker(creature) && get<int32_t>(creature, 0x40) > 0 && doing != 13;
+        }
+        const int edge = 10 + int(rng.below(4)), fromY = 10 + int(rng.below(8)), toX = 22 + int(rng.below(5)), toY = 6 + int(rng.below(18));
+        for (int y = 3; y <= 28; ++y)
+            for (int x = edge; x <= 28; ++x) {
+                const uint32_t pick = rng.below(100);
+                sceneTile(x, y, pick < 80 ? 1 : pick < 86 ? 2 : pick < 92 ? 6 : pick < 95 ? 0 : 1, pick >= 95 ? enemyId : neutralId);
+            }
+        sceneTile(toX, toY, 1, neutralId);
+        sceneKeeper(7, 6, edge - 1, fromY, toX, toY);
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.routePlanner = true;
+        use.routeWidth = 1 + rng.below(3);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        std::set<uint32_t> tasks;
+        digTasksForTest = &tasks;
+        boundsLimit = 0xFFFFFFFFu;
+        ++property.cases;
+        for (int call = 0; call < 40 && phaseOf(get<uint32_t>(arena.computer, 0)) == 7; ++call) {
+            // One pass a call: at a solid tile the cursor stays and the tile is marked, else it goes on.
+            const int x = get<uint16_t>(arena.computer, 0x76), y = get<uint16_t>(arena.computer, 0x78);
+            aao::recon::digRoute(keeper, 1, use);
+            const auto &plan = testMemory.routeMemory.plan;
+            std::set<uint32_t> expected;
+            if (plan.valid && element(x, y)[0xA] != 0 && get<uint16_t>(arena.computer, 0x76) == x && get<uint16_t>(arena.computer, 0x78) == y) {
+                expected.insert(uint32_t(y) << 16 | uint32_t(x));
+                if (plan.index + 1u < plan.length) {
+                    const int dx = int(plan.x[plan.index + 1]) - x, dy = int(plan.y[plan.index + 1]) - y;
+                    unsigned marked = 0;
+                    for (unsigned side = 0; side + 1 < use.routeWidth; ++side) {
+                        const int nx = side ? x - dy : x + dy, ny = side ? y + dx : y - dx;
+                        const bool earth = element(nx, ny)[0xA] == 1 && sceneOwner(nx, ny) == neutralId;
+                        widthBlocked += !earth;
+                        if (!earth || spare < 3) continue;
+                        marked += expected.insert(uint32_t(ny) << 16 | uint32_t(nx)).second;
+                    }
+                    widthMarks += marked != 0;
+                    widthBoth += marked == 2;
+                    widthFew += use.routeWidth > 1 && spare < 3;
+                    widthOff += use.routeWidth == 1;
+                }
+            }
+            if (tasks != expected) {
+                policyViolation(property, property.cases, "a route of this width marked other tiles");
+                break;
+            }
+            for (const uint32_t tile : tasks) sceneTile(int(tile & 0xFFFF), int(tile >> 16), 0, ownId); // dug and claimed
+            tasks.clear();
+        }
+        property.fired += use.routeWidth > 1;
+        ++property.nativeOutcome;
+        digTasksForTest = nullptr;
+        boundsLimit = 3000;
+        testMemory.developmentMemory = {};
+        testMemory.routeMemory = {};
+        *at<uint16_t>(vaGoodPlayerId) = 0;
+    }
+
+    // [hard_strategy.imps] route_imps, portal_route_imps, route_takes_miners: a route holds the task slot and waits at its
+    // tile while the Imps dig a mark far away; nobody is idle or at a wall. Without the entries nobody is sent. With a
+    // number, Imps are taken from the mark until so many work at the route (at its tile or within three tiles of it), and
+    // no more: never one of the route's own, never the one that claims the army's ground, a miner only with
+    // route_takes_miners. A route to a neutral Portal has portal_route_imps. Against a count written here.
+    uint64_t routeCrewSent = 0, routeCrewOff = 0, routeCrewFull = 0, routeCrewPortal = 0, routeCrewMiner = 0, routeCrewMinerKept = 0,
+        routeCrewOwn = 0, routeCrewArmy = 0, routeCrewFew = 0, routeCrewFrontEmpty = 0;
+    void routeImpsProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        arena.script.refuseDensity = 0;
+        const auto own = ownCreatures();
+        if (own.size() < 5) return;
+        uint8_t *const definition = get<uint8_t *>(own[0], 0x370);
+        definition[0x686] = uint8_t(definition[0x686] | model::definitionWorker);
+        std::vector<uint8_t *> imps;
+        for (uint8_t *creature : own)
+            if (modelWorker(creature)) imps.push_back(creature);
+        if (imps.size() < 3) return;
+        const int workX = 10 + int(rng.below(4)), workY = 10 + int(rng.below(4));
+        const int markX = workX + 9, markY = workY + int(rng.below(3));
+        const int frontX = workX, frontY = workY + 12;
+        const int targetX = workX + 4, targetY = workY;
+        sceneTile(workX, workY, 1, neutralId); // the route's tile: earth, the keeper's floor on every side
+        sceneTile(markX, markY, 1, neutralId); // the mark
+        const bool frontCase = rng.chance(40), farCase = rng.chance(40), minerCase = rng.chance(50), portal = rng.chance(45);
+        if (frontCase) sceneTile(frontX, frontY, 0, neutralId); // ground to claim for the army
+        const auto neutralRooms = roomsOf(arena.neutral);
+        for (uint8_t *room : neutralRooms) room[0x18] = 0x1F;
+        const bool portalThere = portal && !neutralRooms.empty();
+        if (portalThere) {
+            uint8_t *const room = neutralRooms[0];
+            room[0x18] = 3;
+            room[0x9A] = 0;
+            put<uint16_t>(room, 0x1D, neutralId);
+            put<uint32_t>(room, 0x27, uint32_t(targetY) << 16 | uint32_t(targetX));
+        }
+        sceneKeeper(7, 4, workX, workY, targetX, targetY);
+        put<uint8_t>(arena.computer, 0x8F, 1);
+        put<uint8_t>(arena.computer, 0x90, 1);
+        put<uint8_t>(arena.computer, 0x92, 1);
+        put<uint8_t>(arena.computer, 0x93, 1);
+        uint8_t *const stack = arena.taskStack;
+        for (uint32_t index = 1; index < 500; ++index) stack[index * 0x24 + 0x23] = 0;
+        uint8_t *const task = stack + 0x24; // the mark, in task list 1
+        std::memset(task, 0, 0x24);
+        put<uint16_t>(task, 0, uint16_t(markX));
+        put<uint16_t>(task, 2, uint16_t(markY));
+        put<uint16_t>(task, 0x21, 1);
+        task[0x23] = 1;
+        put<uint16_t>(stack, 0x4656 + 2, 1);
+        put<uint16_t>(stack, 0x4678 + 2, 1);
+        put<uint16_t>(stack, 0x4656 + 4, 0);
+        put<uint16_t>(stack, 0x4678 + 4, 0);
+
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.impLogistics = true;
+        use.logisticsPerImpTicks = 60;
+        use.logisticsMinimumWalk = 4;
+        use.logisticsReinforcing = 0;
+        use.logisticsMoves = 8;
+        use.realCapacity = false;
+        use.armyDropInSight = true;
+        use.hard.routeImps = rng.below(5);
+        use.hard.portalRouteImps = rng.chance(50) ? 1 + rng.below(4) : 0;
+        use.hard.routeTakesMiners = rng.chance(50);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+        const uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        if (frontCase) {
+            auto &claim = testMemory.developmentMemory.frontClaim;
+            claim.wanted = true;
+            claim.x = uint16_t(frontX);
+            claim.y = uint16_t(frontY);
+            claim.tick = now - rng.below(300);
+        }
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) != ownId) moveToTile(creature, 1, 1);
+
+        // The Imps: some at the route's tile, one with a job two tiles ahead of it who stands far away, the one of the
+        // army's ground, a miner, the others at the mark.
+        const unsigned crew = rng.below(3);
+        // The ground of the army now and then has no Imp: it waits, and still nobody is taken from other work for it (the
+        // crew is the route's alone).
+        const bool frontEmpty = frontCase && rng.chance(50);
+        unsigned placed = 0, givers = 0, diggers = 0;
+        bool aheadImp = false, front = false, miner = false, minerFree = false;
+        std::set<uint16_t> giverTags;
+        const auto works = [&](uint8_t *creature, uint32_t job, int jobX, int jobY, int x, int y) {
+            makeLiftable(rng, creature);
+            if (get<int32_t>(creature, 0x40) <= 0) put<int32_t>(creature, 0x40, 50);
+            put<uint32_t>(creature, 0x25E, job);
+            put<uint32_t>(creature, 0x24E + 0xDF, job);
+            creature[0x24E + 0x98] = job == 13 ? 1 : job == 15 ? 3 : 2;
+            put<int32_t>(creature, 0x24E + 0x8C, jobX);
+            put<int32_t>(creature, 0x24E + 0x90, jobY);
+            put<int32_t>(creature, 0x37A, 0);
+            put<uint16_t>(creature, 0x3C5, 0);
+            put<int32_t>(creature, 0x3FB, 0);
+            moveToTile(creature, x, y);
+            const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+            return !mirrorStateInSet(thing) && at<uint8_t>(vaStateEntries + job * 25)[0x16] != 7 && mirrorCanBePicked(thing, ownId);
+        };
+        for (uint8_t *creature : imps) {
+            if (placed < crew) {
+                works(creature, 13, workX, workY, workX - 1, workY);
+                ++placed;
+            } else if (farCase && !aheadImp) {
+                works(creature, 13, workX + 2, workY, 27, 27);
+                aheadImp = true;
+            } else if (frontCase && !frontEmpty && !front) {
+                works(creature, 15, frontX, frontY, frontX + 1, frontY);
+                front = true;
+            } else if (minerCase && !miner) {
+                minerFree = works(creature, 26, 5, 27, markX, markY + 4);
+                miner = true;
+                if (minerFree && use.hard.routeTakesMiners) giverTags.insert(get<uint16_t>(creature, 4));
+            } else {
+                const bool free = works(creature, 13, markX, markY, markX + 1, markY);
+                diggers += free;
+                if (free) giverTags.insert(get<uint16_t>(creature, 4));
+            }
+        }
+        givers = unsigned(giverTags.size());
+        const unsigned wanted = portalThere && use.hard.portalRouteImps ? use.hard.portalRouteImps : use.hard.routeImps;
+        const unsigned crewNow = placed + unsigned(aheadImp);
+        const unsigned need = wanted > crewNow ? wanted - crewNow : 0;
+        const unsigned expected = std::min(need, givers);
+
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        boundsLimit = 0xFFFFFFFFu;
+        trace.clear();
+        aao::recon::manageWorkforce(keeper, 12, use);
+        boundsLimit = 3000;
+        ++property.cases;
+        unsigned sent = 0, elsewhere = 0;
+        bool wrong = false;
+        for (const auto &event : testMemory.branchEvents) {
+            if (event.reason != "IMP_SENT") continue;
+            if (event.fields.find(" work=route ") == std::string::npos) {
+                ++elsewhere;
+                continue;
+            }
+            sent += t24Field(event.fields, "dropped") == 1;
+            wrong = wrong || !giverTags.count(uint16_t(t24Field(event.fields, "imp"))) ||
+                event.fields.find("taken_from=work ") == std::string::npos;
+        }
+        if (sent != expected)
+            policyViolation(property, property.cases, wanted ? "the Imps sent to the route are not the number its crew lacks"
+                                                             : "an Imp was taken from its work for a route without route_imps");
+        if (wrong)
+            policyViolation(property, property.cases,
+                "an Imp of the route's own crew, of the army's ground, or a miner without route_takes_miners was taken for the route");
+        if (elsewhere) policyViolation(property, property.cases, "an Imp was sent to other work in a scene without spare Imps");
+        if (arena.player[0x1BF] != 0) policyViolation(property, property.cases, "an Imp was left in the hand");
+        if (expected) ++property.fired;
+        else ++property.nativeOutcome;
+        routeCrewSent += expected != 0;
+        routeCrewOff += !wanted && givers;
+        routeCrewFull += wanted && !need && givers;
+        routeCrewPortal += portalThere && use.hard.portalRouteImps && expected && use.hard.portalRouteImps != use.hard.routeImps;
+        routeCrewMiner += miner && minerFree && use.hard.routeTakesMiners && need > diggers;
+        routeCrewMinerKept += miner && minerFree && !use.hard.routeTakesMiners && need > diggers;
+        routeCrewOwn += aheadImp && need != 0;
+        routeCrewArmy += front && need > givers;
+        routeCrewFew += need > givers;
+        routeCrewFrontEmpty += frontEmpty && need != 0 && givers != 0;
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+        for (uint8_t *room : neutralRooms) room[0x18] = 0x1F;
+    }
+
+    // [creatures.imp_logistics]: the free places of the tiles the keeper's work waits at are filled by the hand, against a
+    // mirror written apart from the step: which Imps may be taken, in which order, how many a tick, and where they land.
+    uint64_t logisticsWay = 0, logisticsIdle = 0, logisticsWall = 0, logisticsFull = 0, logisticsReserve = 0, logisticsGold = 0,
+        logisticsRecent = 0, logisticsHandMoved = 0, logisticsLimit = 0, logisticsSecond = 0, logisticsEnemy = 0, logisticsEnemyFar = 0, logisticsClaim = 0,
+        logisticsLast = 0, logisticsRefused = 0, logisticsMark = 0, logisticsDown = 0, logisticsNear = 0, logisticsRemote = 0,
+        logisticsBrief = 0, logisticsGoldWall = 0, logisticsFought = 0;
+    void impLogisticsProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        arena.script.refuseDensity = rng.chance(85) ? 0 : 60;
+        const auto own = ownCreatures();
+        if (own.size() < 4) return;
+        uint8_t *const definition = get<uint8_t *>(own[0], 0x370);
+        definition[0x686] = uint8_t(definition[0x686] | model::definitionWorker);
+        static uint32_t walking = 0; // a state of the walks (state group 2)
+        for (uint32_t state = 1; !walking && state < 250; ++state)
+            if (at<uint8_t>(vaStateEntries + state * 25)[0x17] == 2 && at<uint8_t>(vaStateEntries + state * 25)[0x16] != 7 &&
+                state != model::stateDropped)
+                walking = state;
+
+        // The tiles: the cursor's, one more of the marked plot or a dig mark, each earth with some sides open, or ground
+        // to claim; perhaps a marked gold tile.
+        const int workX = 10 + int(rng.below(5)), workY = 10 + int(rng.below(5));
+        const int nextX = workX + 8 + int(rng.below(3)), nextY = workY + int(rng.below(4));
+        const int goldX = 24, goldY = 24;
+        struct Tile { int x, y; unsigned places; bool gold; };
+        std::vector<Tile> tiles;
+        const auto open = [&](int x, int y) {
+            static constexpr int sides[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+            unsigned count = 0;
+            for (const auto &side : sides) count += !(sceneFlags(x + side[0], y + side[1]) & 0x101);
+            return count;
+        };
+        const auto waits = [&](int x, int y, uint8_t terrain, bool dig) {
+            sceneTile(x, y, dig ? terrain : 0, neutralId);
+            if (dig)
+                for (int side = 0; side < 3; ++side)
+                    if (rng.chance(80)) sceneTile(x + (side == 0) - (side == 1), y + (side == 2), 2, neutralId);
+        };
+        const bool goldScene = rng.chance(10); // only marked gold, everybody at the walls, and the next room short of gold
+        const bool work = !goldScene && rng.chance(90), claimTile = rng.chance(30);
+        const uint32_t phases[] = {2, 3, 7};
+        const uint32_t phase = phases[rng.below(3)];
+        // The guards of the route's objective are being fought: no Imp is carried to the route's tile.
+        const bool fought = phase == 7 && work && property.cases % 4 == 2;
+        if (work) waits(workX, workY, 1, !claimTile);
+        const bool mark = !goldScene && rng.chance(50), goldMark = goldScene || rng.chance(35);
+        if (mark) waits(nextX, nextY, 1, true);
+        if (goldMark) waits(goldX, goldY, 6, true);
+        // Now and then the ground around the first tile is nobody's: the keeper's nearest tile is more than two away.
+        const bool remote = work && !claimTile && !fought && rng.chance(20);
+        if (remote)
+            for (int y = workY - 3; y <= workY + 3; ++y)
+                for (int x = workX - 3; x <= workX + 3; ++x)
+                    if (sceneFlags(x, y) == 0) sceneTile(x, y, 0, neutralId);
+        if (work && !fought) tiles.push_back({workX, workY, claimTile ? 1u : 3 * open(workX, workY), false});
+        if (mark) tiles.push_back({nextX, nextY, 3 * open(nextX, nextY), false});
+        if (goldMark) tiles.push_back({goldX, goldY, 3 * open(goldX, goldY), true});
+        sceneKeeper(phase, 0, workX, workY, workX, workY);
+        put<uint8_t>(arena.computer, 0x8F, 1);
+        put<uint8_t>(arena.computer, 0x90, 1);
+        put<uint8_t>(arena.computer, 0x92, 1);
+        put<uint8_t>(arena.computer, 0x93, 1);
+        uint8_t *const stack = arena.taskStack;
+        for (uint32_t index = 1; index < 500; ++index) stack[index * 0x24 + 0x23] = 0;
+        std::vector<Tile> marks;
+        if (mark) marks.push_back({nextX, nextY, 0, false}); // earth is in task list 1, gold in list 2
+        if (goldMark) marks.push_back({goldX, goldY, 0, true});
+        for (size_t i = 0; i < marks.size(); ++i) {
+            uint8_t *const task = stack + (i + 1) * 0x24;
+            std::memset(task, 0, 0x24);
+            put<uint16_t>(task, 0, uint16_t(marks[i].x));
+            put<uint16_t>(task, 2, uint16_t(marks[i].y));
+            put<uint16_t>(task, 0x1F, 0);
+            put<uint16_t>(task, 0x21, uint16_t(i + 1));
+            task[0x23] = 1;
+        }
+        for (unsigned list = 1; list <= 2; ++list) {
+            const bool there = list == 1 ? mark : goldMark;
+            put<uint16_t>(stack, 0x4656 + 2 * list, there ? uint16_t(list == 1 || !mark ? 1 : 2) : uint16_t(0));
+            put<uint16_t>(stack, 0x4678 + 2 * list, uint16_t(there));
+        }
+
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.impLogistics = rng.chance(92);
+        use.logisticsPerImpTicks = 30 + rng.below(60);
+        use.logisticsMinimumWalk = 3 + rng.below(6);
+        use.logisticsReinforcing = rng.below(3);
+        use.logisticsMoves = 1 + rng.below(4);
+        use.realCapacity = rng.chance(50);
+        use.logisticsMinimumWork = rng.chance(50) ? rng.below(35) : 0;
+        use.goldFromWalls = goldScene || rng.chance(50);
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+        testMemory.routeMemory.breach.active = fought;
+        testMemory.routeMemory.breach.kind = 2;
+        logisticsFought += fought && use.impLogistics;
+        const uint32_t now = 5000 + rng.below(100000);
+        put<uint32_t>(arena.clock, 4, now);
+        // The next room waits for its gold, or waited a while ago, or has it now.
+        const uint32_t shortTicks = rng.below(goldScene ? 120 : 200);
+        const bool poor = goldScene || rng.chance(75);
+        testMemory.developmentMemory.goldShort = {goldScene || rng.chance(85), now - shortTicks, 1000};
+        put<int32_t>(arena.player, 0x7E, poor ? 999 : 1000);
+        const bool goldShort = use.goldFromWalls && testMemory.developmentMemory.goldShort.known && shortTicks < 120 && poor;
+        // A hostile fighter beside the first tile; its workers, unconscious and captive creatures frighten nobody.
+        const bool enemyWanted = rng.chance(20) && work && !fought;
+        bool enemyNear = false;
+        for (auto &creature : arena.creatures)
+            if (get<uint16_t>(creature, 4) && get<uint16_t>(creature, 0x28) != ownId)
+                moveToTile(creature, enemyWanted ? workX : 1, enemyWanted ? workY - 1 : 1);
+        if (enemyWanted)
+            for (const dk2::CCreature *one = model::firstCreature(*reinterpret_cast<const dk2::CPlayer *>(arena.enemy)); one;
+                 one = model::nextOwned(*one))
+                enemyNear |= !model::isWorker(*model::definition(*one)) &&
+                    !(model::stateFlags(*one) & model::flagNeverPicked) && !model::heldByCaptor(*one);
+        // Such a fighter counts for a tile only where it can walk to the tile the hand would drop on, within the drop's
+        // reach, or fires on it (surveyFighters). The drop tile, written again here: the nearest ground of the keeper on
+        // the walk from the tile over ground that is neither solid nor lava, at most six steps, the sides tried in the
+        // order east, west, south, north; ground is the keeper's own dry tile outside a Workshop, a Casino and room 13.
+        std::vector<uint8_t> blocked(tiles.size(), 0);
+        if (enemyNear) {
+            const std::vector<uint8_t> threatened = threatenedReference(6);
+            enemyNear = false;
+            const auto ground = [&](int x, int y) {
+                if (sceneOwner(x, y) != ownId || (sceneFlags(x, y) & 0x181)) return false;
+                const uint8_t *const room = sceneObject(uint16_t(get<uint16_t>(element(x, y), 2) & 0xFFF));
+                return !room || (room[0x18] != 10 && room[0x18] != 12 && room[0x18] != 13);
+            };
+            for (size_t i = 0; i < tiles.size(); ++i) {
+                std::vector<int> taken(size_t(mapWidth) * mapHeight, 0), queue;
+                taken[size_t(tiles[i].y) * mapWidth + tiles[i].x] = 1;
+                queue.push_back(tiles[i].y * mapWidth + tiles[i].x);
+                static constexpr int sides[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (size_t head = 0; head < queue.size(); ++head) {
+                    const int x = queue[head] % mapWidth, y = queue[head] / mapWidth, steps = taken[queue[head]];
+                    if (ground(x, y)) {
+                        blocked[i] = threatened[size_t(y) * mapWidth + x];
+                        break;
+                    }
+                    if (steps > 6) continue;
+                    for (const auto &side : sides) {
+                        const int nx = x + side[0], ny = y + side[1];
+                        if (!inMap(nx, ny) || taken[size_t(ny) * mapWidth + nx] || (sceneFlags(nx, ny) & 0x101)) continue;
+                        taken[size_t(ny) * mapWidth + nx] = steps + 1;
+                        queue.push_back(ny * mapWidth + nx);
+                    }
+                }
+                enemyNear = enemyNear || blocked[i];
+            }
+        }
+        logisticsEnemyFar += enemyWanted && !enemyNear;
+
+        // The Imps.
+        auto &sentMemory = testMemory.developmentMemory.impLogistics;
+        unsigned sentCount = 0;
+        const bool crew = goldScene || rng.chance(15); // all at the walls, and one more than has to stay there
+        for (uint8_t *creature : own) {
+            makeLiftable(rng, creature);
+            const uint32_t pick = crew ? 70 : rng.below(100);
+            const Tile *const target = tiles.empty() ? nullptr : &tiles[rng.below(uint32_t(tiles.size()))];
+            const bool to = target && (!target->gold || rng.chance(50)) && rng.chance(75);
+            const uint32_t job = pick < 35 ? 10 : pick < 60 ? (to && target->x == workX && target->y == workY && claimTile ? 15 : 13)
+                : pick < 85 ? 21 : 26;
+            const bool walk = job != 10 && rng.chance(60);
+            put<uint32_t>(creature, 0x25E, walk ? walking : job);
+            put<uint32_t>(creature, 0x24E + 0xDF, job);
+            creature[0x24E + 0x98] = job == 13 ? 1 : job == 15 ? 3 : job == 21 ? 9 : 2;
+            put<int32_t>(creature, 0x24E + 0x8C, to ? target->x : 5);
+            put<int32_t>(creature, 0x24E + 0x90, to ? target->y : 27);
+            put<int32_t>(creature, 0x37A, rng.chance(6));
+            put<uint16_t>(creature, 0x3C5, rng.chance(6) ? uint16_t(0x111) : uint16_t(0));
+            put<int32_t>(creature, 0x3FB, rng.chance(8) ? int32_t(1 + rng.below(300)) : 0);
+            if (to && rng.chance(35)) moveToTile(creature, target->x, target->y - 1);
+            else moveToTile(creature, 4 + int(rng.below(24)), 4 + int(rng.below(24)));
+            if (rng.chance(15) && target && sentCount < sentMemory.slots)
+                sentMemory.sent[sentCount++] = {get<uint16_t>(creature, 4), uint16_t(target->x), uint16_t(target->y),
+                    now - rng.below(100)};
+        }
+
+        // An Imp the hand carried a moment ago is the hand's (one case of four; no draw: the scenes stay).
+        uint16_t handTag = 0;
+        if (property.cases % 4 == 1)
+            for (uint8_t *creature : own)
+                if (!handTag && modelWorker(creature) && get<int32_t>(creature, 0x40) > 0) handTag = get<uint16_t>(creature, 4);
+        if (handTag) {
+            use.hard.hand = true;
+            testMemory.developmentMemory.hand.sent[0].tag = handTag;
+            testMemory.developmentMemory.hand.sent[0].tick = now - 3;
+        }
+
+        // The mirror: what should happen, by the rules of the header, on plain copies.
+        struct Copy { uint16_t tag; int x, y, jobX, jobY; bool works, idle, wall, free, recent; };
+        std::vector<Copy> copies;
+        unsigned walls = 0;
+        for (uint8_t *creature : own) {
+            if (!modelWorker(creature) || get<int32_t>(creature, 0x40) <= 0) continue;
+            const uint32_t state = get<uint32_t>(creature, 0x25E);
+            const uint32_t doing = at<uint8_t>(vaStateEntries + state * 25)[0x17] == 2 ? get<uint32_t>(creature, 0x24E + 0xDF) : state;
+            Copy copy{get<uint16_t>(creature, 4), get<int32_t>(creature, 0x1A) >> 12, get<int32_t>(creature, 0x1E) >> 12,
+                get<int32_t>(creature, 0x24E + 0x8C), get<int32_t>(creature, 0x24E + 0x90), doing == 13 || doing == 15,
+                state == 10, doing == 21, false, false};
+            walls += copy.wall;
+            for (const auto &sent : sentMemory.sent)
+                copy.recent |= sent.imp == copy.tag && now - sent.tick < use.logisticsPerImpTicks;
+            const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+            copy.free = !get<uint16_t>(creature, 0x3C5) && get<int32_t>(creature, 0x3FB) <= 0 && !get<int32_t>(creature, 0x37A) &&
+                !copy.recent && (copy.works || copy.idle || copy.wall) && !mirrorStateInSet(thing) &&
+                at<uint8_t>(vaStateEntries + state * 25)[0x16] != 7 && mirrorCanBePicked(thing, ownId);
+            if (handTag && copy.tag == handTag) {
+                logisticsHandMoved += copy.free && use.impLogistics;
+                copy.free = false;
+            }
+            copies.push_back(copy);
+        }
+        if (crew && walls > 1) use.logisticsReinforcing = walls - 1;
+        const uint8_t budget = uint8_t(rng.below(5));
+        struct Move { uint16_t imp; int x, y; };
+        std::vector<Move> expected;
+        const auto far2 = [](const Copy &copy, const Tile &tile) {
+            return (copy.x - tile.x) * (copy.x - tile.x) + (copy.y - tile.y) * (copy.y - tile.y);
+        };
+        const int walk2 = int(use.logisticsMinimumWalk * use.logisticsMinimumWalk);
+        bool uncertain = arena.script.refuseDensity != 0; // a refusal of the hand is only counted
+        for (const Tile &tile : tiles) {
+            if (!use.impLogistics) continue;
+            unsigned there = 0;
+            for (const Copy &copy : copies) {
+                const bool here = copy.works && copy.jobX == tile.x && copy.jobY == tile.y && far2(copy, tile) < walk2;
+                bool comes = false;
+                for (const auto &sent : sentMemory.sent)
+                    comes |= sent.imp == copy.tag && sent.x == tile.x && sent.y == tile.y && now - sent.tick < 45;
+                there += here || comes;
+            }
+            const bool gold = tile.gold && !goldShort; // idle Imps only
+            if (use.realCapacity)                      // an idle Imp nearby comes by itself
+                for (Copy &copy : copies) {
+                    if (there >= tile.places || !copy.free || !copy.idle || far2(copy, tile) >= walk2) continue;
+                    copy.free = false;
+                    ++there;
+                    ++logisticsNear;
+                }
+            if (blocked[size_t(&tile - &tiles[0])]) continue; // the hand drops nobody there
+            const bool far_ = remote && &tile == &tiles[0];
+            const unsigned effort = sceneFlags(tile.x, tile.y) & 1 ? 30 : 10;
+            logisticsFull += there >= tile.places;
+            while (there < tile.places && expected.size() < use.logisticsMoves && expected.size() + 1 < budget) {
+                Copy *best = nullptr;
+                int bestRank = 0;
+                for (Copy &copy : copies) {
+                    if (!copy.free || far2(copy, tile) < walk2) continue;
+                    const bool brief = use.realCapacity && effort / (there + 1) < use.logisticsMinimumWork;
+                    const bool wallImps = !gold && walls > use.logisticsReinforcing && !(use.realCapacity && far_) && !brief;
+                    const int rank = copy.works ? (!tile.gold && copy.jobX == tile.x && copy.jobY == tile.y ? 3 : 0)
+                        : copy.idle ? 2 : wallImps ? 1 : 0;
+                    logisticsReserve += copy.wall && !gold && walls <= use.logisticsReinforcing;
+                    logisticsRemote += copy.wall && !gold && use.realCapacity && far_;
+                    logisticsBrief += copy.wall && !gold && brief;
+                    if (rank && rank * 100000 + far2(copy, tile) > bestRank) {
+                        bestRank = rank * 100000 + far2(copy, tile);
+                        best = &copy;
+                    }
+                }
+                logisticsDown += !best && crew && !expected.empty() && walls == use.logisticsReinforcing;
+                if (!best) break;
+                (best->works ? logisticsWay : best->idle ? logisticsIdle : logisticsWall) += 1;
+                logisticsGold += tile.gold;
+                logisticsGoldWall += tile.gold && best->wall;
+                logisticsMark += mark && tile.x == nextX && tile.y == nextY;
+                logisticsClaim += tile.places == 1;
+                logisticsSecond += !expected.empty() && (expected.back().x != tile.x || expected.back().y != tile.y);
+                best->free = false;
+                if (best->wall) --walls;
+                best->works = best->idle = best->wall = false;
+                expected.push_back({best->tag, tile.x, tile.y});
+                ++there;
+            }
+        }
+        logisticsLimit += use.impLogistics && expected.size() == use.logisticsMoves;
+        logisticsLast += use.impLogistics && budget && expected.size() + 1 == budget;
+        logisticsEnemy += enemyNear;
+        for (const Copy &copy : copies) logisticsRecent += copy.recent;
+
+        std::memcpy(&initial, &arena, sizeof(arena));
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        boundsLimit = 0xFFFFFFFFu;
+        trace.clear();
+        const uint8_t left = uint8_t(aao::recon::manageWorkforce(keeper, char(budget), use));
+        boundsLimit = 3000;
+        ++property.cases;
+        std::vector<Move> moves;
+        unsigned refused = 0;
+        for (const auto &event : testMemory.branchEvents) {
+            if (event.reason != "IMP_SENT") continue;
+            moves.push_back({uint16_t(t24Field(event.fields, "imp")), int(t24Field(event.fields, "work_x")),
+                int(t24Field(event.fields, "work_y"))});
+            const uint8_t *const imp = sceneObject(moves.back().imp);
+            if (t24Field(event.fields, "dropped") != 1) {
+                ++refused;
+                continue;
+            }
+            const int x = get<int32_t>(imp, 0xF6) >> 12, y = get<int32_t>(imp, 0xFA) >> 12;
+            if (get<uint32_t>(imp, 0x25E) != model::stateDropped || !inMap(x, y) || sceneOwner(x, y) != ownId ||
+                (sceneFlags(x, y) & 0x181) || std::abs(x - moves.back().x) + std::abs(y - moves.back().y) > 6)
+                policyViolation(property, property.cases, "an Imp was not dropped on the keeper's ground beside its work");
+        }
+        logisticsRefused += refused;
+        if (left > budget || size_t(budget - left) != moves.size())
+            policyViolation(property, property.cases, "the Imps carried and the units spent differ");
+        if (budget && !left) policyViolation(property, property.cases, "the last unit of the budget was spent");
+        if (arena.player[0x1BF] != 0) policyViolation(property, property.cases, "an Imp was left in the hand");
+        if (!uncertain) {
+            bool same = moves.size() == expected.size();
+            for (size_t i = 0; same && i < moves.size(); ++i)
+                same = moves[i].x == expected[i].x && moves[i].y == expected[i].y && moves[i].imp == expected[i].imp;
+            if (!same) policyViolation(property, property.cases, "other Imps were carried, or to other work, than the rules say");
+        }
+        for (uint8_t *creature : own) {
+            const uint16_t tag = get<uint16_t>(creature, 4);
+            if (std::any_of(moves.begin(), moves.end(), [&](const Move &move) { return move.imp == tag; })) continue;
+            if (std::memcmp(initial.creatures[0] + (creature - arena.creatures[0]), creature, sizeof(arena.creatures[0])) != 0)
+                policyViolation(property, property.cases, "a creature changed that was not carried");
+        }
+        if (!moves.empty()) {
+            ++property.fired;
+            ++property.nativeOutcome;
         }
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
@@ -20001,6 +28088,27 @@ namespace {
                 enemyNear = true;
                 break;
             }
+        // Or one within the safe distance of the room and beyond a walk of as many steps (no draw: the scenes stay): the
+        // count of the survey's test decides whether it holds the room back.
+        if (!enemyNear && !pair && property.cases % 3 == 0 && use.upkeepSafeTiles >= 3 && use.upkeepSafeTiles <= 6) {
+            static const int beyond[7][2] = {{0, 0}, {0, 0}, {0, 0}, {2, 2}, {3, 2}, {3, 4}, {4, 4}};
+            const bool restoring = use.restoreRooms && lost;
+            const int cx0 = restoring ? std::min(mx0, bx) : bx, cy0 = restoring ? std::min(my0, by) : by;
+            const int cx1 = restoring ? std::max(mx1, bx + bw - 1) : bx + bw - 1, cy1 = restoring ? std::max(my1, by + bh - 1) : by + bh - 1;
+            const int fx = cx1 + beyond[use.upkeepSafeTiles][0], fy = cy0 - beyond[use.upkeepSafeTiles][1];
+            if (inMap(fx, fy))
+                for (auto &creature : arena.creatures) {
+                    if (!get<uint16_t>(creature, 4) || get<uint16_t>(creature, 0x28) != enemyId || modelWorker(creature)) continue;
+                    put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~0x200000u);
+                    put<uint16_t>(creature, 0x3CB, 0);
+                    moveToTile(creature, fx, fy);
+                    const std::vector<uint8_t> threatened = threatenedReference(int(use.upkeepSafeTiles));
+                    for (int y = cy0; y <= cy1; ++y)
+                        for (int x = cx0; x <= cx1; ++x) enemyNear = enemyNear || (inMap(x, y) && threatened[size_t(y) * mapWidth + x]);
+                    upkeepBeyondWalk += !enemyNear;
+                    break;
+                }
+        }
         unsigned shortSide = 0, longSide = 0;
         aao::recon::plotSides(target, shortSide, longSide);
         const unsigned tilesNow = unsigned(bw * bh), wantTiles = shortSide * longSide;
@@ -20987,9 +29095,10 @@ namespace {
         testMemory.developmentMemory = {};
         testMemory.armyMemory = {};
         testMemory.attackRouteMemory = {};
+        reinterpret_cast<dk2::CPlayer *>(arena.player)->plist = reinterpret_cast<decltype(dk2::CPlayer::plist)>(arena.playerList);
+        put<uint16_t>(arena.playerList, 0, otherId);
+        enemyPlayer.nextIdx = 0;
         if (offensive) {
-            reinterpret_cast<dk2::CPlayer *>(arena.player)->plist = reinterpret_cast<decltype(dk2::CPlayer::plist)>(arena.playerList);
-            put<uint16_t>(arena.playerList, 0, otherId);
             enemyPlayer.nextIdx = 0;
             enemyPlayer.playerNumber = 4;
             enemyPlayer.status = 0;
@@ -21010,7 +29119,10 @@ namespace {
         for (size_t i = 0; i < own.size(); ++i) {
             member[i] = offensive && rng.chance(45);
             if (member[i] && members < aao::recon::Memory::ArmyOperation::memberSlots) {
+                const bool stale = rng.chance(20); // the tag of a participant that died, given to this creature
                 testMemory.armyMemory.members[members].tag = get<uint16_t>(own[i], 4);
+                testMemory.armyMemory.members[members].type = uint8_t(typeOfTag(get<uint16_t>(own[i], 4)) + stale);
+                member[i] = !stale;
                 testMemory.armyMemory.members[members++].lost = false;
             } else {
                 member[i] = false;
@@ -21021,7 +29133,12 @@ namespace {
         unsigned restingCount = 0;
         for (size_t i = 0; i < own.size(); ++i) {
             resting[i] = critical && rng.chance(20) && restingCount < aao::recon::Memory::Development::Resting::slots;
-            if (resting[i]) testMemory.developmentMemory.resting.creatures[restingCount++].tag = get<uint16_t>(own[i], 4);
+            if (!resting[i]) continue;
+            const bool stale = rng.chance(20);
+            testMemory.developmentMemory.resting.creatures[restingCount].type =
+                uint8_t(typeOfTag(get<uint16_t>(own[i], 4)) + stale);
+            testMemory.developmentMemory.resting.creatures[restingCount++].tag = get<uint16_t>(own[i], 4);
+            resting[i] = !stale;
         }
         std::vector<bool> liftable; // after the event's tile became the keeper's: a creature on it may be lifted then
         for (uint8_t *creature : own) liftable.push_back(mirrorCanBePicked(*reinterpret_cast<const dk2::CCreature *>(creature), ownId));
@@ -21037,8 +29154,37 @@ namespace {
         use.welfare = true;
         use.welfareCritical = critical;
         use.armyRedeployTicks = 300;
-        runFrom(initial, Mode::AttackResponse, arguments, use, "enhanced policy");
+        bool armys = false;
+        if (rng.chance(40)) {
+            auto &stand = testMemory.developmentMemory.homeStand;
+            const uint32_t age = rng.below(90);
+            const int offX = int(rng.below(31)) - 15, offY = int(rng.below(31)) - 15;
+            stand.x = uint16_t(std::clamp(x + offX, 0, mapWidth - 1));
+            stand.y = uint16_t(std::clamp(y + offY, 0, mapHeight - 1));
+            stand.tick = rng.chance(85) && modelTick() > age ? modelTick() - age : 0;
+            use.force = rng.chance(80);
+            const int dx = int(stand.x) - x, dy = int(stand.y) - y;
+            armys = use.force && stand.tick && age <= 60 && dx * dx + dy * dy <= 144;
+        }
+        const uint32_t left = runFrom(initial, Mode::AttackResponse, arguments, use, "enhanced policy");
         ++property.cases;
+        if (armys != (testMemory.eventCount("THREAT_LEFT_TO_THE_ARMY") == 1))
+            policyViolation(property, property.cases, "the army's battle at home was not left to it, or another one was");
+        if (armys) {
+            ++homeLeft;
+            if (uint8_t(left) != uint8_t(arguments.a)) policyViolation(property, property.cases, "a battle left to the army took the budget");
+            for (uint8_t *creature : own)
+                if (get<uint32_t>(arena.creatures[slotIndex(arena.creatures, creature)], 0x25E) == model::stateDropped) {
+                    policyViolation(property, property.cases, "the response sent a fighter into the army's battle");
+                    break;
+                }
+            const uint32_t after = get<uint32_t>(arena.computer, 0) >> 14 & 0xF;
+            if (after == slot / 8 && get<int16_t>(arena.computer, 0x5A + slot) != 0)
+                policyViolation(property, property.cases, "an event left to the army stayed");
+            testMemory.developmentMemory = {};
+            testMemory.armyMemory = {};
+            return;
+        }
         const bool released = testMemory.eventCount("PRIMARY_OPPONENT_RELEASED") != 0;
         const bool running = offensive && !released;
         const auto within = [&](int px, int py, unsigned radius) {
@@ -21048,6 +29194,9 @@ namespace {
         const bool deferring = running && !ownEvent;
         const bool remote = deferring && !within(heartX, heartY, home);
         const bool heartThreat = deferring && within(heartX, heartY, std::min(8u, home));
+        // A threat that is left gives the budget back; an answered one ends the tick, as natively.
+        if (uint8_t(left) != (remote ? uint8_t(arguments.a) : 0))
+            policyViolation(property, property.cases, "a threat that is left took the budget, or an answered one did not");
         // The expected choices.
         std::vector<bool> moved(own.size());
         if (!remote) {
@@ -21845,6 +29994,7 @@ namespace {
              stepTagSameType = 0, stepKept = 0, stepPortalFirst = 0, stepLapsed = 0, stepExchangeBegun = 0,
              stepExchangeStep = 0, stepExchangeMixed = 0, stepExchangeDone = 0, stepNotReadyOnly = 0, stepBehind = 0,
              stepPaced = 0, stepUseless = 0, stepEarly = 0, stepBusy = 0, stepRingSwapped = 0, stepOtherTemple = 0;
+    uint64_t stepWounded = 0;
     void sacrificeStepProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -21964,6 +30114,7 @@ namespace {
         use.welfareCritical = false;
         use.sacrifice = rng.chance(90);
         use.sacrificeMaxLevel = 2 + rng.below(9);
+        use.sacrificeMinHealthPercent = rng.chance(45) ? 1 + rng.below(99) : 0;
         use.expelCheckTicks = 30;
         use.replenishTicks = rng.chance(40) ? 0 : 60 + rng.below(600);
         use.sacrificeRecipes = 0;
@@ -21996,6 +30147,7 @@ namespace {
         if (exchangeScene) {
             use.sacrifice = true;
             use.sacrificeMaxLevel = 10;
+            use.sacrificeMinHealthPercent = 0;
             use.sacrificeRecipes |= uint64_t(3) << 12;
             use.replenishTicks = 200 + rng.below(400);
             use.templeExchange = uint64_t(1) << types[0];
@@ -22010,6 +30162,18 @@ namespace {
             use.templeLimits = true;
         }
         const auto exchangeType = [&](unsigned type) { return type < 64 && (use.templeExchange >> type & 1) != 0; };
+        // minimum_health_percent: some creatures are wounded; one below the share is not offered and is not at hand.
+        if (use.sacrificeMinHealthPercent)
+            for (uint8_t *creature : ownCreatures())
+                if (rng.chance(35)) {
+                    const int32_t full = model::fullHealth(*reinterpret_cast<const dk2::CCreature *>(creature));
+                    put<int32_t>(creature, 0x40, std::max<int32_t>(1, int32_t(int64_t(full) * rng.below(100) / 100)));
+                }
+        const auto wounded = [&](const uint8_t *creature) {
+            const auto &thing = *reinterpret_cast<const dk2::CCreature *>(creature);
+            return use.sacrificeMinHealthPercent != 0 &&
+                int64_t(get<int32_t>(creature, 0x40)) * 100 < int64_t(use.sacrificeMinHealthPercent) * model::fullHealth(thing);
+        };
         aao::recon::Use after = use; // the second set of rules in the fields the oracle of the first reads
         after.expelAlwaysCount = 0;
         for (unsigned i = 0; i < use.templeAlwaysCount; ++i)
@@ -22141,7 +30305,8 @@ namespace {
                         continue;
                     }
                     if (creature[0x403] > use.sacrificeMaxLevel) ++stepProtected;
-                    if (creature[0x403] > use.sacrificeMaxLevel || (get<uint32_t>(creature, 0x3EA) & 0x100u) ||
+                    stepWounded += wounded(creature) && creature[0x403] <= use.sacrificeMaxLevel && t24Liftable(creature);
+                    if (creature[0x403] > use.sacrificeMaxLevel || wounded(creature) || (get<uint32_t>(creature, 0x3EA) & 0x100u) ||
                         !t24Liftable(creature))
                         continue;
                     const bool atPortal = (get<uint32_t>(creature, 0x3E6) & model::flagCounted) != 0;
@@ -22339,7 +30504,8 @@ namespace {
                     const uint8_t *const was = creature ? reinterpret_cast<const uint8_t *>(&initial) + arenaOffset(creature) : nullptr;
                     if (!was || slotIndex(arena.creatures, creature) < 0 || was[0x36F] != state.item ||
                         (exchangeOffer ? !beyondKept(creature) : !unwanted(creature)) ||
-                        was[0x403] > use.sacrificeMaxLevel || (get<uint32_t>(was, 0x3EA) & 0x100u) || !have[state.item]) {
+                        was[0x403] > use.sacrificeMaxLevel || wounded(was) || (get<uint32_t>(was, 0x3EA) & 0x100u) ||
+                        !have[state.item]) {
                         policyViolation(property, property.cases, "the creature offered is wanted, protected or may not be offered");
                         break;
                     }
@@ -22485,17 +30651,70 @@ namespace {
         testMemory.developmentMemory = {};
     }
 
+    // The Combat Pit as the hand has to see it, said apart from the code under test: the fighters on the floor, which melee
+    // fighters have no melee opponent, and how good a tile is for a melee fighter.
+    struct PitSeen {
+        const uint8_t *creature;
+        bool ranged;
+        uint16_t tag, target;
+        int x, y; // sixteenths of a tile
+        bool single = false;
+    };
+    struct PitRank { // the kind of the tile first, then its distance from the ranged ones, then from everyone else
+        int kind = -1, shooter = -1, away = -1;
+        auto operator<=>(const PitRank &) const = default;
+    };
+    int pitSquare(int a) { return a * a; }
+    // False: three of them stand side by side without opponents, so which two make a pair is open.
+    bool pitSingles(std::vector<PitSeen> &seen) {
+        for (auto &one : seen) one.single = !one.ranged;
+        const auto fights = [](const PitSeen &one, const PitSeen &other) {
+            return one.target == other.tag && (other.target == one.tag || other.target == 0);
+        };
+        std::vector<bool> paired(seen.size());
+        for (size_t i = 0; i < seen.size(); ++i)
+            for (size_t j = 0; j < seen.size(); ++j)
+                if (i != j && seen[i].single && seen[j].single && (fights(seen[i], seen[j]) || fights(seen[j], seen[i]))) paired[i] = true;
+        for (size_t i = 0; i < seen.size(); ++i) seen[i].single = seen[i].single && !paired[i];
+        std::vector<unsigned> beside(seen.size());
+        for (size_t i = 0; i < seen.size(); ++i)
+            for (size_t j = 0; j < seen.size(); ++j)
+                beside[i] += i != j && seen[i].single && seen[j].single && (!seen[i].target || !seen[j].target) &&
+                    pitSquare(seen[i].x - seen[j].x) + pitSquare(seen[i].y - seen[j].y) <= 2 * 16 * 16;
+        for (size_t i = 0; i < seen.size(); ++i) {
+            if (beside[i] > 1) return false;
+            if (beside[i]) seen[i].single = false;
+        }
+        return true;
+    }
+    PitRank pitRank(const std::vector<PitSeen> &seen, int tileX, int tileY) {
+        constexpr int nobody = 1 << 28, limit = 48 * 48;
+        int single = nobody, melee = nobody, shooter = nobody, others = nobody;
+        for (const auto &one : seen) {
+            const int distance = pitSquare(tileX * 16 + 8 - one.x) + pitSquare(tileY * 16 + 8 - one.y);
+            if (one.ranged) shooter = std::min(shooter, distance);
+            else melee = std::min(melee, distance);
+            if (one.single) single = std::min(single, distance);
+            else others = std::min(others, distance);
+        }
+        PitRank rank;
+        rank.kind = single < others ? 2 : melee < shooter ? 1 : 0;
+        rank.shooter = std::min(shooter, limit);
+        rank.away = std::min(rank.kind == 2 ? others : std::min(single, others), limit);
+        return rank;
+    }
+
     // [training] combat_pit_pairs (pitPlacement), a Combat Pit filled one fighter per call. Between the calls each new
     // fighter on the floor gets its opponent as the engine chooses it (004D8100, 0048F390): the nearest one there, which
     // turns to it. The floor is the Pit's tiles with the Pit on all eight sides; with fewer than 4 of them everybody keeps
-    // the native slot. A ranged fighter is never held and lands on the floor tile furthest from the melee fighters. A
-    // melee fighter
-    //   - lands on the floor nearer a melee fighter without a melee opponent than anyone else;
-    //   - without such a partner begins a pair only at least 2 tiles from everyone and only while another melee fighter
-    //     waits; with no such tile it keeps the native slot while no melee fighter is on the floor, else it waits;
-    //   - lands as far from everyone else as any such tile lies, up to 3 tiles;
-    // and none is left waiting for whom there is a place.
-    uint64_t pitJoined = 0, pitBegun = 0, pitHeldBack = 0, pitSmall = 0, pitRanged = 0, pitApart = 0, pitCrowded = 0;
+    // the native slot. Nobody is left waiting, whoever is on the floor. A ranged fighter lands on the floor tile furthest
+    // from the melee fighters. A melee fighter
+    //   - lands where a melee fighter without a melee opponent is the nearest; without such a tile, where a melee fighter is
+    //     nearer than any ranged one; without that, anywhere on the floor;
+    //   - of these on a tile furthest from the ranged fighters, then from everyone else, each up to 3 tiles.
+    // A fighter in another player's Prison is never taken.
+    uint64_t pitCaptives = 0, pitAlone = 0, pitOneSided = 0;
+    uint64_t pitJoined = 0, pitNearMelee = 0, pitSmall = 0, pitRanged = 0, pitApart = 0, pitAmongRanged = 0;
     void pitPairsProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -22510,7 +30729,7 @@ namespace {
             room[0x18] = 0x1F;
             room[0x9A] = 1;
         }
-        const bool narrow = rng.below(4) == 0; // a floor of four tiles, where one ranged fighter leaves no room for a pair
+        const bool narrow = rng.below(4) == 0; // a floor of four tiles
         const int w = narrow ? 4 : 3 + int(rng.below(6)), h = narrow ? 4 : 3 + int(rng.below(6)), x0 = 6, y0 = 6;
         t24Room(rooms[0], 0x10, x0, y0, w, h);
         rooms[0][0x2D] = uint8_t(x0); // the Pit's tiles in a list, as the slot search walks them
@@ -22570,8 +30789,17 @@ namespace {
             reinterpret_cast<dk2::CCreature *>(creature)->cstate.droppedToDoJobId = {};
             creature[0x403] = 1;
             put<int32_t>(creature, 0x40, model::fullHealth(*reinterpret_cast<const dk2::CCreature *>(creature)));
+            put<uint16_t>(creature, 0x3CB, 0);
             if (t24Liftable(creature)) waiting.push_back(creature);
         }
+        std::vector<uint8_t *> captives;
+        if (rng.chance(40))
+            for (size_t i = waiting.size(); i-- > 0;) {
+                if (!rng.chance(60)) continue;
+                put<uint16_t>(waiting[i], 0x3CB, enemyId);
+                captives.push_back(waiting[i]);
+                waiting.erase(waiting.begin() + std::ptrdiff_t(i));
+            }
         aao::recon::Use use = reconstructedUse();
         use.memory = &testMemory;
         use.trainingMoves = use.combatPitFirst = use.pitPairing = true;
@@ -22582,108 +30810,77 @@ namespace {
         put<uint32_t>(arena.clock, 4, 5000 + rng.below(100000));
         auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
         const auto ranged = [&](const uint8_t *creature) { return get<uint8_t *>(creature, 0x370) == definitions[0]; };
-        const auto inPit = [&](int x, int y) { return x >= x0 && y >= y0 && x < x0 + w && y < y0 + h; };
         const auto onFloor = [&](int x, int y) { return x > x0 && y > y0 && x + 1 < x0 + w && y + 1 < y0 + h; };
+        const auto inPit = [&](int x, int y) { return x >= x0 && y >= y0 && x < x0 + w && y < y0 + h; };
         const bool tiny = (w - 2) * (h - 2) < 4;
-        struct Fighter {
-            uint8_t *creature;
-            uint8_t *opponent;
-        };
-        std::vector<Fighter> floor;
-        const auto units = [](const uint8_t *creature, int offset) { return get<int32_t>(creature, offset) / 256; };
-        const auto square = [](int a) { return a * a; };
-        // Two melee fighters side by side of which one has no opponent yet count as a pair.
-        const auto beside = [&](const Fighter &one) { // how many such fighters stand beside it
-            unsigned count = 0;
-            for (const auto &other : floor)
-                if (other.creature != one.creature && !ranged(other.creature) && !(other.opponent && !ranged(other.opponent)) &&
-                    (!one.opponent || !other.opponent) &&
-                    square(units(one.creature, 0x1A) - units(other.creature, 0x1A)) +
-                            square(units(one.creature, 0x1E) - units(other.creature, 0x1E)) <= 2 * 16 * 16)
-                    ++count;
-            return count;
-        };
-        const auto single = [&](const Fighter &one) { return !ranged(one.creature) && !(one.opponent && !ranged(one.opponent)); };
-        const auto free = [&](const Fighter &one) { return single(one) && beside(one) == 0; };
-        // How good a tile is for a melee fighter: the square distance to everyone else (at most 48 squared), -1: no place.
-        const auto place = [&](int x, int y, bool &joins) {
-            joins = false;
-            for (const auto &one : floor) joins = joins || free(one);
-            int own = 1 << 28, others = 1 << 28;
-            for (const auto &one : floor) {
-                const int distance = square(x * 16 + 8 - units(one.creature, 0x1A)) + square(y * 16 + 8 - units(one.creature, 0x1E));
-                int &least = joins && free(one) ? own : others;
-                least = std::min(least, distance);
-            }
-            if (joins ? own >= others : others < 32 * 32) return -1;
-            return std::min(others, 48 * 48);
+        const bool keepsTarget = rng.chance(40); // a fighter that lost its partner to another goes on hitting it
+        std::vector<uint8_t *> floor;
+        const auto look = [&] {
+            std::vector<PitSeen> seen;
+            for (const uint8_t *creature : floor)
+                seen.push_back({creature, ranged(creature), get<uint16_t>(creature, 4), get<uint16_t>(creature, 0x3F9),
+                    get<int32_t>(creature, 0x1A) / 256, get<int32_t>(creature, 0x1E) / 256});
+            return seen;
         };
         boundsLimit = 0xFFFFFFFFu;
         ++property.cases;
-        for (int call = 0; call < 14; ++call) {
+        for (int call = 0; call < 14 && !waiting.empty(); ++call) {
             testMemory.branchEvents.clear();
             trace.clear();
             aao::recon::trainingMoves(keeper, 1, use);
             uint8_t *dropped = nullptr;
             for (uint8_t *creature : waiting)
                 if (get<uint32_t>(creature, 0x25E) == model::stateDropped) dropped = creature;
-            const unsigned held = testMemory.eventCount("PIT_PARTNER_AWAITED"), placed = testMemory.eventCount("PIT_FIGHTER_PLACED");
-            if (tiny) {
-                pitSmall += dropped != nullptr;
-                if (held || placed) policyViolation(property, property.cases, "a Pit too small for pairs was not left to the native slot");
-                break;
-            }
-            pitHeldBack += held;
-            // Three of them side by side: which two make the pair is open, so nothing can be said.
-            if (std::any_of(floor.begin(), floor.end(), [&](const Fighter &one) { return single(one) && beside(one) > 1; })) break;
-            int best = -1;
-            bool joins = false, meleeThere = false;
-            unsigned meleeWaits = 0, rangedWaits = 0;
-            for (const uint8_t *creature : waiting) ++(ranged(creature) ? rangedWaits : meleeWaits);
-            for (const auto &one : floor) meleeThere = meleeThere || !ranged(one.creature);
-            for (int y = y0 + 1; y < y0 + h - 1; ++y)
-                for (int x = x0 + 1; x < x0 + w - 1; ++x) best = std::max(best, place(x, y, joins));
-            const bool crowded = !joins && best < 0 && !meleeThere; // ranged fighters alone hold the floor
-            const bool meleeMay = joins ? meleeWaits && best >= 0 : meleeWaits > 1 && (best >= 0 || crowded);
+            for (const uint8_t *creature : captives)
+                if (get<uint32_t>(creature, 0x25E) == model::stateDropped)
+                    policyViolation(property, property.cases, "a fighter was taken out of another player's Prison");
+            pitCaptives += !captives.empty();
+            const unsigned placed = testMemory.eventCount("PIT_FIGHTER_PLACED");
             if (!dropped) {
-                if (rangedWaits) policyViolation(property, property.cases, "a ranged fighter was left waiting");
-                if (meleeMay) policyViolation(property, property.cases, "a melee fighter with a place on the floor was left waiting");
+                policyViolation(property, property.cases, "a fighter was left waiting");
                 break;
             }
             const int x = get<int32_t>(dropped, 0xF6) >> 12, y = get<int32_t>(dropped, 0xFA) >> 12;
-            bool joined = false;
+            if (tiny) {
+                ++pitSmall;
+                if (placed || !inPit(x, y)) policyViolation(property, property.cases, "a Pit too small was not left to the native slot");
+                break;
+            }
+            if (!onFloor(x, y)) {
+                policyViolation(property, property.cases, "a fighter was not dropped on the floor of the Pit");
+                break;
+            }
+            if (placed != 1) policyViolation(property, property.cases, "a placement was not recorded");
+            auto seen = look();
+            const bool settled = pitSingles(seen);
+            const bool meleeThere = std::any_of(seen.begin(), seen.end(), [](const PitSeen &one) { return !one.ranged; });
             if (ranged(dropped)) {
                 const auto away = [&](int tx, int ty) {
                     int least = 1 << 28;
-                    for (const auto &one : floor)
-                        if (!ranged(one.creature))
-                            least = std::min(least, square(tx * 16 + 8 - units(one.creature, 0x1A)) + square(ty * 16 + 8 - units(one.creature, 0x1E)));
+                    for (const auto &one : seen)
+                        if (!one.ranged) least = std::min(least, pitSquare(tx * 16 + 8 - one.x) + pitSquare(ty * 16 + 8 - one.y));
                     return least;
                 };
                 int furthest = -1;
                 for (int ty = y0 + 1; ty < y0 + h - 1; ++ty)
                     for (int tx = x0 + 1; tx < x0 + w - 1; ++tx) furthest = std::max(furthest, away(tx, ty));
-                if (!onFloor(x, y) || away(x, y) != furthest)
+                if (away(x, y) != furthest)
                     policyViolation(property, property.cases, "a ranged fighter was not dropped furthest from the melee fighters");
-                if (placed != 1) policyViolation(property, property.cases, "a placement was not recorded");
                 pitRanged += meleeThere;
-            } else if (crowded) {
-                if (!inPit(x, y) || placed) policyViolation(property, property.cases, "a fighter for the native slot was placed");
-                if (!meleeMay) policyViolation(property, property.cases, "a melee fighter was dropped without a partner");
-                ++pitCrowded;
-            } else {
-                if (!inPit(x, y) || !onFloor(x, y)) {
-                    policyViolation(property, property.cases, "a melee fighter was not dropped on the floor of the Pit");
-                    break;
-                }
-                const int here = place(x, y, joined);
-                if (here < 0) policyViolation(property, property.cases, "a melee fighter was dropped nearer another than its partner");
-                else if (here != best) policyViolation(property, property.cases, "a melee fighter was dropped nearer the others than need be");
-                if (!meleeMay) policyViolation(property, property.cases, "a melee fighter was dropped without a partner");
-                if (placed != 1) policyViolation(property, property.cases, "a placement was not recorded");
-                pitJoined += joined;
-                pitBegun += !joined;
-                pitApart += here >= 48 * 48 && !floor.empty();
+            } else if (settled) {
+                PitRank best;
+                for (int ty = y0 + 1; ty < y0 + h - 1; ++ty)
+                    for (int tx = x0 + 1; tx < x0 + w - 1; ++tx) best = std::max(best, pitRank(seen, tx, ty));
+                const PitRank here = pitRank(seen, x, y);
+                if (here.kind != best.kind)
+                    policyViolation(property, property.cases, "a melee fighter was dropped nearer another than a melee fighter to spar with");
+                else if (here != best)
+                    policyViolation(property, property.cases, "a melee fighter was dropped nearer the others than need be");
+                pitJoined += here.kind == 2;
+                pitNearMelee += here.kind == 1;
+                pitAlone += seen.empty();
+                pitAmongRanged += !seen.empty() && !meleeThere;
+                pitApart += here.kind == 1 && here.shooter < (1 << 28) && here.away >= 48 * 48;
             }
             moveToTile(dropped, x, y);
             put<uint32_t>(dropped, 0x25E, calm);
@@ -22691,40 +30888,35 @@ namespace {
             waiting.erase(std::find(waiting.begin(), waiting.end(), dropped));
             ++property.fired;
             ++property.nativeOutcome;
-            if (!onFloor(x, y)) continue; // a spectator at the rim
             // The engine's choice of the opponents.
-            Fighter *nearest = nullptr;
-            for (auto &one : floor) {
-                const auto distance = [&](const uint8_t *other) {
-                    return square(x * 16 + 8 - units(other, 0x1A)) + square(y * 16 + 8 - units(other, 0x1E));
-                };
-                if (!nearest || distance(one.creature) < distance(nearest->creature)) nearest = &one;
-            }
-            if (joined && (ranged(nearest->creature) || !free(*nearest)))
-                policyViolation(property, property.cases, "the engine would not pair the melee fighter with a free melee fighter");
-            uint8_t *const opponent = nearest ? nearest->creature : nullptr;
+            uint8_t *nearest = nullptr;
+            const auto distance = [&](const uint8_t *other) {
+                return pitSquare(x * 16 + 8 - get<int32_t>(other, 0x1A) / 256) + pitSquare(y * 16 + 8 - get<int32_t>(other, 0x1E) / 256);
+            };
+            for (uint8_t *one : floor)
+                if (!nearest || distance(one) < distance(nearest)) nearest = one;
             if (nearest) {
-                for (auto &one : floor)
-                    if (one.opponent == nearest->creature) {
-                        one.opponent = nullptr;
-                        put<uint16_t>(one.creature, 0x3F9, 0);
+                for (uint8_t *one : floor)
+                    if (get<uint16_t>(one, 0x3F9) == get<uint16_t>(nearest, 4)) {
+                        if (!keepsTarget) put<uint16_t>(one, 0x3F9, 0);
+                        else ++pitOneSided;
                     }
-                nearest->opponent = dropped;
-                put<uint16_t>(nearest->creature, 0x3F9, get<uint16_t>(dropped, 4));
-                put<uint16_t>(dropped, 0x3F9, get<uint16_t>(nearest->creature, 4));
+                put<uint16_t>(nearest, 0x3F9, get<uint16_t>(dropped, 4));
+                put<uint16_t>(dropped, 0x3F9, get<uint16_t>(nearest, 4));
             }
             put<uint32_t>(dropped, 0x3E6, get<uint32_t>(dropped, 0x3E6) | 0x8000u);
-            floor.push_back({dropped, opponent});
+            floor.push_back(dropped);
         }
         boundsLimit = 3000;
         testMemory.branchEvents.clear();
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
 
-    // [training] combat_pit_pairs (separatePitFighters) over a run of ticks: a melee fighter of the Pit that has had a ranged
-    // fighter of the Pit for its target at every look for 20 ticks is carried to a Lair, else to the Heart: the first such in
-    // the keeper's list, one per call and action. Nobody else is touched, and nothing without the entry.
-    uint64_t pitApartTaken = 0, pitApartHeart = 0, pitApartReset = 0;
+    // [training] combat_pit_pairs (movePitFighter) over a run of ticks: a melee fighter of the Pit that has had a ranged
+    // fighter of the Pit for its target at every look for 20 ticks is dropped again on the floor of the same Pit, where a melee
+    // fighter is the nearest and the ranged ones are far: the first such in the keeper's list, one per call and action, the same
+    // one not again within 300 ticks. Without such a place it is left alone. Nobody else is touched, and nothing without the entry.
+    uint64_t pitMoved = 0, pitMoveNoMelee = 0, pitMoveReset = 0, pitMoveAgain = 0, pitOutsiders = 0, pitRegap = 0;
     void pitSeparationProperty(PolicyProperty &property, Rng &rng) {
         Arguments arguments;
         prepare(Mode::TrainingMoves, rng, arguments);
@@ -22739,32 +30931,53 @@ namespace {
             room[0x18] = 0x1F;
             room[0x9A] = 1;
         }
-        const bool lair = rng.chance(75);
         t24Room(rooms[0], 5, 12, 20, 2, 2);
-        if (lair) t24Room(rooms[1], 2, 5, 5, 3, 3);
+        const int x0 = 6, y0 = 6, w = 4 + int(rng.below(5)), h = 4 + int(rng.below(5));
+        t24Room(rooms[1], 0x10, x0, y0, w, h);
+        uint8_t &cap = *at<uint8_t>(0x006F2976);
+        struct CapGuard {
+            uint8_t &cap, was;
+            ~CapGuard() { cap = was; }
+        } guard{cap, cap};
+        cap = 8;
         std::vector<uint8_t *> definitions;
         for (uint8_t *creature : own) definitions.push_back(get<uint8_t *>(creature, 0x370));
         std::sort(definitions.begin(), definitions.end());
         definitions.erase(std::unique(definitions.begin(), definitions.end()), definitions.end());
+        const uint32_t archers = 20 + rng.below(60);
         for (uint8_t *definition : definitions) {
             definition[model::spellSlotCountOffset] = 1;
-            definition[model::spellSlotOffset] = uint8_t(rng.chance(50) ? 1 : 3);
+            definition[model::spellSlotOffset] = uint8_t(rng.chance(archers) ? 1 : 3);
             definition[model::spellSlotOffset + 1] = 1;
         }
         const auto ranged = [&](const uint8_t *creature) { return get<uint8_t *>(creature, 0x370)[model::spellSlotOffset] == 1; };
         const uint16_t calm = t24CalmState();
+        for (auto &creature : arena.creatures) // nobody else stands in the Pit
+            if (get<uint16_t>(creature, 4)) moveToTile(creature, 0, 0);
+        for (int y = y0; y < y0 + h; ++y)
+            for (int x = x0; x < x0 + w; ++x) put<uint16_t>(element(x, y), 0, 0);
         std::vector<uint8_t *> fighters;
         for (uint8_t *creature : own) {
             makeLiftable(rng, creature);
             put<uint32_t>(creature, 0x25E, calm);
             put<int32_t>(creature, 0x40, 100);
             creature[0x403] = 1;
-            const bool fights = rng.chance(75);
+            const bool fights = !modelWorker(creature) && rng.chance(80);
             put<uint32_t>(creature, 0x3E6, (get<uint32_t>(creature, 0x3E6) & ~(0x8000u | 0x200000u)) | (fights ? 0x8000u : 0u));
             put<uint16_t>(creature, 0x3F9, 0);
+            moveToTile(creature, fights ? x0 + 1 + int(rng.below(uint32_t(w - 2))) : 3, fights ? y0 + 1 + int(rng.below(uint32_t(h - 2))) : 26);
             if (fights) fighters.push_back(creature);
         }
         if (fighters.size() < 2) return;
+        // In some scenes every creature that does not fight in the Pit has a ranged fighter of the Pit for its target. It is
+        // no fighter of the Pit: it is never moved, and it keeps nobody else from being moved.
+        if (property.cases % 3 == 0)
+            for (uint8_t *first : fighters)
+                if (ranged(first)) {
+                    for (uint8_t *creature : own)
+                        if (!(get<uint32_t>(creature, 0x3E6) & 0x8000u)) put<uint16_t>(creature, 0x3F9, get<uint16_t>(first, 4)), ++pitOutsiders;
+                    break;
+                }
         aao::recon::Use use = reconstructedUse();
         use.memory = &testMemory;
         use.pitPairing = rng.chance(92);
@@ -22773,28 +30986,67 @@ namespace {
         testMemory.branchEvents.clear();
         auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
         uint32_t tick = 5000 + rng.below(100000);
-        std::map<const uint8_t *, uint32_t> since;
+        std::map<const uint8_t *, uint32_t> since, moved;
         boundsLimit = 0xFFFFFFFFu;
         ++property.cases;
-        for (int call = 0; call < 40; ++call, tick += 1 + rng.below(6)) {
+        const uint32_t pace = rng.chance(50) ? 6 : 40;
+        // The scripted end of every other scene: a fighter is moved, fights a ranged one again within its 300 ticks, stops, and
+        // begins anew shortly before they are over. The 20 ticks count from the new beginning.
+        uint8_t *again = nullptr, *archer = nullptr;
+        uint32_t endTick = 0;
+        for (int call = 0; call < (property.cases % 2 ? 46 : 40); ++call, tick += 1 + rng.below(pace)) {
+            if (call >= 40) {
+                if (call == 40) {
+                    for (uint8_t *creature : own) put<uint16_t>(creature, 0x3F9, 0);
+                    for (uint8_t *creature : fighters)
+                        if (ranged(creature)) archer = archer ? archer : creature;
+                        else if (!since.count(creature)) again = again ? again : creature;
+                    if (!again || !archer || !use.pitPairing) break;
+                    endTick = tick += 400;
+                } else if (call == 41) {
+                    tick = endTick + 25;
+                } else {
+                    if (!moved.count(again) || moved[again] != endTick + 25) break; // it found no place among the melee fighters
+                    static constexpr uint32_t after[4] = {200, 245, 290, 305};
+                    tick = endTick + 25 + after[call - 42];
+                    pitRegap += call == 45;
+                }
+                put<uint16_t>(again, 0x3F9, call == 43 ? uint16_t(0) : get<uint16_t>(archer, 4));
+            }
             put<uint32_t>(arena.clock, 4, tick);
             for (uint8_t *creature : fighters) // now and then another opponent, one outside the Pit included
-                if (rng.chance(call ? 4 : 80)) put<uint16_t>(creature, 0x3F9, get<uint16_t>(own[rng.below(uint32_t(own.size()))], 4));
+                if (call < 40 && rng.chance(call ? 4 : 80)) put<uint16_t>(creature, 0x3F9, get<uint16_t>(own[rng.below(uint32_t(own.size()))], 4));
             uint8_t *expected = nullptr;
             for (uint8_t *creature : own) {
                 const uint8_t *const other = sceneObject(get<uint16_t>(creature, 0x3F9));
                 const bool mixed = (get<uint32_t>(creature, 0x3E6) & 0x8000u) && !ranged(creature) && other &&
                     get<uint16_t>(creature, 0x3F9) && (get<uint32_t>(other, 0x3E6) & 0x8000u) && ranged(other);
                 if (!mixed) {
-                    pitApartReset += since.erase(creature);
+                    pitMoveReset += since.erase(creature);
                     continue;
                 }
                 since.emplace(creature, tick);
-                if (!expected && tick - since[creature] >= 20) expected = creature;
+                if (expected || tick - since[creature] < 20) continue;
+                if (moved.count(creature) && tick - moved[creature] < 300) {
+                    ++pitMoveAgain;
+                    continue;
+                }
+                expected = creature;
             }
-            const char budget = char(rng.below(3));
-            const char left = aao::recon::separatePitFighters(keeper, budget, use);
-            const bool may = use.pitPairing && budget && expected;
+            // The best place for it, and whether there is one at all.
+            std::vector<PitSeen> seen;
+            for (const uint8_t *creature : fighters)
+                if (creature != expected)
+                    seen.push_back({creature, ranged(creature), get<uint16_t>(creature, 4), get<uint16_t>(creature, 0x3F9),
+                        get<int32_t>(creature, 0x1A) / 256, get<int32_t>(creature, 0x1E) / 256});
+            const bool settled = pitSingles(seen);
+            PitRank best;
+            for (int ty = y0 + 1; ty < y0 + h - 1; ++ty)
+                for (int tx = x0 + 1; tx < x0 + w - 1; ++tx) best = std::max(best, pitRank(seen, tx, ty));
+            const char budget = call >= 40 ? char(1) : char(rng.below(3));
+            const char left = aao::recon::movePitFighter(keeper, budget, use);
+            const bool may = use.pitPairing && budget && expected && best.kind > 0;
+            pitMoveNoMelee += use.pitPairing && budget && expected && best.kind == 0;
             const uint8_t *dropped = nullptr;
             unsigned drops = 0;
             for (const uint8_t *creature : own)
@@ -22802,24 +31054,30 @@ namespace {
                     dropped = creature;
                     ++drops;
                 }
-            if (drops != unsigned(may) || left != char(budget - may) || testMemory.eventCount("PIT_FIGHTER_SEPARATED") != unsigned(may) ||
-                (may && dropped != expected)) {
-                policyViolation(property, property.cases, may ? "a melee fighter that spars with a ranged one was not taken out of the Pit"
-                                                              : "a fighter was taken out of the Pit without need");
+            if (drops != unsigned(may) || left != char(budget - may) || testMemory.eventCount("PIT_FIGHTER_MOVED") != unsigned(may) ||
+                testMemory.eventCount("PIT_FIGHTER_PLACED") || (may && dropped != expected)) {
+                policyViolation(property, property.cases, may ? "a melee fighter that spars with a ranged one was not moved to the melee ones"
+                                                              : "a fighter was moved without need");
                 break;
             }
             testMemory.branchEvents.clear();
             if (!may) continue;
-            const uint8_t *const room = t24RoomAt(get<int32_t>(expected, 0xF6) >> 12, get<int32_t>(expected, 0xFA) >> 12);
-            if (room != rooms[lair ? 1 : 0]) policyViolation(property, property.cases, "the fighter was not carried to the Lair or the Heart");
+            const int x = get<int32_t>(expected, 0xF6) >> 12, y = get<int32_t>(expected, 0xFA) >> 12;
+            if (x <= x0 || y <= y0 || x + 1 >= x0 + w || y + 1 >= y0 + h) {
+                policyViolation(property, property.cases, "the fighter was not dropped on the floor of its Pit");
+                break;
+            }
+            if (settled && pitRank(seen, x, y) != best)
+                policyViolation(property, property.cases, "the fighter was not dropped among the melee fighters, far from the ranged ones");
             ++property.fired;
             ++property.nativeOutcome;
-            ++pitApartTaken;
-            pitApartHeart += !lair;
-            put<uint32_t>(expected, 0x25E, calm);
-            put<uint32_t>(expected, 0x3E6, get<uint32_t>(expected, 0x3E6) & ~0x8000u);
+            ++pitMoved;
+            put<uint32_t>(expected, 0x25E, calm); // on the floor it is a fighter again
+            put<uint32_t>(expected, 0x3E6, get<uint32_t>(expected, 0x3E6) | 0x8000u);
+            moveToTile(expected, x, y);
+            put<uint16_t>(expected, 0x3F9, rng.chance(50) ? get<uint16_t>(fighters[rng.below(uint32_t(fighters.size()))], 4) : 0);
             since.erase(expected);
-            fighters.erase(std::find(fighters.begin(), fighters.end(), expected));
+            moved[expected] = tick;
         }
         boundsLimit = 3000;
         testMemory.developmentMemory = {};
@@ -23152,6 +31410,962 @@ namespace {
         testMemory.branchEvents.clear();
         *at<uint16_t>(vaGoodPlayerId) = 0;
     }
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // [creatures.elite]: whole patterns played on a small model of the engine's rooms (EliteEngine): a tile sold or built
+    // splits and joins the rooms, the first tile of a room is the one built longest ago (or, now and then, any), a tile the
+    // keeper cannot pay is built free, and the Portal sends the elite creature as 004DCF50 does, with the ORIGINAL matcher
+    // 004DD130 run as it is as the judge. After every step the matcher in C++ is compared with it for a random elite.
+    // Checked on every tick: each order lies in the window, costs one unit of the budget and is paid; no tile of a
+    // Treasury, a Temple, a Portal or the Heart is sold; the pattern is completed only while the creature can come. At the
+    // end every tile is what it was, and a pattern that brought nobody is tried no more often than configured.
+    using EliteMatchCode = int(__fastcall *)(void *, void *, int);
+    struct EliteEngine {
+        uint8_t type[mapHeight][mapWidth] = {};
+        uint32_t stamp[mapHeight][mapWidth] = {};
+        uint32_t next = 1;
+        bool shuffled = false;
+        // awkward: the first tile of the Vampire's whole anchor is one from which the climb does not reach the window's corner,
+        // until that tile has been sold.
+        bool awkward = false;
+        unsigned rooms = 0, sold = 0, built = 0, free = 0, orders = 0;
+        unsigned lairUsed = 0;
+        uint32_t portalStamp = 0, portalCount = 0;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0; // the window orders may touch
+        bool outside = false, forbidden = false;
+        Rng *rng = nullptr;
+
+        void set(int x, int y, uint8_t room) {
+            type[y][x] = room;
+            stamp[y][x] = room ? next++ : 0;
+        }
+        // The rooms of the player from the tiles: one object of the arena each.
+        bool rebuild() {
+            static int label[mapHeight][mapWidth];
+            std::memset(label, 0, sizeof(label));
+            rooms = 0;
+            unsigned lairLeft = lairUsed;
+            for (int sy = 0; sy < mapHeight; ++sy)
+                for (int sx = 0; sx < mapWidth; ++sx) {
+                    if (!type[sy][sx]) {
+                        put<uint16_t>(element(sx, sy), 2, 0);
+                        continue;
+                    }
+                    if (label[sy][sx]) continue;
+                    if (rooms >= unsigned(roomSlots)) return false;
+                    uint8_t *const room = arena.rooms[rooms];
+                    const uint16_t id = uint16_t(roomIdBase + rooms);
+                    *at<uint8_t *>(vaSceneObjects + uint32_t(id) * 4) = room;
+                    std::memset(room, 0, sizeof(arena.rooms[0]));
+                    put<uint32_t>(room, 0, 0xDEAD0000u + rooms);
+                    put<uint16_t>(room, 4, id);
+                    std::vector<std::pair<int, int>> tiles{{sx, sy}};
+                    label[sy][sx] = int(++rooms);
+                    int fx = sx, fy = sy;
+                    for (size_t at = 0; at < tiles.size(); ++at) {
+                        const auto [x, y] = tiles[at];
+                        if (stamp[y][x] < stamp[fy][fx]) fx = x, fy = y;
+                        put<uint16_t>(element(x, y), 2, id);
+                        static constexpr int steps[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (const auto &step : steps) {
+                            const int nx = x + step[0], ny = y + step[1];
+                            if (!inMap(nx, ny) || label[ny][nx] || type[ny][nx] != type[sy][sx]) continue;
+                            label[ny][nx] = int(rooms);
+                            tiles.push_back({nx, ny});
+                        }
+                    }
+                    if (shuffled && rng) std::tie(fx, fy) = tiles[rng->below(uint32_t(tiles.size()))];
+                    if (awkward && type[sy][sx] == 6 && tiles.size() == 32)
+                        for (const auto &[tx, ty] : tiles) {
+                            int cx = tx, cy = ty;
+                            for (;;)
+                                if (type[cy - 1][cx] == 6) --cy;
+                                else if (type[cy][cx - 1] == 6) --cx;
+                                else break;
+                            if (cx != x0 || cy != y0) fx = tx, fy = ty;
+                        }
+                    room[0x18] = type[sy][sx];
+                    put<uint16_t>(room, 0x1D, ownId);
+                    put<uint32_t>(room, 0x27, uint32_t(fy) << 16 | uint32_t(fx));
+                    room[0x2D] = uint8_t(fx);
+                    room[0x2E] = uint8_t(fy);
+                    put<uint16_t>(room, 0xA7, uint16_t(tiles.size()));
+                    put<uint16_t>(room, 0x67, uint16_t(tiles.size()));
+                    if (type[sy][sx] == 2) {
+                        const unsigned used = std::min<unsigned>(lairLeft, unsigned(tiles.size()));
+                        put<uint16_t>(room, 0x6B, uint16_t(used));
+                        lairLeft -= used;
+                    }
+                    if (type[sy][sx] == 3) {
+                        put<uint32_t>(room, 0x49, portalStamp);
+                        put<uint32_t>(room, 0x4D, portalCount);
+                    }
+                }
+            put<uint16_t>(arena.player, 0x36, rooms ? uint16_t(roomIdBase) : uint16_t(0));
+            for (unsigned i = 0; i < rooms; ++i)
+                put<uint16_t>(arena.rooms[i], 8, i + 1 < rooms ? uint16_t(roomIdBase + i + 1) : uint16_t(0));
+            return true;
+        }
+        void order(int x, int y) {
+            ++orders;
+            outside |= x < x0 || y < y0 || x > x1 || y > y1;
+        }
+        void sell(int x, int y) { // 004C5DB0 after its opening test
+            order(x, y);
+            if (!inMap(x, y) || !type[y][x] || scripted(256) < saleRefusals) return;
+            const uint8_t was = type[y][x];
+            forbidden |= was == 1 && !ownPattern(x, y);
+            forbidden |= was == 13 && !ownPattern(x, y);
+            forbidden |= was == 3 || was == 5;
+            put<int32_t>(arena.player, 0x7E, get<int32_t>(arena.player, 0x7E) + get<uint16_t>(arena.roomData[was], 0x43F) / 2);
+            set(x, y, 0);
+            ++sold;
+            awkward = awkward && was != 6;
+            rebuild();
+        }
+        void build(int x, int y, uint8_t room) { // 004C5B40: free when its price is above the gold
+            order(x, y);
+            if (!inMap(x, y) || type[y][x] || (sceneFlags(x, y) & 1) || sceneOwner(x, y) != ownId) return;
+            const int32_t price = get<uint16_t>(arena.roomData[room], 0x43F), gold = get<int32_t>(arena.player, 0x7E);
+            if (uint32_t(price) > uint32_t(gold)) ++free;
+            else put<int32_t>(arena.player, 0x7E, gold - price);
+            set(x, y, room);
+            ++built;
+            rebuild();
+        }
+        // Tiles that held no such room before the pattern: the keeper may sell what it built itself.
+        uint8_t initial[mapHeight][mapWidth] = {};
+        bool ownPattern(int x, int y) const { return initial[y][x] != type[y][x]; }
+        int freeBeds() const {
+            int beds = 0;
+            for (unsigned i = 0; i < rooms; ++i)
+                if (arena.rooms[i][0x18] == 2) beds += int(get<uint16_t>(arena.rooms[i], 0x67)) - int(get<uint16_t>(arena.rooms[i], 0x6B));
+            for (const uint8_t *creature : ownCreatures())
+                beds -= get<uint16_t>(creature, 0x3B7) == 0 && get<const uint8_t *>(creature, 0x370)[0x771] != 0;
+            return beds;
+        }
+        bool matches(unsigned id) const { // the original 004DD130 for the keeper's first room
+            const uint32_t world = *at<uint32_t>(0x006ED484); // the image's world, which the properties after this one use
+            *at<uint32_t>(0x006ED484) = uint32_t(reinterpret_cast<uintptr_t>(arena.world));
+            const bool stands = rooms && reinterpret_cast<EliteMatchCode>(at<void>(0x004DD130))(arena.rooms[0], nullptr, int(id)) != 0;
+            *at<uint32_t>(0x006ED484) = world;
+            return stands;
+        }
+    };
+    EliteEngine eliteScene;
+
+    uint8_t *__fastcall worldCreatureData(void *, void *, uint8_t type) { // slot 0x1C8, 0050E3A0 (elite_recruitment only)
+        if (!eliteEngine) fatal(3, "a creature definition was asked for outside elite_recruitment");
+        for (auto &definition : arena.definitions)
+            if (definition[0x770] == type) return definition;
+        return arena.definitions[modelDefinitions - 1];
+    }
+
+    uint64_t elitePatternSeen[13] = {}, eliteArrivals = 0, eliteTimeouts = 0, eliteWastes = 0, eliteHolds = 0, eliteLosses = 0,
+        eliteGoldWaits = 0, eliteDug = 0, eliteOff = 0, eliteRepaired = 0, eliteRefusals = 0, eliteMatched = 0, eliteNoPlace = 0,
+        eliteGates = 0, eliteMendedHeld = 0, eliteChanged = 0, eliteStuck = 0,
+        eliteProtected = 0, eliteTouched = 0, eliteUnprotected = 0, eliteTaken = 0, eliteTwins = 0;
+    void eliteRecruitmentProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        sceneAlliances(false);
+        arena.script.sceneWorld = 1; // the engine's answer whether a room may stand on a tile is the map's
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const auto own = ownCreatures();
+        if (own.size() < 3) return;
+        static const uint16_t prices[17] = {0, 200, 300, 0, 300, 0, 600, 400, 0, 1000, 600, 750, 1250, 3000, 1200, 750, 750};
+        for (int type = 1; type < 17; ++type) {
+            put<uint16_t>(arena.roomData[type], 0x43F, prices[type]);
+            arena.roomData[type][0x43D] |= 0x80;
+            arena.script.availability[type] = 3;
+        }
+        put<uint16_t>(arena.neutral, 0x36, 0);
+        put<uint16_t>(arena.enemy, 0x36, 0);
+        put<uint16_t>(arena.player, 0x132, 0);
+        const unsigned at0 = rng.below(13), id = 32 + at0;
+        const uint8_t *const record = at<uint8_t>(0x006A1998) + 0x3F * at0;
+        const int w = int(get<uint32_t>(record, 6)), h = int(get<uint32_t>(record, 10));
+        const uint8_t anchor = record[1];
+        const unsigned area = get<uint32_t>(record, 2);
+        const auto grid = [&](int column, int row) { return record[14 + row * 7 + column]; };
+
+        // The ground: mostly the keeper's field; a room of the pattern's main kind where the pattern will fit, whole (a
+        // square), partly, or none; some of the ground still solid.
+        eliteScene = EliteEngine{};
+        EliteEngine &engine = eliteScene;
+        engine.rng = &rng;
+        engine.awkward = id == 42 && rng.chance(60);
+        const bool awkward = engine.awkward;
+        engine.shuffled = !awkward && rng.chance(id == 42 ? 70 : 15); // from a tile of its bent anchor the climb can stop short
+        const int hx = 5 + int(rng.below(uint32_t(28 - 5 - w))), hy = 9 + int(rng.below(uint32_t(28 - 9 - h)));
+        unsigned count[17] = {};
+        for (int row = 0; row < h; ++row)
+            for (int column = 0; column < w; ++column) ++count[grid(column, row)];
+        uint8_t main = 0;
+        for (uint8_t type = 1; type < 17; ++type)
+            if (count[type] > count[main]) main = type;
+        const unsigned host = rng.below(4); // 0 none, 1 the main kind on the whole window, 2 the pattern without some tiles, 3 both kinds
+        for (int row = 0; row < h; ++row)
+            for (int column = 0; column < w; ++column) {
+                const uint8_t want = grid(column, row);
+                if (host == 1) engine.set(hx + column, hy + row, main);
+                else if (host == 2 && !rng.chance(20)) engine.set(hx + column, hy + row, want);
+                else if (host == 3) engine.set(hx + column, hy + row, rng.chance(85) ? want : main);
+            }
+        if (host == 2 || host == 3) // never complete at the start: the check of a pattern that stands is the matcher's
+            engine.set(hx, hy, 0);
+        const auto block = [&](uint8_t type, int x, int y, int bw, int bh) {
+            for (int ty = y; ty < y + bh; ++ty)
+                for (int tx = x; tx < x + bw; ++tx) engine.set(tx, ty, type);
+        };
+        block(5, 4, 4, 2, 2);
+        block(3, 8, 4, 2, 2);
+        block(2, 13, 3, 4, 4);
+        block(1, 20, 3, 3, 3);
+        const bool twin = area == 16 && rng.chance(20); // another room of the anchor's type and size: no pattern is begun
+        if (twin) block(anchor, 24, 3, 4, 4);
+        const bool closed = rng.chance(35);
+        unsigned solid = 0;
+        for (int y = 8; y < 29; ++y)
+            for (int x = 4; x < 29; ++x)
+                if (!engine.type[y][x] && closed && rng.chance(25)) {
+                    element(x, y)[0xA] = 1; // solid and diggable
+                    put<uint16_t>(element(x, y), 8, neutralId);
+                    ++solid;
+                }
+        arena.terrain[1][0x1CB] |= 1;
+        arena.terrain[0][0x1CB] |= 1;
+        std::memcpy(engine.initial, engine.type, sizeof(engine.type));
+
+        // The creatures: definitions 0 .. n - 2 ordinary, the last the elite's; every creature has a bed.
+        uint8_t *const elite = arena.definitions[modelDefinitions - 1];
+        const uint8_t kind = uint8_t(3 + rng.below(20));
+        for (int i = 0; i < modelDefinitions; ++i) {
+            uint8_t *const definition = arena.definitions[i];
+            put<uint32_t>(definition, 0x686, (get<uint32_t>(definition, 0x686) & ~0x8000001u) | (i == modelDefinitions - 1 ? 0x8000000u : 0u));
+            definition[0x770] = i == modelDefinitions - 1 ? uint8_t(id) : uint8_t(100 + i);
+            definition[0x771] = 1;
+        }
+        elite[0x5B3] = kind;
+        unsigned people = 0;
+        for (uint8_t *creature : own) {
+            put<uint8_t *>(creature, 0x370, arena.definitions[rng.below(modelDefinitions - 1)]);
+            creature[0x36F] = people == 0 ? kind : uint8_t(3 + rng.below(20));
+            put<uint16_t>(creature, 0x3B7, 0x200);
+            put<uint16_t>(creature, 0x3CB, 0);
+            put<int32_t>(creature, 0x40, 100);
+            ++people;
+        }
+        engine.lairUsed = rng.below(8);
+        const uint32_t base = 5 + rng.below(20), second = 1 + rng.below(3);
+        uint8_t *const levelTables = reinterpret_cast<uint8_t *>(dk2::g_pObj6F2550);
+        const uint32_t baseBefore = get<uint32_t>(levelTables, 0), secondBefore = get<uint32_t>(levelTables, 0x40);
+        put<uint32_t>(levelTables, 0, base);
+        put<uint32_t>(levelTables, 0x40, second);
+        uint32_t tick = 50000 + rng.below(1000);
+        engine.portalStamp = tick;
+        engine.portalCount = rng.below(4);
+        for (int i = 0; i < 47; ++i) put<uint32_t>(arena.player, 0xFCE + 4 * i, 0);
+        put<int32_t>(arena.world, 0x26, 100);
+        put<uint32_t>(arena.clock, 4, tick);
+        const uint8_t *const roomIds = at<uint8_t>(vaSceneObjects + uint32_t(roomIdBase) * 4);
+        std::vector<uint8_t> roomsBefore(roomIds, roomIds + 4 * roomSlots);
+        const auto finish = [&] {
+            eliteEngine = nullptr;
+            saleRefusals = 0;
+            sellTilesForTest = false;
+            put<uint32_t>(levelTables, 0, baseBefore);
+            put<uint32_t>(levelTables, 0x40, secondBefore);
+            std::memcpy(at<uint8_t>(vaSceneObjects + uint32_t(roomIdBase) * 4), roomsBefore.data(), roomsBefore.size());
+            boundsLimit = 3000;
+            testMemory.developmentMemory = {};
+            testMemory.branchEvents.clear();
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+        };
+        if (!engine.rebuild()) {
+            finish();
+            return;
+        }
+
+        // What happens on the way: 0 to 3 nothing, 4 the chance is spent elsewhere, 5 no creature comes, 6 the world fills
+        // up, 7 the beds run out, 8 a tile is taken by an enemy, 9 the gold is spent, 10 the switch is off, 11 the Portal is
+        // lost on the way, 12 a tile of the standing pattern becomes another room, 13 every sale is refused at the end.
+        // Often 6 or 7 where the anchor's first tile has to be built again: that tile is then the one held back.
+        const unsigned fate = awkward && rng.chance(60) ? 6 + rng.below(2) : rng.below(14);
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.validatePlots = true;
+        use.restoreRooms = use.expandRooms = use.restoreAccess = use.rebuildDestroyed = use.disposeBridges = false;
+        use.rebuildIsolated = 0;
+        use.upkeepSafeTiles = 3;
+        use.elite = fate != 10;
+        use.elitePriority[at0] = uint8_t(1 + rng.below(13));
+        use.eliteCheckTicks = 15;
+        use.eliteWaitLimitTicks = fate == 5 ? 60 : 400;
+        use.elitePrepareLimitTicks = 60 + rng.below(60);
+        use.eliteAttempts = 1 + rng.below(2);
+        use.eliteRetryTicks = 30;
+        use.eliteFreeBeds = rng.below(3);
+        use.eliteGoldReserve = rng.chance(30) ? 1000 : 0;
+        use.eliteMaximumDig = rng.chance(20) ? 0 : 49;
+        saleRefusals = rng.chance(15) ? 60 : 0;
+        const bool refusing = saleRefusals != 0;
+        put<int32_t>(arena.player, 0x7E, rng.chance(85) ? 250000 : int32_t(rng.below(60000)));
+        sceneKeeper(0, 0, 4, 4, 4, 4);
+        keeper.currentRoomToBuild = 0;
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.branchEvents.clear();
+        boundsLimit = 0xFFFFFFFFu;
+        eliteEngine = &engine;
+        sellTilesForTest = true;
+        auto &state = testMemory.developmentMemory.elite;
+        ++property.cases;
+
+        bool gateLost = false, changed = false, fell = false;
+        int changedX = -1, changedY = -1;
+        uint8_t changedType = 0;
+        bool came = false, stood = false, taken = false, spent = false, dug = false, blockedEnd = false;
+        int32_t goldTaken = 0;
+        int lostX = -1, lostY = -1;
+        const int budget = 1 + int(rng.below(3));
+        unsigned projects = 0;
+        for (unsigned step = 0; step < 2600; ++step) {
+            trace.clear(); // the log of engine calls is not asked here and would fill the memory
+            put<uint32_t>(arena.clock, 4, ++tick);
+            arena.script.actionCalls = 0;
+            sceneKeeper(0, 0, 4, 4, 4, 4);
+            const uint8_t phaseBefore = state.phase;
+            const unsigned ordersIdle = engine.orders;
+            aao::recon::pursueObjective(keeper, use);
+            if (engine.orders != ordersIdle) policyViolation(property, property.cases, "the look for a pattern gave an order");
+            if (phaseBefore == 0 && state.phase != 0) {
+                ++projects;
+                ++property.fired;
+                if (state.id != id) policyViolation(property, property.cases, "another elite than the configured one was chosen");
+                engine.x0 = state.x;
+                engine.y0 = state.y;
+                engine.x1 = state.x + w - 1;
+                engine.y1 = state.y + h - 1;
+            }
+            const uint32_t taskPhase = phaseOf(get<uint32_t>(arena.computer, 0));
+            if (taskPhase == 2) { // the plot dig and the Imps: the window is open ground of the keeper's
+                if (arena.computer[0x98] != 0xE5) policyViolation(property, property.cases, "the ground was not dug with the dig token");
+                dug = true;
+                unsigned solidTiles = 0;
+                for (int y = engine.y0; y <= engine.y1; ++y)
+                    for (int x = engine.x0; x <= engine.x1; ++x) solidTiles += sceneFlags(x, y) & 1;
+                put<uint16_t>(arena.taskStack, 0x4650, 0x1F4);
+                arena.script.actionCalls = 0;
+                aao::recon::roomPlotDig(keeper, 1, &use); // the task itself, to its end
+                if (phaseOf(get<uint32_t>(arena.computer, 0)) != 0) policyViolation(property, property.cases, "the dig of the window did not end");
+                if (arena.script.actionCalls < int(solidTiles)) policyViolation(property, property.cases, "a solid tile of the window was not marked");
+                for (int y = engine.y0; y <= engine.y1; ++y)
+                    for (int x = engine.x0; x <= engine.x1; ++x) {
+                        if (!(sceneFlags(x, y) & 1)) continue;
+                        element(x, y)[0xA] = 0;
+                        put<uint16_t>(element(x, y), 8, ownId);
+                    }
+            }
+            sceneKeeper(0, 0, 4, 4, 4, 4);
+            const unsigned done = engine.sold + engine.built;
+            // Fates that wait for the work to be under way.
+            const bool mended = !awkward || state.repairs != 0;
+            if (state.phase == 2 && done > 1) {
+                if (fate == 6 && mended) put<int32_t>(arena.world, 0x26, 0x1C0);
+                if (fate == 11 && !gateLost) {
+                    for (int y = 4; y < 6; ++y)
+                        for (int x = 8; x < 10; ++x) engine.set(x, y, 0), engine.initial[y][x] = 0;
+                    engine.rebuild();
+                    gateLost = true;
+                }
+                if (fate == 7 && mended) engine.lairUsed = 200, engine.rebuild(), put<uint16_t>(own[1], 0x3B7, 0);
+                if (fate == 9 && !goldTaken) {
+                    goldTaken = get<int32_t>(arena.player, 0x7E);
+                    put<int32_t>(arena.player, 0x7E, 100);
+                    spent = true;
+                }
+                if (fate == 8 && !taken) {
+                    lostX = engine.x0 + int(rng.below(uint32_t(w)));
+                    lostY = engine.y0 + int(rng.below(uint32_t(h)));
+                    put<uint16_t>(element(lostX, lostY), 8, enemyId);
+                    engine.set(lostX, lostY, 0);
+                    engine.rebuild();
+                    taken = true;
+                }
+            }
+            if (state.phase == 3 && fate == 12 && !changed && rng.chance(20)) { // somebody else's room on a tile of the pattern
+                changedX = engine.x0 + int(rng.below(uint32_t(w)));
+                changedY = engine.y0 + int(rng.below(uint32_t(h)));
+                engine.set(changedX, changedY, 6 == engine.type[changedY][changedX] ? 14 : 6);
+                if (count[engine.type[changedY][changedX]]) engine.set(changedX, changedY, 15);
+                changedType = engine.type[changedY][changedX];
+                engine.rebuild();
+                changed = true;
+                fell = !engine.matches(id);
+            }
+            if (state.phase == 4 && fate == 13) saleRefusals = 256;
+            if (goldTaken && spent && rng.chance(4)) {
+                put<int32_t>(arena.player, 0x7E, get<int32_t>(arena.player, 0x7E) + goldTaken);
+                spent = false;
+            }
+            const unsigned ordersBefore = engine.orders;
+            const char left = aao::recon::sellCapturedRooms(keeper, char(budget), use);
+            if (unsigned(budget - left) != engine.orders - ordersBefore)
+                policyViolation(property, property.cases, "an order did not cost one unit of the budget");
+            if (fell && state.phase == 3)
+                policyViolation(property, property.cases, "a pattern that no longer stands was waited for");
+            fell = false; // asked at the one step after the change
+            const bool stands = engine.matches(id);
+            for (int k = 0; k < 4; ++k) { // the window and the tiles beside it are kept free of other plots while it runs
+                const int x = 1 + int(rng.below(30)), y = 1 + int(rng.below(30));
+                const bool inside = state.phase != 0 && x >= engine.x0 - 1 && x <= engine.x1 + 1 && y >= engine.y0 - 1 && y <= engine.y1 + 1;
+                if (engine.type[y][x] || (sceneFlags(x, y) & 1) || sceneOwner(x, y) != ownId || element(x, y)[0xA] != 0) continue;
+                if (aao::recon::plotTileOpen(keeper, use, 2, x, y) == (inside && use.elite))
+                    policyViolation(property, property.cases, "the window is not kept as it should be");
+            }
+            const unsigned other = 32 + rng.below(13);
+            if (aao::recon::elitePatternStands(keeper, id) != stands ||
+                aao::recon::elitePatternStands(keeper, other) != engine.matches(other))
+                {
+                policyViolation(property, property.cases, "the matcher is not the machine code's");
+                if (std::getenv("AAO_RECON_TRACE_PROPERTIES")) std::fprintf(stderr, "elite %u other %u fate %u phase %u native %d %d own %d %d rooms %u lost %d %d\n", id, other, fate, state.phase, stands, engine.matches(other), aao::recon::elitePatternStands(keeper, id), aao::recon::elitePatternStands(keeper, other), engine.rooms, lostX, lostY);
+                }
+            eliteMatched += stands;
+            if (stands && !stood) {
+                if (get<int32_t>(arena.world, 0x26) >= 0x1C0) policyViolation(property, property.cases, "the pattern was completed in a full world");
+                if (engine.freeBeds() < 0) policyViolation(property, property.cases, "the pattern was completed without a bed");
+                if (gateLost) policyViolation(property, property.cases, "the pattern was completed without a Portal");
+                stood = true;
+            }
+            if (stands && fate == 4) put<uint32_t>(arena.player, 0xFCE + 4 * id, 1); // 004DD10C without a creature
+            const uint32_t due = (engine.portalCount * engine.portalCount + base) * second + engine.portalStamp;
+            if (stands && fate != 4 && fate != 5 && fate != 12 && tick >= due && engine.freeBeds() >= 0 && !get<uint32_t>(arena.player, 0xFCE + 4 * id)) {
+                put<uint32_t>(arena.player, 0xFCE + 4 * id, 1);
+                put<uint8_t *>(own[2], 0x370, elite);
+                own[2][0x36F] = kind; // an elite carries its ordinary kind's type
+                engine.portalStamp = tick;
+                came = true;
+            }
+            if (engine.free) {
+                policyViolation(property, property.cases, "a tile was built that was not paid");
+                break;
+            }
+            if (projects && state.phase == 0 && (came || state.attempts[at0] >= use.eliteAttempts || fate == 4)) {
+                blockedEnd = true;
+                break;
+            }
+            if (!projects && step > 40) break;
+        }
+        if (engine.outside) policyViolation(property, property.cases, "an order outside the window");
+        if (engine.forbidden) policyViolation(property, property.cases, "a tile that must stay was sold");
+        eliteTwins += twin;
+        if (twin && projects == 1 && (engine.x1 < 24 || engine.x0 > 27 || engine.y0 > 6)) // unless the twin itself is turned over
+            policyViolation(property, property.cases, "a pattern was begun beside a twin of its anchor");
+        if (fate == 10 || !projects) {
+            if (engine.orders || projects) policyViolation(property, property.cases, "something was done with the switch off, or without a project");
+            ++(fate == 10 ? eliteOff : eliteNoPlace);
+            finish();
+            return;
+        }
+        ++elitePatternSeen[at0];
+        eliteDug += dug;
+        eliteRepaired += state.repairs != 0;
+        eliteRefusals += refusing;
+        if (!blockedEnd && state.phase != 0) { // an ended one may find no place, gold or bed for its next attempt
+            policyViolation(property, property.cases, "the pattern never ended");
+            if (std::getenv("AAO_RECON_TRACE_PROPERTIES")) std::fprintf(stderr, "elite %u fate %u phase %u x %u y %u\n", id, fate, state.phase, state.x, state.y);
+        }
+        if (projects > use.eliteAttempts) policyViolation(property, property.cases, "more patterns than attempts");
+        const bool arrived = testMemory.eventCount("ELITE_ARRIVED") != 0;
+        if (arrived != came) policyViolation(property, property.cases, "the arrival was not recorded as it was");
+        if (came && testMemory.eventCount("ELITE_ARRIVED") != 1) policyViolation(property, property.cases, "an arrival was recorded twice");
+        eliteArrivals += came;
+        eliteWastes += fate == 4 && testMemory.eventCount("ELITE_CHANCE_LOST") != 0;
+        if (testMemory.eventCount("ELITE_CHANCE_LOST") != testMemory.eventCount("ELITE_PROJECT_ENDED", "outcome=WASTED"))
+            policyViolation(property, property.cases, "a lost chance ended as something else");
+        eliteGates += gateLost && !stood;
+        eliteMendedHeld += awkward && !stood && testMemory.eventCount("ELITE_PROJECT_WAITS") != 0 && testMemory.eventCount("ELITE_PATTERN_READY") == 0;
+        eliteChanged += changed;
+        eliteStuck += fate == 13 && state.phase == 0;
+        if (changed && engine.type[changedY][changedX] != changedType)
+            policyViolation(property, property.cases, "a room that is no part of the pattern was sold");
+        eliteTimeouts += fate == 5 && testMemory.eventCount("ELITE_PROJECT_ENDED", "outcome=TIME_LIMIT") != 0;
+        eliteHolds += (fate == 6 || fate == 7) && !stood && testMemory.eventCount("ELITE_PROJECT_WAITS") != 0;
+        eliteLosses += taken;
+        eliteGoldWaits += goldTaken != 0 && testMemory.eventCount("ELITE_PROJECT_WAITS", "cause=GOLD") != 0;
+        // Every tile is what it was; ground of no room holds none. A tile an enemy took, a sale the engine refused three
+        // times and rooms the gold ran out for are the exceptions, and each is counted in the record.
+        unsigned wrong = 0;
+        for (int y = 0; y < mapHeight; ++y)
+            for (int x = 0; x < mapWidth; ++x)
+                wrong += engine.type[y][x] != engine.initial[y][x] && !(x == lostX && y == lostY) && !(x == changedX && y == changedY);
+        if (wrong && !refusing && !goldTaken && fate != 13)
+            policyViolation(property, property.cases, "a room was not built back as it was");
+        // With an elite among them the ordinary rules leave it alone: a rule for its ordinary kind does not name it.
+        if (came) {
+            const auto &guest = *reinterpret_cast<const dk2::CCreature *>(own[2]);
+            if (aao::recon::eliteType(guest) != id || aao::recon::eliteType(*reinterpret_cast<const dk2::CCreature *>(own[1])) != 0)
+                policyViolation(property, property.cases, "an elite creature is not told from an ordinary one");
+            // The rule "always" for the ordinary kind: the elite stays; without [creatures.elite] it is taken for one.
+            for (uint8_t *creature : own) {
+                makeLiftable(rng, creature);
+                put<int32_t>(creature, 0x40, 100);
+                put<int32_t>(creature, 0x37A, 0);                                        // no fight
+                put<uint16_t>(creature, 0x46D, uint16_t(model::droppedCounterLimit + 1)); // nor just dropped
+                if (creature != own[2] && creature[0x36F] == kind) creature[0x36F] = uint8_t(kind + 1);
+            }
+            put<uint32_t>(own[2], 0x25E, t24CalmState());
+            eliteEngine = nullptr;
+            aao::recon::Use rules = use;
+            rules.expelAlways[0] = kind;
+            rules.expelAlwaysCount = 1;
+            rules.elite = rng.chance(60);
+            put<uint32_t>(arena.clock, 4, tick += 5000);
+            const char kept = aao::recon::expelCreatures(keeper, 1, rules);
+            if (rules.elite && kept != 1) policyViolation(property, property.cases, "an elite creature was sent away for its ordinary kind");
+            ++(rules.elite ? eliteProtected : eliteUnprotected);
+            eliteTaken += !rules.elite && kept == 0;
+        }
+        // The anchor never grew beyond its tiles while the pattern stood, or the machine code would not have matched.
+        eliteTouched += stood && area == 1 && anchor == 2;
+        property.nativeOutcome += stood;
+        finish();
+    }
+#include "hard_strategy_test.inc" // [hard_strategy]
+#include "hand_management_test.inc" // [hard_strategy.hand]
+#include "land_and_gold_test.inc" // [expansion] claim_land, [spells] create_gold
+    // [creatures.elite], one look: whether a pattern is begun, which and where, against a judgement written apart from the
+    // code: every condition of the configuration, and every window of the map with its price, tried one by one.
+    uint64_t eliteLooks[24] = {}, eliteLookTime = 0, eliteLookMost = 0;
+    enum EliteLook : unsigned { LookBegun, LookTick, LookAttack, LookPortal, LookPortalWait, LookCreatures, LookWorld, LookRooms,
+        LookNobody, LookPlace, LookGold, LookDear, LookBeds, LookReused, LookDig, LookEnemy, LookTwin, LookBeside, LookUsed,
+        LookForeign, LookRank, LookPause, LookUnavailable, LookFixed };
+    void eliteConditionsProperty(PolicyProperty &property, Rng &rng) {
+        const bool easy = rng.chance(45); // the shown pattern alone, without the conditions: the places decide
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        sceneAlliances(false);
+        arena.script.sceneWorld = 1;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const auto own = ownCreatures();
+        if (own.size() < 3) return;
+        static const uint16_t prices[17] = {0, 200, 300, 0, 300, 0, 600, 400, 0, 1000, 600, 750, 1250, 3000, 1200, 750, 750};
+        for (int type = 1; type < 17; ++type) {
+            put<uint16_t>(arena.roomData[type], 0x43F, prices[type]);
+            arena.roomData[type][0x43D] |= 0x80;
+            arena.script.availability[type] = easy || rng.chance(97) ? 3 : 2;
+        }
+        put<uint16_t>(arena.neutral, 0x36, 0);
+        put<uint16_t>(arena.enemy, 0x36, 0);
+        const bool defeated = rng.chance(5);
+        put<uint16_t>(arena.player, 0x132, defeated ? enemyId : uint16_t(0));
+
+        // The rooms: the ground of one pattern partly built, and others at random, often beside it.
+        eliteScene = EliteEngine{};
+        EliteEngine &engine = eliteScene;
+        engine.rng = &rng;
+        const auto record = [&](unsigned i) { return at<uint8_t>(0x006A1998) + 0x3F * i; };
+        const unsigned shown = easy && rng.chance(50) ? (rng.chance(33) ? 5u : rng.chance(50) ? 6u : 11u) : rng.below(13);
+        const uint8_t *const host = record(shown);
+        const int hw = int(get<uint32_t>(host, 6)), hh = int(get<uint32_t>(host, 10));
+        const int hx = 6 + int(rng.below(uint32_t(20 - hw))), hy = 9 + int(rng.below(uint32_t(18 - hh)));
+        const auto block = [&](uint8_t type, int x, int y, int w, int h) {
+            for (int ty = y; ty < y + h && ty < 29; ++ty)
+                for (int tx = x; tx < x + w && tx < 29; ++tx)
+                    if (!engine.type[ty][tx]) engine.set(tx, ty, type);
+        };
+        block(5, 4, 4, 2, 2);
+        const bool gate = rng.chance(93);
+        if (gate) block(3, 8, 4, 2, 2);
+        const unsigned filled = easy ? 1 + rng.below(2) : rng.below(3); // 0 nothing of it, 1 most of it, 2 the kinds mixed up
+        for (int row = 0; row < hh; ++row)
+            for (int column = 0; column < hw; ++column) {
+                const uint8_t want = host[14 + row * 7 + column];
+                if (filled == 1 && rng.chance(80)) engine.set(hx + column, hy + row, want);
+                if (filled == 2 && rng.chance(70)) engine.set(hx + column, hy + row, host[14 + rng.below(uint32_t(hh)) * 7 + rng.below(uint32_t(hw))]);
+            }
+        static const uint8_t kinds[] = {1, 2, 4, 6, 7, 9, 10, 11, 12, 13, 14, 15, 16};
+        for (unsigned i = rng.below(4); i-- > 0;) // beside it, of the anchor's kind
+            block(host[1], hx - 2 + int(rng.below(uint32_t(hw + 4))), hy + (rng.chance(50) ? hh : -1), 1 + int(rng.below(3)), 1);
+        for (unsigned i = rng.below(5); i-- > 0;)
+            block(kinds[rng.below(13)], 4 + int(rng.below(22)), 7 + int(rng.below(20)), 1 + int(rng.below(5)), 1 + int(rng.below(5)));
+        if (rng.chance(25)) block(host[1], 22, 3, 4, 4);
+        const uint32_t closed = rng.chance(50) ? 0 : 5 + rng.below(40), shut = rng.chance(60) ? 0 : 4 + rng.below(12);
+        for (int y = 3; y < 29; ++y)
+            for (int x = 3; x < 29; ++x) {
+                if (engine.type[y][x]) continue;
+                if (rng.chance(closed)) sceneTile(x, y, 1, neutralId);
+                else if (rng.chance(shut)) sceneTile(x, y, 2, neutralId);
+            }
+        arena.terrain[1][0x1CB] |= 1;
+        arena.terrain[0][0x1CB] |= 1;
+
+        // The creatures; the last definition is the elites', whose number each question of the code sets (one at a time).
+        unsigned people = 0, homeless = 0;
+        const uint8_t kind = uint8_t(3 + rng.below(20));
+        for (int i = 0; i < modelDefinitions; ++i) {
+            uint8_t *const definition = arena.definitions[i];
+            const bool unique = i == modelDefinitions - 1;
+            put<uint32_t>(definition, 0x686, (get<uint32_t>(definition, 0x686) & ~0x8000001u) | (unique ? 0x8000000u : 0u));
+            definition[0x770] = unique ? uint8_t(32) : uint8_t(100 + i);
+            definition[0x771] = 1;
+        }
+        arena.definitions[modelDefinitions - 1][0x5B3] = kind;
+        unsigned ordinary = 0;
+        for (uint8_t *creature : own) {
+            const bool elite = rng.chance(12);
+            put<uint8_t *>(creature, 0x370, arena.definitions[elite ? modelDefinitions - 1 : int(rng.below(modelDefinitions - 1))]);
+            creature[0x36F] = (easy && elite) || rng.chance(35) ? kind : uint8_t(3 + rng.below(20));
+            ordinary += creature[0x36F] == kind && !elite;
+            const bool bed = rng.chance(92);
+            put<uint16_t>(creature, 0x3B7, bed ? uint16_t(0x200) : uint16_t(0));
+            homeless += !bed;
+            put<uint16_t>(creature, 0x3CB, 0);
+            put<int32_t>(creature, 0x40, 100);
+            ++people;
+        }
+        const bool enemyNear = rng.chance(35);
+        const int ex = enemyNear ? hx + int(rng.below(uint32_t(hw + 3))) : 1, ey = enemyNear ? hy + int(rng.below(uint32_t(hh + 3))) : 1;
+        bool guards = false;
+        static uint64_t eliteScene = 0;
+        ++eliteScene;
+        for (dk2::CCreature *creature = model::firstCreature(*reinterpret_cast<dk2::CPlayer *>(arena.enemy)); creature; creature = nullptr) {
+            uint8_t *const bytes = reinterpret_cast<uint8_t *>(creature);
+            moveToTile(bytes, ex, ey);
+            put<uint16_t>(bytes, 0x3CB, 0);
+            put<uint8_t *>(bytes, 0x370, arena.definitions[0]);
+            put<uint32_t>(bytes, 0x3E6, get<uint32_t>(bytes, 0x3E6) & ~uint32_t(model::flagNeverPicked));
+            guards = true;
+        }
+
+        engine.lairUsed = rng.below(12);
+        uint8_t *const levelTables = reinterpret_cast<uint8_t *>(dk2::g_pObj6F2550);
+        const uint32_t baseBefore = get<uint32_t>(levelTables, 0), secondBefore = get<uint32_t>(levelTables, 0x40);
+        const uint32_t base = 5 + rng.below(400), second = 1 + rng.below(3), tick = 40000 + rng.below(20000);
+        put<uint32_t>(levelTables, 0, base);
+        put<uint32_t>(levelTables, 0x40, second);
+        engine.portalStamp = tick - rng.below(600);
+        engine.portalCount = rng.below(12);
+        unsigned used = 0;
+        for (int i = 0; i < 47; ++i) {
+            const bool came = i >= 32 && i < 45 && rng.chance(15);
+            put<uint32_t>(arena.player, 0xFCE + 4 * i, came);
+            if (came) used |= 1u << (i - 32);
+        }
+        const int population = rng.chance(90) ? 100 : 0x1C0 - 12 + int(rng.below(16));
+        put<int32_t>(arena.world, 0x26, population);
+        put<uint32_t>(arena.clock, 4, tick);
+        const uint8_t *const roomIds = at<uint8_t>(vaSceneObjects + uint32_t(roomIdBase) * 4);
+        std::vector<uint8_t> roomsBefore(roomIds, roomIds + 4 * roomSlots);
+        const auto finish = [&] {
+            eliteEngine = nullptr;
+            put<uint32_t>(levelTables, 0, baseBefore);
+            put<uint32_t>(levelTables, 0x40, secondBefore);
+            std::memcpy(at<uint8_t>(vaSceneObjects + uint32_t(roomIdBase) * 4), roomsBefore.data(), roomsBefore.size());
+            boundsLimit = 3000;
+            testMemory.developmentMemory = {};
+            testMemory.armyMemory = {};
+            testMemory.branchEvents.clear();
+            put<uint16_t>(arena.player, 0x132, 0);
+            *at<uint16_t>(vaGoodPlayerId) = 0;
+        };
+        if (!engine.rebuild()) {
+            finish();
+            return;
+        }
+        bool inUse[18] = {}; // a Prison, a Torture Chamber or a Combat Pit with somebody in it
+        for (unsigned i = 0; i < engine.rooms; ++i) {
+            const uint8_t type = arena.rooms[i][0x18];
+            if ((type == 11 || type == 12 || type == 16) && rng.chance(40)) put<uint16_t>(arena.rooms[i], 0x6B, 1), inUse[i] = true;
+        }
+        const bool destroyedGate = gate && rng.chance(6);
+        if (destroyedGate)
+            for (unsigned i = 0; i < engine.rooms; ++i)
+                if (arena.rooms[i][0x18] == 3) arena.rooms[i][0x9A] |= 1;
+
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        use.validatePlots = true;
+        use.restoreRooms = use.expandRooms = use.restoreAccess = use.rebuildDestroyed = use.disposeBridges = false;
+        use.rebuildIsolated = 0;
+        use.sellCapturedEnemy = use.sellCapturedNeutral = false;
+        use.upkeepSafeTiles = 1 + rng.below(4);
+        use.elite = true;
+        for (unsigned i = 0; i < 13; ++i) use.elitePriority[i] = uint8_t(rng.chance(35) ? 0 : 1 + rng.below(4));
+        use.eliteCheckTicks = 100;
+        use.eliteAfterTicks = rng.chance(20) ? tick - 1000 + rng.below(2000) : 0;
+        use.eliteDuringAttack = rng.chance(40);
+        use.elitePortalWaitTicks = rng.chance(30) ? 1 + rng.below(600) : 0;
+        use.eliteMinimumCreatures = rng.chance(30) ? people - 1 + rng.below(3) : 0;
+        use.eliteMinimumOrdinary = rng.below(4);
+        use.eliteRooms = rng.chance(25) ? 1u << kinds[rng.below(13)] | 1u << kinds[rng.below(13)] : 0;
+        use.eliteGoldReserve = rng.chance(35) ? 1000 * rng.below(20) : 0;
+        use.eliteMaximumCost = rng.chance(30) ? 1000 + rng.below(20000) : 0;
+        use.eliteMaximumDig = rng.chance(40) ? rng.below(12) : 49;
+        use.eliteReusedPercent = rng.chance(35) ? rng.below(90) : 0;
+        use.eliteFreeBeds = rng.chance(50) ? rng.below(20) : 0;
+        use.eliteAttempts = 1 + rng.below(3);
+        use.eliteRetryTicks = 200;
+        if (easy) {
+            for (unsigned i = 0; i < 13; ++i) use.elitePriority[i] = uint8_t(i == shown);
+            use.eliteAfterTicks = use.elitePortalWaitTicks = use.eliteMinimumCreatures = use.eliteMinimumOrdinary = 0;
+            use.eliteRooms = use.eliteReusedPercent = use.eliteFreeBeds = use.eliteMaximumCost = 0;
+            use.eliteMaximumDig = 49;
+        }
+        int32_t gold = easy || rng.chance(60) ? 200000 : int32_t(rng.below(60000));
+        if (easy) // one condition by itself, near the value that decides
+            switch (rng.below(9)) {
+            case 0:
+                gold = 4000 + int32_t(rng.below(50000));
+                use.eliteGoldReserve = 1000 * (1 + rng.below(30));
+                break;
+            case 1: use.eliteMinimumOrdinary = ordinary + rng.below(2); break;
+            case 2: use.eliteFreeBeds = 1 + rng.below(20); break;
+            case 3: use.eliteReusedPercent = 10 + rng.below(80); break;
+            case 4: use.eliteMaximumCost = 500 + rng.below(20000); break;
+            case 5: use.eliteMaximumDig = rng.below(8); break;
+            case 6: use.eliteMinimumCreatures = people + rng.below(2); break;
+            case 7: arena.script.availability[host[14 + rng.below(uint32_t(hh)) * 7 + rng.below(uint32_t(hw))]] = 2; break;
+            default: break;
+            }
+        put<int32_t>(arena.player, 0x7E, gold);
+        sceneKeeper(0, 0, 4, 4, 4, 4);
+        keeper.currentRoomToBuild = 0;
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.routeMemory = {};
+        testMemory.branchEvents.clear();
+        boundsLimit = 0xFFFFFFFFu;
+        const bool attack = !easy && rng.chance(20);
+        if (attack) testMemory.armyMemory.phase = aao::recon::Memory::ArmyOperation::Phase::Fighting;
+        auto &state = testMemory.developmentMemory.elite;
+        state.known = !easy && rng.chance(60);
+        state.tick = tick - (rng.chance(80) ? 100 + rng.below(300) : rng.below(100));
+        for (unsigned i = 0; i < 13; ++i)
+            if (!easy && rng.chance(25)) state.attempts[i] = uint8_t(1 + rng.below(3)), state.retryTick[i] = tick - rng.below(400);
+        std::vector<uint8_t> attempts(state.attempts, state.attempts + 13);
+        std::vector<uint32_t> retry(state.retryTick, state.retryTick + 13);
+        const bool looks = !state.known || tick - state.tick >= 100;
+
+        // The judgement.
+        unsigned owned = 0, why = LookBegun;
+        int beds = -int(homeless);
+        for (unsigned i = 0; i < engine.rooms; ++i) {
+            owned |= 1u << arena.rooms[i][0x18];
+            if (arena.rooms[i][0x18] == 2) beds += int(get<uint16_t>(arena.rooms[i], 0x67)) - int(get<uint16_t>(arena.rooms[i], 0x6B));
+        }
+        const uint32_t due = (engine.portalCount * engine.portalCount + base) * second + engine.portalStamp;
+        const bool portal = gate && !destroyedGate && !defeated;
+        if (!looks) why = LookTick;
+        else if (tick < use.eliteAfterTicks) why = LookTick;
+        else if (attack && !use.eliteDuringAttack) why = LookAttack;
+        else if (!portal) why = LookPortal;
+        else if (use.elitePortalWaitTicks && due > tick && due - tick > use.elitePortalWaitTicks) why = LookPortalWait;
+        else if (people < use.eliteMinimumCreatures) why = LookCreatures;
+        else if (population >= 0x1C0 - 8) why = LookWorld;
+        else
+            for (int type = 1; type < 17; ++type)
+                if ((use.eliteRooms >> type & 1) && !(owned >> type & 1) && arena.script.availability[type] == 3) why = LookRooms;
+        struct Choice {
+            unsigned rank, score, elite, distance;
+            int y, x;
+            auto key() const { return std::tie(rank, score, elite, distance, y, x); }
+        } best{99, 0, 0, 0, 0, 0};
+        const auto tileType = [&](int x, int y) -> int { return inMap(x, y) ? engine.type[y][x] : -1; };
+        if (why == LookBegun) {
+            why = LookNobody;
+            for (unsigned i = 0; i < 13; ++i) {
+                if (used >> i & 1) ++eliteLooks[LookUsed];
+                if (!use.elitePriority[i]) ++eliteLooks[LookRank];
+                if (!use.elitePriority[i] || (used >> i & 1)) continue;
+                const uint8_t *const grid = record(i);
+                const int w = int(get<uint32_t>(grid, 6)), h = int(get<uint32_t>(grid, 10));
+                const unsigned area = get<uint32_t>(grid, 2);
+                const auto cell = [&](int column, int row) { return int(grid[14 + row * 7 + column]); };
+                unsigned rooms = 0;
+                for (int c = 0; c < w * h; ++c) rooms |= 1u << cell(c % w, c / w);
+                bool may = true;
+                for (int type = 1; type < 17; ++type) may = may && (!(rooms >> type & 1) || arena.script.availability[type] == 3);
+                if (!may) {
+                    ++eliteLooks[LookUnavailable];
+                    continue;
+                }
+                if (attempts[i] >= use.eliteAttempts || (attempts[i] && tick - retry[i] < 200)) {
+                    ++eliteLooks[LookPause];
+                    continue;
+                }
+                if (ordinary < use.eliteMinimumOrdinary) continue;
+                if (why == LookNobody) why = LookPlace;
+                for (int y0 = 1; y0 + h < mapHeight; ++y0)
+                    for (int x0 = 1; x0 + w < mapWidth; ++x0) {
+                        int build = 0, rebuild = 0, back = 0, dig = 0, reused = 0, changed = 0, bedChange = 0;
+                        unsigned refused = 0; // the reason, 0: none
+                        bool mine = false;
+                        for (int c = 0; c < w * h && !refused; ++c) {
+                            const int x = x0 + c % w, y = y0 + c / w, want = cell(c % w, c / w), has = tileType(x, y);
+                            if (has > 0) {
+                                mine = true;
+                                const uint8_t *const room = sceneObject(uint16_t(get<uint16_t>(element(x, y), 2) & 0xFFF));
+                                const bool busy = inUse[(room - arena.rooms[0]) / sizeof(arena.rooms[0])];
+                                ++reused;
+                                if (has == want) continue;
+                                if (has == 1 || has == 3 || has == 5 || has == 13 || busy) refused = LookFixed;
+                                else if (!(rooms >> has & 1)) refused = LookForeign;
+                                ++changed;
+                                build += prices[want];
+                                rebuild += prices[has];
+                                back += prices[want] / 2 + prices[has] / 2;
+                                bedChange += (want == 2) - (has == 2);
+                            } else if (element(x, y)[0xA] <= 1) {
+                                const bool solid = element(x, y)[0xA] == 1;
+                                mine = mine || !solid;
+                                dig += solid;
+                                ++changed;
+                                build += prices[want];
+                                back += prices[want] / 2;
+                                bedChange += want == 2;
+                            } else refused = LookPlace;
+                        }
+                        if (refused || !changed) {
+                            if (refused) ++eliteLooks[refused];
+                            continue;
+                        }
+                        static constexpr int sides[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                        for (int c = 0; c < w * h; ++c) // the room the anchor would grow into
+                            if (area == 1 ? c == 0 : cell(c % w, c / w) == grid[1])
+                                for (const auto &side : sides) {
+                                    const int x = x0 + c % w + side[0], y = y0 + c / w + side[1];
+                                    const bool inside = x >= x0 && y >= y0 && x < x0 + w && y < y0 + h;
+                                    if (!inside && tileType(x, y) == grid[1]) refused = LookBeside;
+                                }
+                        if (area > 1)
+                            for (unsigned r = 0; r < engine.rooms; ++r) {
+                                const uint8_t *const room = arena.rooms[r];
+                                const int fx = room[0x2D], fy = room[0x2E];
+                                if (room[0x18] == grid[1] && get<uint16_t>(room, 0xA7) == area &&
+                                    (fx < x0 || fy < y0 || fx >= x0 + w || fy >= y0 + h) && !refused)
+                                    refused = LookTwin;
+                            }
+                        if (!refused && dig > int(use.eliteMaximumDig)) refused = LookDig;
+                        if (!refused && reused * 100 < int(use.eliteReusedPercent) * w * h) refused = LookReused;
+                        if (!refused && beds + bedChange < int(use.eliteFreeBeds)) refused = LookBeds;
+                        for (int c = 0; c < w * h && !mine; ++c)
+                            for (const auto &side : sides) {
+                                const int x = x0 + c % w + side[0], y = y0 + c / w + side[1];
+                                mine = mine || (inMap(x, y) && sceneOwner(x, y) == ownId && (tileType(x, y) > 0 || element(x, y)[0xA] == 0));
+                            }
+                        if (!refused && !mine) refused = LookPlace;
+                        if (guards && !refused) {
+                            static std::vector<uint8_t> threatened;
+                            static uint64_t threatenedScene = 0;
+                            if (threatenedScene != eliteScene) {
+                                threatened = threatenedReference(int(use.upkeepSafeTiles));
+                                threatenedScene = eliteScene;
+                            }
+                            for (int c = 0; c < w * h && !refused; ++c) {
+                                const int x = x0 + c % w, y = y0 + c / w;
+                                if (inMap(x, y) && threatened[size_t(y) * mapWidth + x]) refused = LookEnemy;
+                            }
+                        }
+                        const int net = build + rebuild - back;
+                        if (!refused && use.eliteMaximumCost && net > int(use.eliteMaximumCost)) refused = LookDear;
+                        if (!refused && build + rebuild + int(use.eliteGoldReserve) > gold) refused = LookGold;
+                        if (refused) {
+                            ++eliteLooks[refused];
+                            continue;
+                        }
+                        const dk2::Pos2us &heart = *keeper.cplayer->getDungeonHeartPosition();
+                        const int dx = 2 * x0 + w - 1 - 2 * int(heart.x), dy = 2 * y0 + h - 1 - 2 * int(heart.y);
+                        const Choice choice{use.elitePriority[i], unsigned(net + 100 * dig + 50 * changed), i, unsigned(dx * dx + dy * dy), y0, x0};
+                        if (best.rank == 99 || choice.key() < best.key()) best = choice;
+                    }
+            }
+            if (best.rank != 99) why = LookBegun;
+        }
+        ++eliteLooks[why];
+
+        eliteEngine = &engine;
+        ++property.cases;
+        const unsigned orders = engine.orders;
+        LARGE_INTEGER before, after;
+        QueryPerformanceCounter(&before);
+        trace.clear();
+        const bool taken = aao::recon::pursueObjective(keeper, use);
+        QueryPerformanceCounter(&after);
+        eliteLookTime += uint64_t(after.QuadPart - before.QuadPart);
+        eliteLookMost = std::max(eliteLookMost, uint64_t(after.QuadPart - before.QuadPart));
+        const bool begun = state.phase != 0;
+        property.fired += begun;
+        if (engine.orders != orders) policyViolation(property, property.cases, "the look gave an order");
+        if (begun != (why == LookBegun)) policyViolation(property, property.cases, "a pattern was begun against the conditions, or not begun");
+        else if (begun && (state.id != 32 + best.elite || state.x != best.x || state.y != best.y))
+            policyViolation(property, property.cases, "another pattern or place than the cheapest of the first rank");
+        if (begun && taken != (state.phase == 1)) policyViolation(property, property.cases, "the task slot is not taken exactly by a dig");
+        if (std::getenv("AAO_RECON_TRACE_PROPERTIES") && (begun != (why == LookBegun) || (begun && (state.id != 32 + best.elite || state.x != best.x || state.y != best.y))))
+            std::fprintf(stderr, "elite look: begun %d id %u at %u,%u; judged %u id %u at %d,%d score %u\n", begun, state.id, state.x, state.y, why, 32 + best.elite, best.x, best.y, best.score);
+        finish();
+    }
+
+    // The matcher 004DD130 in C++ against the machine code: whole and nearly whole patterns, up to three of them, with
+    // other rooms of the anchor's kind, and any tile as a room's first.
+    uint64_t eliteMatchSeen[2] = {}, eliteMatchTwice = 0;
+    void eliteMatcherProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        t24Field(rng);
+        sceneAlliances(false);
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        put<uint16_t>(arena.neutral, 0x36, 0);
+        put<uint16_t>(arena.enemy, 0x36, 0);
+        const uint8_t *const roomIds = at<uint8_t>(vaSceneObjects + uint32_t(roomIdBase) * 4);
+        std::vector<uint8_t> roomsBefore(roomIds, roomIds + 4 * roomSlots);
+        boundsLimit = 0xFFFFFFFFu;
+        for (unsigned round = 0; round < 12; ++round) {
+            eliteScene = EliteEngine{};
+            EliteEngine &engine = eliteScene;
+            engine.rng = &rng;
+            engine.shuffled = rng.chance(75);
+            const unsigned which = rng.below(13);
+            const uint8_t *const grid = at<uint8_t>(0x006A1998) + 0x3F * which;
+            const int w = int(get<uint32_t>(grid, 6)), h = int(get<uint32_t>(grid, 10));
+            const unsigned copies = 1 + rng.below(3);
+            for (unsigned copy = 0; copy < copies; ++copy) {
+                const int x0 = 4 + int(copy & 1) * 12 + int(rng.below(3)), y0 = 4 + int(copy >> 1) * 12 + int(rng.below(3));
+                const bool spoiled = rng.chance(copy ? 40 : 60);
+                const int badX = int(rng.below(uint32_t(w))), badY = int(rng.below(uint32_t(h)));
+                for (int c = 0; c < w * h; ++c) {
+                    const int column = c % w, row = c / w;
+                    uint8_t type = grid[14 + row * 7 + column];
+                    if (spoiled && column == badX && row == badY && type != grid[1]) type = rng.chance(50) ? 0 : uint8_t(6 + rng.below(4));
+                    engine.set(x0 + column, y0 + row, type);
+                }
+            }
+            if (!engine.rebuild()) continue;
+            ++property.cases;
+            trace.clear();
+            const bool stands = engine.matches(32 + which);
+            ++eliteMatchSeen[stands];
+            eliteMatchTwice += copies > 1;
+            property.fired += stands;
+            for (unsigned i = 0; i < 13; ++i)
+                if (aao::recon::elitePatternStands(keeper, 32 + i) != engine.matches(32 + i))
+                    policyViolation(property, property.cases, "the matcher is not the machine code's");
+        }
+        std::memcpy(at<uint8_t>(vaSceneObjects + uint32_t(roomIdBase) * 4), roomsBefore.data(), roomsBefore.size());
+        boundsLimit = 3000;
+    }
+
+    void eliteSells(uint32_t position) { eliteEngine->sell(int(position & 0xFFFF), int(position >> 16)); }
+    void eliteBuilds(uint32_t x, uint32_t y, int type) { eliteEngine->build(int(x), int(y), uint8_t(type)); }
 
     // [expansion]: an interrupted objective (Development::Resume) goes on first. Two neutral Portals on an open field, both
     // eligible; the further one, or the nearer, was the target of a route that gave its turn away, begun at one of the
@@ -23653,6 +32867,203 @@ namespace {
         testMemory.branchEvents.clear();
     }
 
+    // Use::requestsKeepLast (a request list of [rooms.priority] is set): the message handler with room requests (messages 32,
+    // 41 and 42) only. The build slot mostly holds a room one of them asks for; the task phase is any. Against a
+    // reference: the native handler on the same case with an empty build slot when the slot's room is not being built, the
+    // slot restored afterwards; otherwise the native handler on the unchanged case. One record per request that was kept.
+    uint64_t requestKept = 0, requestBuilding = 0, requestOther = 0, requestParked = 0;
+    void roomRequestKeptProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::Messages, rng, arguments);
+        quietStubs();
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        std::vector<uint8_t> asked;
+        for (uint8_t *message : ownMessages()) {
+            const bool open = rng.chance(60);
+            put<uint16_t>(message, 0x28, uint16_t((get<uint16_t>(message, 0x28) & ~1u) | (open ? 0u : 1u)));
+            if (!open) continue;
+            const int32_t kinds[] = {32, 41, 42, 42};
+            const int32_t kind = kinds[rng.below(4)], room = kind == 32 ? (rng.chance(80) ? 3 : 25) : int32_t(1 + rng.below(26));
+            put<int32_t>(message, 3, kind);
+            put<int32_t>(message, 0x1F, room);
+            asked.push_back(uint8_t(kind == 32 ? 2 : room));
+        }
+        const unsigned phase = rng.below(8), next = rng.below(8);
+        keeper.flags = (keeper.flags & ~(0xFFu << 22)) | (phase << 22) | (next << 26);
+        if (rng.chance(75)) keeper.flags &= ~0x10u;
+        const uint8_t building = !asked.empty() && rng.chance(75)
+            ? uint8_t(asked[rng.below(uint32_t(asked.size()))] | (rng.chance(30) ? 0x80 : 0)) : uint8_t(rng.below(27));
+        keeper.currentRoomToBuild = building;
+        // [scheduler] park_rooms: the room of the slot is being built beside it, whatever the slot does.
+        const bool parked = rng.chance(20) && (building & 0x7F) != 0;
+        const bool beingBuilt = parked || (phase >= 1 && phase <= 3) || (phase == 7 && next == 2) || !(building & 0x7F);
+        aao::recon::Use native = reconstructedUse(), enhanced = reconstructedUse();
+        enhanced.requestsKeepLast = true;
+        enhanced.memory = &testMemory;
+        std::memcpy(&preparedCase, &arena, sizeof(arena));
+        currentSide = "native policy";
+        trace.clear();
+        runPolicy(Mode::Messages, arguments, native);
+        static Arena plain;
+        std::memcpy(&plain, &arena, sizeof(arena));
+        std::memcpy(&arena, &preparedCase, sizeof(arena));
+        if (!beingBuilt) keeper.currentRoomToBuild = 0;
+        currentSide = "native policy, reference case";
+        trace.clear();
+        const uint32_t nativeResult = runPolicy(Mode::Messages, arguments, native);
+        std::memcpy(&afterOriginal, &arena, sizeof(arena));
+        reinterpret_cast<dk2::MyComputerPlayer *>(afterOriginal.computer)->currentRoomToBuild = building;
+        std::memcpy(&arena, &preparedCase, sizeof(arena));
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.developmentMemory.parkedRoom.room.held = parked;
+        testMemory.developmentMemory.parkedRoom.room.token = building;
+        testMemory.branchEvents.clear();
+        currentSide = "enhanced policy";
+        trace.clear();
+        const uint32_t result = runPolicy(Mode::Messages, arguments, enhanced);
+        currentSide = "";
+        testMemory.developmentMemory = {};
+        ++property.cases;
+        requestParked += parked && !asked.empty();
+        if (result != nativeResult || std::memcmp(&afterOriginal, &arena, sizeof(arena)))
+            policyViolation(property, property.cases, "the handler differs from the native one on the reference case");
+        const bool changed = std::memcmp(&plain, &arena, sizeof(arena)) != 0;
+        const unsigned records = testMemory.eventCount("ROOM_REQUEST_KEPT");
+        if (beingBuilt && (changed || records))
+            policyViolation(property, property.cases, "a request for the room that is being built was taken");
+        if (changed && !records) policyViolation(property, property.cases, "a request was kept without its record");
+        if (changed) ++property.fired;
+        requestKept += changed;
+        requestBuilding += beingBuilt && !asked.empty() && (building & 0x7F) != 0;
+        requestOther += !beingBuilt && !changed && !asked.empty();
+        testMemory.branchEvents.clear();
+    }
+
+    // The engine gives the tag of a dead creature to a new one. Lists that hold creatures by tag hold their type as well:
+    //   - the fighters of an operation in retreat: one of another type under the tag counts as lost, once, and the
+    //     creature that has the tag now is not lifted;
+    //   - the bodies Imps were sent to: another creature under the tag ends the rescue as lost;
+    //   - the creatures watched for a need: another creature under the tag is a new entry, its need begins now.
+    uint64_t reusedFighters = 0, reusedBodies = 0, reusedNeeds = 0, keptFighters = 0, keptBodies = 0, keptNeeds = 0;
+    void reusedTagProperty(PolicyProperty &property, Rng &rng) {
+        Arguments arguments;
+        prepare(Mode::TrainingMoves, rng, arguments);
+        quietStubs();
+        const auto own = ownCreatures();
+        if (own.size() < 3) return;
+        auto &keeper = *reinterpret_cast<dk2::MyComputerPlayer *>(arena.computer);
+        const uint32_t now = 2000 + rng.below(5000);
+        put<uint32_t>(arena.clock, 4, now);
+        for (uint8_t *creature : own) {
+            put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) & ~(model::flagLeaving | model::flagNeverPicked));
+            put<uint16_t>(creature, 0x3CB, 0);
+            put<int32_t>(creature, 0x40, 0x10000000);
+            put<int32_t>(creature, 0x37A, 0);
+            put<uint32_t>(creature, 0x25E, 0x88);
+        }
+        testMemory.reset();
+        testMemory.developmentMemory = {};
+        testMemory.armyMemory = {};
+        testMemory.branchEvents.clear();
+        aao::recon::Use use = reconstructedUse();
+        use.memory = &testMemory;
+        ++property.cases;
+
+        // The fighters of a retreat.
+        use.retreat = true;
+        use.retreatLimitTicks = 600;
+        auto &route = testMemory.routeMemory;
+        route = {};
+        route.retreat.active = route.retreat.retreating = true;
+        route.retreat.retreatTick = now;
+        std::vector<uint16_t> stale;
+        for (const uint8_t *creature : own) {
+            if (modelWorker(creature) || route.retreat.fighterCount == aao::recon::Memory::DoorBreach::fighterSlots) continue;
+            const uint16_t tag = get<uint16_t>(creature, 4);
+            const bool reused = rng.chance(40);
+            listFighter(route.retreat, tag, uint8_t(typeOfTag(tag) + reused));
+            if (reused) stale.push_back(tag);
+            ++(reused ? reusedFighters : keptFighters);
+        }
+        const unsigned listed = route.retreat.fighterCount;
+        static Arena before;
+        std::memcpy(&before, &arena, sizeof(arena));
+        const size_t from = testMemory.breaches.size();
+        aao::recon::evacuateFighters(keeper, 1, use);
+        std::vector<uint16_t> lost;
+        for (size_t i = from; i < testMemory.breaches.size(); ++i)
+            if (testMemory.breaches[i].what == aao::recon::Memory::Breach::FighterLost)
+                lost.push_back(uint16_t(testMemory.breaches[i].first));
+        if (listed && lost != stale)
+            policyViolation(property, property.cases, "the fighters lost are not those whose tag another creature has");
+        for (const uint8_t *creature : own)
+            if (std::find(stale.begin(), stale.end(), get<uint16_t>(creature, 4)) != stale.end() &&
+                !sameCreature(before, arena, creature))
+                policyViolation(property, property.cases, "the hand took a creature that only has the tag of a fighter");
+        route = {};
+        std::memcpy(&arena, &before, sizeof(arena));
+
+        // The body of a rescue.
+        use.retreat = false;
+        use.rescue = true;
+        use.rescueRetryTicks = 400;
+        uint8_t *const body = own[0];
+        const uint16_t bodyTag = get<uint16_t>(body, 4);
+        put<uint32_t>(body, 0x3E6, get<uint32_t>(body, 0x3E6) | model::flagNeverPicked);
+        put<uint32_t>(body, 0x3C7, 0);
+        const bool otherBody = rng.chance(50);
+        auto &rescue = testMemory.rescueMemory;
+        rescue = {};
+        rescue.sent[0] = {get<uint16_t>(own[1], 4), bodyTag, uint8_t(typeOfTag(bodyTag) + otherBody), now - 10, true};
+        testMemory.branchEvents.clear();
+        aao::recon::rescueFallen(keeper, 0, use);
+        if ((testMemory.eventCount("RESCUE_ENDED", "outcome=LOST") != 0) != otherBody)
+            policyViolation(property, property.cases, "a rescue did not end when another creature had the body's tag");
+        ++(otherBody ? reusedBodies : keptBodies);
+        rescue = {};
+        std::memcpy(&arena, &before, sizeof(arena));
+
+        // The watch of a need: a creature that leaves (a need of its own that carries nobody).
+        use.rescue = false;
+        use.welfare = true;
+        use.welfareFeed = use.welfarePay = use.welfareCritical = false;
+        use.welfareNeedTicks = 100;
+        use.welfareCheckTicks = 1;
+        for (uint8_t *creature : own) {
+            if (modelWorker(creature)) continue;
+            put<uint32_t>(creature, 0x3E6, get<uint32_t>(creature, 0x3E6) | model::flagLeaving);
+            const uint16_t tag = get<uint16_t>(creature, 4);
+            const bool reused = rng.chance(50);
+            auto &welfare = testMemory.developmentMemory.welfare;
+            welfare = {};
+            aao::recon::tendCreatures(keeper, 0, use); // the look that lists it
+            aao::recon::Memory::Development::Welfare::Creature *entry = nullptr;
+            for (auto &slot : welfare.creatures)
+                if (slot.tag == tag) entry = &slot;
+            if (!entry) break; // the engine's own tests keep it out of the watch
+            entry->since = now - 50;
+            if (reused) entry->type = uint8_t(entry->type + 1);
+            put<uint32_t>(arena.clock, 4, now + 5);
+            aao::recon::tendCreatures(keeper, 0, use);
+            unsigned entries = 0;
+            uint32_t since = 0;
+            for (const auto &slot : welfare.creatures)
+                if (slot.tag == tag) {
+                    ++entries;
+                    since = slot.since;
+                }
+            if (entries != 1 || since != (reused ? now + 5 : now - 50))
+                policyViolation(property, property.cases, "the need of a creature was counted from another creature's entry");
+            ++(reused ? reusedNeeds : keptNeeds);
+            break;
+        }
+        ++property.fired;
+        std::memcpy(&arena, &before, sizeof(arena));
+        testMemory.developmentMemory = {};
+        testMemory.branchEvents.clear();
+    }
+
     // Allied keepers (0.9.8). The second keeper is a keeper the keeper is allied with (its ally byte of that player's
     // number is set, as the engine's hostile test 004BF390 reads it) or, for comparison, a hostile keeper.
     //   - Route: an allied keeper's wall on the only line to the target is never marked to be dug, whatever hostile_wall
@@ -23916,6 +33327,9 @@ namespace {
     }
 
     const char *onlyProperty = nullptr;
+    const char *partProperty = nullptr; // --part property=<name>: exactly this property
+    bool listProperties = false;        // --list-properties: their names, and nothing is run
+    bool partPropertyFound = false;
     std::string runPolicyProperties(uint64_t cases, uint64_t seed, uint64_t &violations) {
         currentPhase = "policy properties";
         recordGetters = true;
@@ -23963,12 +33377,12 @@ namespace {
             // Guard Room in the room order
             {"guard_room_order"},
             // Creature welfare, Imp relocation, mining relief, room upkeep
-            {"welfare_training"}, {"welfare_jobs"}, {"welfare_step"}, {"imp_relocation"}, {"mining_relief"}, {"room_upkeep"},
+            {"welfare_training"}, {"welfare_jobs"}, {"welfare_step"}, {"imp_relocation"}, {"imp_logistics"}, {"parked_room"}, {"slot_loan"}, {"return_health"}, {"mining_relief"}, {"room_upkeep"},
             {"full_size_site"}, {"test24_rules"},
             // Wounded retreat of creatures the hand cannot take
             {"wounded_untakeable"},
             // Combat Pit safety and trapped Imps
-            {"pit_retreat"}, {"pit_evacuation"}, {"trapped_imp"}, {"pit_heal"}, {"battle_sparring"},
+            {"pit_retreat"}, {"pit_evacuation"}, {"trapped_imp"}, {"rescue_pit"}, {"pit_heal"}, {"battle_sparring"},
             // Route starts at dungeon rooms only
             {"route_origin"},
             // One primary opponent, the defence of home during its offensive, critical recovery
@@ -23987,7 +33401,51 @@ namespace {
             // Allied keepers
             {"allied_land"},
             // A loaded game, and a room lost while the keeper saves for another
-            {"save_restore_attack"}, {"save_restore_objective"}, {"planned_room_kept"}};
+            {"save_restore_attack"}, {"save_restore_objective"}, {"planned_room_kept"},
+            // Elite creatures by room patterns
+            {"elite_recruitment"}, {"elite_conditions"}, {"elite_matcher"},
+            // A request for the room built last, and the tag of a dead creature given to another
+            {"room_request_kept"}, {"reused_tag"},
+            // A route's bridge the keeper cannot pay
+            {"unpaid_bridge"},
+            // The training review names the test that stopped each fighter
+            {"training_gates"},
+            // What waits beside the task slot is read, and nothing else
+            {"work_supply"},
+            // Last: a property's draws follow from its place in this list. The loan of the task slot with the real planning
+            {"loan_planning"},
+            // The claim of an objective, the ground of the next room, a wider route
+            {"objective_claim"}, {"prepared_room"}, {"route_width"},
+            // Rooms that wait for research: the plot dug ahead
+            {"research_pending"},
+            // Rooms one tile wide, and the size of an attacking army
+            {"narrow_places"}, {"narrow_room"}, {"attack_force"}, {"narrow_work"},
+            // The competitive strategy
+            {"hard_rooms"}, {"hard_imps"}, {"hard_gold"}, {"hard_mana"}, {"hard_rules"}, {"hard_hand"}, {"battle_held_spells"},
+            // Land as an objective, and Create Gold where it works
+            {"claim_land"}, {"create_gold"},
+            // The expansion of a room that has lost tiles
+            {"broken_room"},
+            // A creature in the hand whose job rooms are gone
+            {"held_without_room"},
+            // The crew of the route in the task slot
+            {"route_imps"},
+            // The banner of the army's call: its wait, its place limit, the army's superiority, the offensive's limit
+            {"banner_rules"},
+            // The removal conditions of the army's own call in an offensive, and the gains of an offensive
+            {"offensive_call"},
+            // Land that heroes stand at: the last to be chosen, and its fight
+            // (new properties go to the end: the place in this list seeds the scenes)
+            {"guarded_land"}, {"objective_guards"},
+            // A device nobody can be dropped under, and devices that fire at the keeper's land
+            {"trap_resort"}, {"clear_threats"},
+            // The army's call taken back before its banner is made; one goal from its choice to its end
+            {"army_call_back"}, {"goal_life"},
+            // A goal that lies on water or lava; an enemy at the Heart while the army stands at its call
+            {"liquid_goal"}, {"heart_call"}, {"open_goal"}, {"parked_choice"}, {"recovery_policy"}, {"threat_survey"}, {"item_device"},
+            // The clocks of an offensive and its gathering; who of the third parties counts in a battle
+            {"army_clocks"}, {"battle_forces"},
+            {"endless_walk"}, {"hero_portals"}};
         using Runner = void (*)(PolicyProperty &, Rng &);
         const Runner runners[] = {seamAccessProperty, routeFailureProperty, failedSiteProperty, roomRequestProperty,
             capacityUntagProperty, unpaidTileProperty, initialShareProperty, plotResumeProperty, combatPitFirstProperty,
@@ -24020,10 +33478,12 @@ namespace {
             prisonerPriorityProperty, prisonerHealProperty,
             wallPassageProperty, test23RulesProperty, researchTrainingProperty, researchJobsProperty, heroFightProperty,
             guardRoomProperty, guardOrderProperty,
-            welfareTrainingProperty, welfareJobsProperty, welfareStepProperty, impRelocationProperty, miningReliefProperty,
+            welfareTrainingProperty, welfareJobsProperty, welfareStepProperty, impRelocationProperty, impLogisticsProperty, parkedRoomProperty,
+            slotLoanProperty, returnHealthProperty,
+            miningReliefProperty,
             roomUpkeepProperty, fullSizeSiteProperty, test24RulesProperty,
             woundedUntakeableProperty,
-            pitRetreatProperty, pitEvacuationProperty, trappedImpProperty, pitHealProperty, battleSparringProperty,
+            pitRetreatProperty, pitEvacuationProperty, trappedImpProperty, rescuePitProperty, pitHealProperty, battleSparringProperty,
             routeOriginProperty,
             primaryOpponentProperty, offensiveDefenceProperty, criticalRecoveryProperty, infrastructureProperty,
             sacrificeRingProperty, sacrificeOfferingProperty, sacrificeStepProperty,
@@ -24031,20 +33491,47 @@ namespace {
             pitSeparationProperty, tunnelKeptProperty, typeServedProperty, startClosedProperty,
             storageRecoveryProperty, storagePlanProperty, storageExpansionProperty, storageExpansionSiteProperty,
             alliedLandProperty,
-            saveRestoreAttackProperty, saveRestoreObjectiveProperty, plannedRoomKeptProperty};
+            saveRestoreAttackProperty, saveRestoreObjectiveProperty, plannedRoomKeptProperty,
+            eliteRecruitmentProperty,
+            eliteConditionsProperty, eliteMatcherProperty, roomRequestKeptProperty, reusedTagProperty,
+            unpaidBridgeProperty, trainingGatesProperty, workSupplyProperty, loanPlanningProperty,
+            objectiveClaimProperty, preparedRoomProperty, routeWidthProperty, researchPendingProperty,
+            narrowPlacesProperty, narrowRoomProperty, attackForceProperty, narrowWorkProperty,
+            hardRoomsProperty, hardImpsProperty, hardGoldProperty, hardManaProperty, hardRulesProperty, hardHandProperty,
+            battleHeldSpellsProperty, claimLandProperty, createGoldProperty, brokenRoomProperty,
+            heldWithoutRoomProperty, routeImpsProperty, bannerRulesProperty, offensiveCallProperty,
+            guardedLandProperty, objectiveGuardsProperty, trapResortProperty, clearThreatsProperty,
+            armyCallBackProperty, goalLifeProperty, liquidGoalProperty, heartCallProperty,
+            openGoalProperty, parkedChoiceProperty, recoveryPolicyProperty, threatSurveyProperty, itemDeviceProperty,
+            armyClocksProperty, battleForcesProperty,
+            endlessWalkProperty, heroPortalsProperty};
         static_assert(std::size(properties) == std::size(runners), "one runner per policy property");
         std::string section = "\n  \"policy_properties\": [";
         violations = 0;
         for (size_t p = 0; p < std::size(properties); ++p) {
+            if (listProperties) {
+                std::printf("property=%s\n", properties[p].name);
+                continue;
+            }
             if (onlyProperty && !std::strstr(properties[p].name, onlyProperty)) continue;
-            Rng rng{seed * 0x9E3779B97F4A7C15ull + 0x7E57ull * (p + 1) + 0x13};
-            for (uint64_t index = 0; index < cases; ++index) {
+            if (partProperty && std::strcmp(properties[p].name, partProperty) != 0) continue;
+            partPropertyFound = true;
+            Rng rng{sequenceOf(seed) + 0x7E57ull * (p + 1) + 0x13};
+            // The stand at home has situations too rare for a short run, so this property always gets its full number.
+            const uint64_t own = runners[p] == attackForceProperty && cases != 0 ? std::max<uint64_t>(cases, 5000) : cases;
+            for (uint64_t index = 0; index < own; ++index) {
                 currentCase = index;
+                // The records of a case end with it: a property that never clears them would fill the 32-bit process.
+                trace.clear();
+                actionLog.clear();
                 if (std::getenv("AAO_RECON_TRACE_PROPERTIES")) { // development: the case a crash of the test itself is in
                     std::fprintf(stderr, "%s %llu\n", properties[p].name, index);
                     std::fflush(stderr);
                 }
                 runners[p](properties[p], rng);
+                if (wrongRoomTypes) policyViolation(properties[p], properties[p].cases, "the engine was asked about a room type it does not have");
+                roomTypesJudged = false;
+                wrongRoomTypes = 0;
             }
             const auto &property = properties[p];
             violations += property.violations;
@@ -24064,6 +33551,238 @@ namespace {
                 ++violations;
                 std::printf("POLICY PROPERTY %s: never seen: %s\n", property.name, what);
             };
+            if (runners[p] == narrowPlacesProperty) {
+                exercised(placesSome != 0, "a line with places");
+                exercised(placesNone != 0, "a line without a place");
+                exercised(placesRing != 0, "places round a corner of the Heart's ring");
+                exercised(placesBothSides != 0, "walls on both sides");
+            }
+            if (runners[p] == narrowRoomProperty) {
+                std::printf("narrow_room situations: heart %llu, straight %llu, none %llu, passages %llu, waits for the wall %llu, wall came %llu, "
+                            "wait over %llu, grown %llu, asked %llu, repaired %llu, poor %llu, corner %llu, full %llu, quiet %llu, plots %llu, "
+                            "not working %llu, expansions refused %llu\n", narrowHeart, narrowStraight, narrowNone, narrowPassages, narrowWaited,
+                            narrowWallCame, narrowWaitOver, narrowGrown, narrowAskedFor, narrowRepaired, narrowPoor, narrowCorner, narrowFull,
+                            narrowQuiet, narrowPlots, narrowUnworking, narrowExpansions);
+                exercised(narrowHeart != 0, "a Workshop at the Heart's wall");
+                exercised(narrowStraight != 0, "a straight line");
+                exercised(narrowNone != 0, "no line");
+                exercised(narrowPassages != 0, "a passage to a line");
+                exercised(narrowWaited != 0, "the wait for the wall");
+                exercised(narrowWallCame != 0, "the first tile after the wall came");
+                exercised(narrowWaitOver != 0, "the first tile after the wait");
+                exercised(narrowGrown != 0, "a step of growth");
+                exercised(narrowAskedFor != 0, "a step a creature asked for");
+                exercised(narrowRepaired != 0, "a lost tile built again");
+                exercised(narrowPoor != 0, "a step that waits for its gold");
+                exercised(narrowCorner != 0, "a step that ends at a corner");
+                exercised(narrowFull != 0, "a line built to its end");
+                exercised(narrowQuiet != 0, "no step while there are places");
+                exercised(narrowWallsLost != 0, "the walls of a line lose their reinforcement");
+                exercised(narrowEarth != 0, "a step waits for the wall of the standing tiles");
+                exercised(narrowNoPlace != 0, "a line ends where no place follows");
+                exercised(narrowAtEnd != 0, "a request for a line at its end");
+                exercised(narrowUnworking != 0, "a step because the wall came after the last tile");
+                exercised(narrowPlots != 0, "another room's plot beside a line");
+            }
+            if (runners[p] == narrowWorkProperty) {
+                exercised(workDetour != 0, "a route round a narrow room's wall");
+                exercised(workThrough != 0, "a route through a narrow room's wall");
+                exercised(workCarried != 0, "an Imp carried to the wall");
+                exercised(workLeft != 0, "an Imp left at the wall");
+                exercised(workNoCall != 0, "no call of the battle step for a part of the army");
+        exercised(workDefenceNoCall != 0, "no call of the battle step during a defence of the Heart");
+                exercised(workHomeCall != 0, "a call for a fight at the Heart");
+            }
+            if (runners[p] == attackForceProperty) {
+                std::printf("attack_force situations: strong %llu, waited %llu, never %llu, part %llu, everybody %llu, not gathered %llu, raised %llu, "
+                            "hopeless %llu, went on %llu, no call %llu, called %llu, traps %llu\n", forceStrong, forceWaited, forceNever, forceParts,
+                            forceWhole, forceNotGathered, forceRaised, forceHopeless, forceWentOn, forceNoCall, forceCalled, forceTraps);
+                exercised(forceStrong != 0, "an army strong enough at once");
+                exercised(forceWaited != 0, "an army that waited and took less");
+                exercised(forceNever != 0, "an army that never attacked");
+                exercised(forceParts != 0, "a part of the army sent");
+                exercised(forceWhole != 0, "the whole army sent");
+                exercised(forceNotGathered != 0, "a group that was not gathered");
+                exercised(forceRaised != 0, "more fighters sent to a stronger defence");
+                exercised(forceHopeless != 0, "a hopeless offensive given up");
+                exercised(forceAlone != 0, "an offensive the fighters at home could still match");
+                exercised(forceHeart != 0, "a battle near the enemy Heart that everybody goes to");
+                exercised(forceHome != 0, "the defence of the keeper's own home");
+                exercised(forceHomeHeld != 0, "the defence of home during the hold of a retreat");
+                exercised(forceNotHome != 0, "a fight away from home");
+                exercised(forceBreach != 0, "an enemy behind a shut door or a wall of the home");
+                exercised(forceCutOff != 0, "an enemy near the Heart without a way to it");
+                exercised(forceDetour != 0, "an enemy with a way round to the Heart");
+                std::printf("home defence situations: danger %llu, together %llu, several %llu, regrouped %llu, nobody %llu, ended %llu, lost %llu, "
+                    "lost in danger %llu, safe room %llu\n", (unsigned long long)homeDanger, (unsigned long long)homeTogether, (unsigned long long)homeSeveral,
+                    (unsigned long long)homeRegrouped, (unsigned long long)homeNobody, (unsigned long long)homeEnded, (unsigned long long)homeLost,
+                    (unsigned long long)homeLostInDanger, (unsigned long long)homeSafeRoom);
+                exercised(homeDanger != 0, "the Heart in danger");
+                exercised(homeTogether != 0, "a group that went together");
+                exercised(homeSeveral != 0, "several that went after the wait");
+                exercised(homeRegrouped != 0, "an army that regrouped after a lost stand");
+                exercised(homeNobody != 0, "a stand nobody could be brought to");
+                exercised(homeEnded != 0, "a defence that ended");
+                exercised(homeLost != 0, "a stand lost");
+                exercised(homeLostInDanger != 0, "a stand lost beside the Heart");
+                exercised(homeSafeRoom != 0, "survivors in a room away from the battle");
+                exercised(homeFew != 0, "two fighters after a lost stand");
+                exercised(homeLong != 0, "a defence longer than an attack");
+                exercised(forceCaptives != 0, "captives of the enemy");
+                exercised(forceFighting != 0, "a fighter that fights there already");
+        exercised(homeHard[1] != 0, "a stand at home with one fighter too few for Hard");
+        exercised(homeHard[2] != 0, "a stand at home with just the fighters Hard asks for");
+        exercised(homeHard[3] != 0, "a stand at home just below Hard's share");
+        exercised(homeHard[4] != 0, "a stand at home with just Hard's share");
+        exercised(homeHard[5] != 0, "a lost stand with a hold of its own");
+        exercised(homeHard[0] != 0, "a Heart in danger, whatever Hard asks of a stand");
+        exercised(forceKeptOut != 0, "an offensive's group beside a creature an exchange waits for");
+        exercised(forceKeptHome != 0, "a creature an exchange waits for in the group of a stand at home");
+                exercised(forceLocal != 0, "a start by what stands there alone");
+                exercised(forceWentOn != 0, "an offensive that went on beyond its clock");
+                exercised(forceClockEnds != 0, "an offensive ended when its progress stopped");
+                exercised(forceNoCall != 0, "no call for a part of the army");
+                exercised(forceTraps != 0, "a trap in the defence");
+            }
+            if (runners[p] == workSupplyProperty) {
+                exercised(supplySeen[1] != 0, "tiles of the plot that could be placed");
+                exercised(supplySeen[2] != 0, "a room that could be started");
+                exercised(supplySeen[3] != 0, "a bridge that cannot be paid");
+                exercised(supplySeen[4] != 0, "a cursor on open liquid");
+                std::printf("work_supply situations: %llu scenes, plot tiles %llu, rooms %llu, unpaid bridges %llu, liquid %llu, "
+                            "tiles and rooms %llu\n", supplySeen[0], supplySeen[1], supplySeen[2], supplySeen[3], supplySeen[4],
+                            supplySeen[5]);
+            }
+            if (runners[p] == trainingGatesProperty) {
+                using aao::work::Gate;
+                for (const Gate gate : {Gate::NoRoom, Gate::Health, Gate::JustDropped, Gate::Trains, Gate::HasJob, Gate::Retreats,
+                         Gate::Fights, Gate::InHand, Gate::NoPickUp, Gate::NoSlab, Gate::Refused, Gate::SentToPit,
+                         Gate::SentToRoom, Gate::NotReached})
+                    exercised(gateSeen[unsigned(gate)] != 0, aao::work::gateName(unsigned(gate)));
+                std::printf("training_gates situations:");
+                for (unsigned gate = 0; gate < aao::work::gates; ++gate)
+                    if (gateSeen[gate]) std::printf(" %s %llu", aao::work::gateName(gate), gateSeen[gate]);
+                std::printf("\n");
+            }
+            if (runners[p] == unpaidBridgeProperty) {
+                exercised(bridgeWaits[0] != 0, "a wait for a Wooden Bridge");
+                exercised(bridgeWaits[1] != 0, "a wait for a Stone Bridge");
+                exercised(bridgePaid != 0, "a bridge that was paid");
+                std::printf("unpaid_bridge situations: wooden %llu, stone %llu, paid %llu, ended by enemy land %llu\n", bridgeWaits[0],
+                    bridgeWaits[1], bridgePaid, bridgeEnemyLand);
+            }
+            if (runners[p] == eliteRecruitmentProperty) {
+                for (const uint64_t seen : elitePatternSeen) exercised(seen != 0, "one of the thirteen patterns");
+                exercised(eliteArrivals != 0, "an elite creature that came");
+                exercised(eliteWastes != 0, "a chance that was lost");
+                exercised(eliteTimeouts != 0, "a pattern that nobody came for");
+                exercised(eliteHolds != 0, "a pattern kept incomplete while nobody could come");
+                exercised(eliteLosses != 0, "a tile of the pattern taken by an enemy");
+                exercised(eliteGoldWaits != 0, "a wait for gold");
+                exercised(eliteDug != 0, "ground dug for a pattern");
+                exercised(eliteOff != 0, "the switch off");
+                exercised(eliteRepaired != 0, "an anchor whose first tile had to be built again");
+                exercised(eliteRefusals != 0, "refused sales");
+                exercised(eliteNoPlace != 0, "no place or no gold for a pattern");
+                exercised(eliteTwins != 0, "a twin of the anchor");
+                exercised(eliteProtected != 0, "an elite creature kept from the rule of its ordinary kind");
+                exercised(eliteTaken != 0, "an elite creature taken for an ordinary one without the switch");
+                exercised(eliteTouched != 0, "a pattern with a single Lair tile as its anchor");
+                std::printf("elite_recruitment: arrivals %llu, chances lost %llu, time limits %llu, held %llu, losses %llu, gold "
+                    "waits %llu, dug %llu, repaired %llu, no place %llu, standing ticks %llu\n", eliteArrivals, eliteWastes,
+                    eliteTimeouts, eliteHolds, eliteLosses, eliteGoldWaits, eliteDug, eliteRepaired, eliteNoPlace, eliteMatched);
+            }
+            if (runners[p] == eliteRecruitmentProperty) {
+                exercised(eliteGates != 0, "a Portal lost on the way");
+                exercised(eliteMendedHeld != 0, "the anchor's rebuilt tile held back");
+                exercised(eliteChanged != 0, "another room on a tile of the standing pattern");
+                exercised(eliteStuck != 0, "sales refused while the rooms are built back");
+            }
+            if (runners[p] == hardRoomsProperty) {
+                static const char *const names[] = {"every first room stands", "the Library's pattern", "an elite creature",
+                    "the Lair corners join the Library", "the ring round the Combat Pit", "the ring joins the Pit", "a Temple of its target",
+                    "a Lair that grew", "a room not available", "no ground for a room", "nobody came for a pattern", "a Portal lost",
+                    "no gold for long", "an enemy at the Heart", "a tile lost", "the switch off", "captives", "no Imps for long",
+                    "a Treasury on gold", "the other rooms allowed", "a Combat Pit that grew", "a Hatchery that grew", "gold held back",
+                    "a room that stalled", "gold marked beside the slot", "a smaller room", "a last tile that waits", "rooms side by side",
+                    "a full Treasury that grew", "an ordinary Library", "a dear tile that waits",
+                    "a whole ring round the Combat Pit that grows", "a pattern before every target", "a pattern after two targets or more",
+                    "gold for a way no longer judged set free"};
+                std::printf("hard_rooms:");
+                for (size_t i = 0; i < std::size(names); ++i) {
+                    exercised(hardRoomsSeen[i] != 0, names[i]);
+                    std::printf(" %s %llu%s", names[i], hardRoomsSeen[i], i + 1 < std::size(names) ? "," : "\n");
+                }
+                exercised(hardRoomsSeen[HardLibraryPattern] != 0, "the first Library begun in its pattern");
+                LARGE_INTEGER second;
+                QueryPerformanceFrequency(&second);
+                std::printf("hard_rooms: a step took %.3f ms on average, %.2f ms at most\n",
+                    1000.0 * double(hardRoomsTime) / double(second.QuadPart) / double(hardRoomsSteps ? hardRoomsSteps : 1),
+                    1000.0 * double(hardRoomsWorst) / double(second.QuadPart));
+            }
+            if (runners[p] == hardImpsProperty) {
+                static const char *const names[] = {"a second Imp for a tile", "a landing away from digging", "a landing beside digging",
+                    "Imps left for the solid tiles", "without claim_first", "without spread_out"};
+                for (size_t i = 0; i < std::size(names); ++i) exercised(hardImpsSeen[i] != 0, names[i]);
+            }
+            if (runners[p] == hardGoldProperty) {
+                static const char *const names[] = {"a way taken", "a way that cannot be paid", "gold held back", "nothing held back",
+                    "a tile sold for a bridge", "infinite gold worked", "gold within reach", "the sale off",
+                    "a way that cannot be paid taken after payable_wait_ticks", "a way that cannot be paid, asked for without the entry"};
+                for (size_t i = 0; i < std::size(names); ++i) exercised(hardGoldSeen[i] != 0, names[i]);
+            }
+            if (runners[p] == hardRulesProperty) {
+                static const char *const names[] = {"no growth by need", "food for the fighters", "food for Bile Demons", "places to train",
+                    "places for Black Knights", "places for Warlocks", "places for Mistresses", "places for Bile Demons",
+                    "places for Dark Angels", "a Casino", "a Training Room", "neither of them", "a Wizard that waits", "an exchange made", "a Treasury on gold",
+                    "a Treasury beside the gold", "an army ready for guards", "an army ready for devices alone", "an army not ready",
+                    "a researcher taken to the Combat Pit", "a fighter without a job taken there", "another job kept",
+                    "the required research first", "a fighter that stays for another reason", "a researcher fetched for the Library",
+                    "the creatures of a pending exchange kept from training", "a look long past", "nothing to wait for", "an exchange made at once",
+                    "more creatures for an exchange than are kept waiting", "a wait that was too long", "a Wizard with other spells open",
+                    "a researcher kept", "a fighter back after the shorter pause", "a fighter in its pause", "a researcher kept, fetched",
+                    "a room brought to its target", "a target order of its own", "a creature type no room grows for",
+                    "other shares of a room for each creature", "a room of no stage left out"};
+                for (size_t i = 0; i < std::size(names); ++i) exercised(hardRulesSeen[i] != 0, names[i]);
+                exercised(hardPitLimited != 0, "a Combat Pit at its limit that the fighters would need larger");
+                exercised(hardPitToLimit != 0, "a Combat Pit that grows by need as far as its limit");
+                exercised(hardPitBeyond != 0, "a Combat Pit that grows to its target size whatever its limit");
+                exercised(hardUrgentSeen[0] != 0, "urgent gold taken by its share where the levels refuse");
+                exercised(hardNoPitAsked != 0, "the job moves asked whether the training comes first, without a Combat Pit");
+                exercised(hardKeptKnights != 0, "a creature of an exchange among those kept");
+                exercised(hardKeptCaptive != 0, "a creature kept, or not, because one of its type is in a Prison");
+                exercised(hardUrgentSeen[1] != 0, "urgent gold refused by its share where the levels allow");
+                exercised(hardUrgentSeen[2] != 0, "a guarded seam with other gold within reach");
+            }
+            if (runners[p] == hardHandProperty)
+                for (size_t i = 0; i < std::size(handNames); ++i) exercised(handSeen[i] != 0, handNames[i]);
+            if (runners[p] == hardManaProperty) {
+                static const char *const names[] = {"mana kept", "the switch off", "the first Imps", "no Black Knight", "the spell not known",
+                    "a store too small", "enough mana", "a wait that ended", "battle spells held back", "a fight near the Heart",
+                    "mana kept for a Wizard", "the last Warlocks kept"};
+                for (size_t i = 0; i < std::size(names); ++i) exercised(hardManaSeen[i] != 0, names[i]);
+            }
+            if (runners[p] == eliteConditionsProperty) {
+                static const char *const names[24] = {"a pattern begun", "too early", "an attack", "no Portal", "the Portal's wait",
+                    "too few creatures", "a full world", "a required room missing", "no open elite", "no place", "too little gold",
+                    "above the price limit", "too few beds", "too little reused", "too much to dig", "an enemy near",
+                    "a twin of the anchor", "a room beside the anchor", "a chance used up", "a room of another kind", "rank 0",
+                    "attempts and pause", "a room not available", "a room that must stay"};
+                LARGE_INTEGER second;
+                QueryPerformanceFrequency(&second);
+                std::printf("elite_conditions: a look took %.2f ms on average, %.2f ms at most\n",
+                    1000.0 * double(eliteLookTime) / double(second.QuadPart) / double(cases ? property.cases : 1),
+                    1000.0 * double(eliteLookMost) / double(second.QuadPart));
+                std::printf("elite_conditions:");
+                for (int i = 0; i < 24; ++i) {
+                    exercised(eliteLooks[i] != 0, names[i]);
+                    std::printf(" %s %llu%s", names[i], eliteLooks[i], i < 23 ? "," : "\n");
+                }
+            }
+            if (runners[p] == eliteMatcherProperty) {
+                exercised(eliteMatchSeen[0] != 0 && eliteMatchSeen[1] != 0, "a pattern that stands and one that does not");
+                exercised(eliteMatchTwice != 0, "two patterns of one elite");
+            }
             if (runners[p] == routePlanProperty) {
                 exercised(planLoopCases != 0, "a path where a loop could pay");
                 exercised(planLoopsCut != 0, "a cheapest walk that crosses itself");
@@ -24081,6 +33800,23 @@ namespace {
                 exercised(researchFromTraining != 0, "a researcher taken out of its training");
                 exercised(researchSentOther != 0, "a researcher of another type than the Warlock carried to the Library");
                 exercised(researchOtherLifts != 0, "another creature lifted for a job while research is wanted");
+            }
+            if (runners[p] == objectiveGuardsProperty) {
+                exercised(guardsHeld != 0, "a route held by the guards of its objective");
+                exercised(guardsStarted != 0, "a fight with the guards");
+                exercised(guardsDrops != 0, "a fighter dropped at a guard");
+                exercised(guardsOnOwn != 0, "a guard fought on the keeper's own ground");
+                exercised(guardsCleared != 0, "an arrival after the guards were beaten");
+                exercised(guardsSteps != 0, "a step towards guards out of sight");
+                exercised(guardsClaimHolds != 0, "a wait for the claim of the cursor's tile");
+                exercised(guardsAtTarget != 0, "a wait at the target");
+                exercised(guardsHall != 0, "an arrival with heroes behind a shut door");
+                exercised(guardsFar != 0, "an arrival with heroes beyond the walk");
+                exercised(guardsRival != 0, "an arrival beside a rival's creatures");
+                exercised(guardsUnready != 0, "a route given up by a keeper that is not ready");
+                exercised(guardsResumed != 0, "a fight that goes on after room planning's turn");
+                exercised(guardsRuleOff != 0, "a guarded objective with the switches off");
+                exercised(guardsOther != 0, "another objective that heroes guard");
             }
             if (runners[p] == heroFightProperty) {
                 exercised(heroRefused != 0, "a fight with heroes that is left alone");
@@ -24126,6 +33862,13 @@ namespace {
                 exercised(welfareLeft != 0, "a creature that leaves");
                 exercised(angryKept != 0, "an angry creature carried to the room of its grievance");
                 exercised(angryNative != 0, "an angry creature with the native disposal");
+                exercised(angryWaits != 0, "an angry creature kept because its remedy stands, the hand not free for it");
+                exercised(welfareAgain != 0, "a creature carried again after a carry that brought nothing");
+        exercised(welfareWayHeld != 0, "a creature on its way to its need after a carry, given its time");
+                exercised(welfareAngrier != 0, "the creature nearer to leaving before the one that waited longer");
+                exercised(welfareHeartPays != 0, "pay at the Heart: the Treasury holds less than is owed");
+                exercised(welfareFullest != 0, "pay at the fullest store: none holds what is owed");
+                exercised(welfareSold != 0, "a Treasury that waits for its sale is no help");
                 exercised(welfareCriticalCarried != 0, "a creature in critical condition carried at once");
                 exercised(welfareHoused != 0, "a creature without a bed carried onto a Lair");
                 exercised(welfareLairFull != 0, "a creature without a bed and no free bed place");
@@ -24172,17 +33915,20 @@ namespace {
                 exercised(capturedSoldLater != 0, "a captured Treasury sold once it serves no seam of the keeper");
             }
             if (runners[p] == pitPairsProperty) {
-                std::printf("combat_pit_pairs situations: melee pairs begun %llu, joined %llu, 3 tiles from the others %llu, held for a "
-                            "partner %llu, ranged %llu, native slot among ranged fighters only %llu, small Pits %llu\n",
-                    (unsigned long long)pitBegun, (unsigned long long)pitJoined, (unsigned long long)pitApart,
-                    (unsigned long long)pitHeldBack, (unsigned long long)pitRanged, (unsigned long long)pitCrowded,
-                    (unsigned long long)pitSmall);
-                exercised(pitJoined != 0, "a melee fighter joining a pair");
-                exercised(pitHeldBack != 0, "a melee fighter held for a partner");
+                std::printf("combat_pit_pairs situations: alone %llu, beside a melee fighter without a partner %llu, near melee fighters "
+                            "%llu (3 tiles from everyone %llu), among ranged fighters only %llu, ranged %llu, one-sided fights %llu, small Pits %llu\n",
+                    (unsigned long long)pitAlone, (unsigned long long)pitJoined, (unsigned long long)pitNearMelee,
+                    (unsigned long long)pitApart, (unsigned long long)pitAmongRanged, (unsigned long long)pitRanged,
+                    (unsigned long long)pitOneSided, (unsigned long long)pitSmall);
+                exercised(pitAlone != 0, "a melee fighter dropped into an empty Pit");
+                exercised(pitJoined != 0, "a melee fighter joining one without a partner");
+                exercised(pitNearMelee != 0, "a melee fighter dropped while every other one spars");
+                exercised(pitAmongRanged != 0, "a melee fighter dropped among ranged fighters only");
                 exercised(pitRanged != 0, "a ranged fighter dropped while melee fighters spar");
                 exercised(pitApart != 0, "a melee fighter three tiles from the others");
-                exercised(pitCrowded != 0, "a floor held by ranged fighters only");
-                exercised(pitSmall != 0, "a Pit too small for pairs");
+                exercised(pitOneSided != 0, "a melee fighter whose partner was taken over");
+                exercised(pitSmall != 0, "a Pit too small to be divided");
+                exercised(pitCaptives != 0, "fighters in another player's Prison");
             }
             if (runners[p] == typeServedProperty) {
                 std::printf("type_served situations: served %llu, the other room walled in %llu, too small %llu, a Lair too small for the fighters %llu\n",
@@ -24203,10 +33949,16 @@ namespace {
                 exercised(tunnelsNoSlot != 0, "a player without a free tunnel slot");
             }
             if (runners[p] == pitSeparationProperty) {
-                std::printf("pit_separation situations: taken out %llu (to the Heart %llu), opponent changed in time %llu\n",
-                    (unsigned long long)pitApartTaken, (unsigned long long)pitApartHeart, (unsigned long long)pitApartReset);
-                exercised(pitApartHeart != 0, "a melee fighter carried to the Heart");
-                exercised(pitApartReset != 0, "a melee fighter whose opponent changed in time");
+                std::printf("pit_separation situations: moved %llu, no melee fighter to go to %llu, moved a short while ago %llu, opponent "
+                            "changed in time %llu\n",
+                    (unsigned long long)pitMoved, (unsigned long long)pitMoveNoMelee, (unsigned long long)pitMoveAgain,
+                    (unsigned long long)pitMoveReset);
+                exercised(pitMoved != 0, "a melee fighter moved to the melee ones");
+                exercised(pitMoveNoMelee != 0, "a melee fighter among ranged ones only");
+                exercised(pitMoveAgain != 0, "a melee fighter that was moved a short while ago");
+                exercised(pitMoveReset != 0, "a melee fighter whose opponent changed in time");
+                exercised(pitOutsiders != 0, "a creature outside the Pit with a ranged fighter of the Pit for its target");
+                exercised(pitRegap != 0, "a moved fighter whose fight began anew shortly before its time was over");
             }
             if (runners[p] == prisonerCullProperty) {
                 std::printf("prisoner_cull situations: slaps %llu, killed %llu, given up %llu, no Graveyard %llu, left alone %llu\n",
@@ -24257,6 +34009,22 @@ namespace {
                 exercised(restoreUnlisted != 0, "a route of a kind that is not listed");
                 exercised(restoreKeepReady != 0, "a restored route kept as a running one");
             }
+            if (runners[p] == roomRequestKeptProperty) {
+                std::printf("room_request_kept situations: kept %llu, being built %llu, unchanged %llu\n",
+                    (unsigned long long)requestKept, (unsigned long long)requestBuilding, (unsigned long long)requestOther);
+                exercised(requestKept != 0, "a request for the room built last");
+                exercised(requestParked != 0, "a request beside a parked room");
+                exercised(requestBuilding != 0, "a request while the slot's room is being built");
+                exercised(requestOther != 0, "a request the slot does not matter to");
+            }
+            if (runners[p] == reusedTagProperty) {
+                std::printf("reused_tag situations: fighters %llu (kept %llu), bodies %llu (kept %llu), needs %llu (kept %llu)\n",
+                    (unsigned long long)reusedFighters, (unsigned long long)keptFighters, (unsigned long long)reusedBodies,
+                    (unsigned long long)keptBodies, (unsigned long long)reusedNeeds, (unsigned long long)keptNeeds);
+                exercised(reusedFighters && keptFighters, "fighters of a retreat, their own and under a reused tag");
+                exercised(reusedBodies && keptBodies, "a body, its own and under a reused tag");
+                exercised(reusedNeeds && keptNeeds, "a need, its own and under a reused tag");
+            }
             if (runners[p] == plannedRoomKeptProperty) {
                 std::printf("planned_room_kept situations: kept %llu, being built %llu, an empty slot %llu, the same "
                             "choice %llu\n", (unsigned long long)plannedKept, (unsigned long long)plannedBuilding,
@@ -24276,6 +34044,8 @@ namespace {
             }
             if (runners[p] == creatureExpulsionProperty) {
                 exercised(expelReplenish != 0, "a removal that waits for the army to replenish");
+                exercised(expelLeavingHeld != 0, "a removal that waits while the last creature is still on its way out");
+                exercised(expelLeavingOther != 0, "the number of the creature sent away, under another type");
                 exercised(expelStronger != 0, "a stronger unwanted creature that stays");
             }
             if (runners[p] == sacrificeRingProperty) {
@@ -24300,6 +34070,7 @@ namespace {
                 exercised(stepHeld != 0, "an offering held for the army to replenish");
                 exercised(stepBlocked != 0, "an offering that would complete another recipe");
                 exercised(stepProtected != 0, "a creature above the maximum level");
+                exercised(stepWounded != 0, "a creature below minimum_health_percent, not offered and not at hand");
                 exercised(stepOtherExpelled != 0, "a creature no recipe uses, expelled beside the Temple");
                 exercised(stepBeforeTemple != 0, "an expulsion under the rules before the Temple");
                 exercised(stepTempleLost != 0, "an offering in a lost Temple");
@@ -24380,6 +34151,129 @@ namespace {
                 exercised(relocationNoWork != 0, "no work that waits");
                 exercised(relocationRefused != 0, "a pick-up the engine refused");
                 exercised(relocationFront != 0, "an Imp carried to the claim an army by hand waits for");
+                exercised(relocationFought != 0, "a route whose objective's guards are being fought");
+            }
+            if (runners[p] == returnHealthProperty) {
+                exercised(returnSooner != 0, "a healthy fighter taken again sooner");
+                exercised(returnUnhealthy != 0, "a fighter not healthy enough");
+                exercised(returnTooSoon != 0, "a fighter dropped a moment ago");
+                exercised(returnOff != 0, "the rule off");
+            }
+            if (runners[p] == parkedRoomProperty) {
+                exercised(parkedBuilt != 0, "a parked room finished");
+                exercised(parkedFaster != 0, "a parked room finished sooner than in the slot");
+                exercised(parkedPoor != 0, "a tile that waits for gold");
+                exercised(parkedPromised != 0, "a tile that leaves the route its gold");
+                exercised(parkedFree != 0, "a tile built free");
+                exercised(parkedReplanned != 0, "a parked room given up");
+                exercised(parkedSeveral != 0, "several tiles in one tick");
+                exercised(parkedPlanning != 0, "room planning beside a parked room");
+                exercised(parkedShaped != 0, "an irregular Treasury");
+            }
+            if (runners[p] == slotLoanProperty) {
+                exercised(slotWaits != 0, "a wait of the slot");
+                exercised(slotBegins != 0, "an operation that begins in a turn");
+        exercised(slotOperationWaits != 0, "an operation that only waits counted as a wait (during_operations)");
+        exercised(slotOperationEnds != 0, "an operation that ended the slot's wait");
+        exercised(slotOperationPassed != 0, "an operation that stood for some turns and was over again");
+                exercised(slotActs != 0, "a turn that changed something");
+                exercised(loanDueCount != 0, "a loan");
+                exercised(loanEarly != 0, "a wait too short for a loan");
+                exercised(loanBusy != 0, "no loan during an operation");
+                exercised(loanRooms != 0, "a loan that began a room");
+                exercised(loanVain != 0, "a loan without a room");
+                exercised(loanFromMarking != 0, "a plot parked while it was marked");
+                exercised(loanSecond != 0, "the time between two loans");
+            }
+            if (runners[p] == loanPlanningProperty) {
+                exercised(lentAfterCheck != 0, "a room begun behind the Portal check");
+                exercised(lentRequests != 0, "a requested room begun by a loan");
+                exercised(lentExpansions != 0, "an expansion begun by a loan");
+                exercised(lentHeld != 0, "a stopped plot taken up by a loan");
+                exercised(lentPromised != 0, "a room begun beside the gold of the bridges");
+                exercised(lentPoor != 0, "a loan without the gold");
+                exercised(lentShort != 0, "gold for the room but not for the bridges as well");
+                exercised(lentUnresearched != 0, "only rooms that are still to be researched");
+                exercised(lentNothing != 0, "a loan with nothing to build");
+                exercised(lentClaims != 0, "a claim that keeps its turn");
+                exercised(lentPassages != 0, "a site that needs a passage");
+                exercised(lentNoSite != 0, "a loan without a site");
+            }
+            if (runners[p] == initialShareProperty) exercised(shareByTiles != 0, "a room admitted by its first tiles");
+            if (runners[p] == objectiveClaimProperty) {
+                exercised(claimBegun != 0, "a claim taken up");
+                exercised(claimOther != 0, "an objective that is not claimed");
+                exercised(claimOwned != 0, "an objective claimed");
+                exercised(claimLost != 0, "an objective somebody else took");
+                exercised(claimStalled != 0, "a claim that does not go on");
+                exercised(claimIdle != 0, "an idle Imp sent to the claim");
+                exercised(claimWall != 0, "an Imp from a wall sent to the claim");
+                exercised(claimWork != 0, "an Imp from other work sent to the claim");
+                exercised(claimNear != 0, "an idle Imp left beside the claim");
+            exercised(claimFar != 0, "a second, longer way from the keeper's ground to the Portal");
+            exercised(claimSlow != 0, "a claim that lasts long and goes on");
+                exercised(claimSides != 0, "a Portal with several sides to claim from");
+                exercised(claimWay != 0, "a tile of the way claimed");
+            }
+            if (runners[p] == preparedRoomProperty) {
+                exercised(groundNarrow != 0, "the ground of a narrow Workshop");
+                exercised(groundPassages != 0, "ground with a passage");
+                exercised(groundRefused != 0, "a guard that forbids it");
+                exercised(groundPoor != 0, "a room that cannot be paid soon");
+                exercised(groundGold != 0, "ground that holds gold");
+                exercised(groundSuspended != 0, "marks taken back");
+                exercised(groundBack != 0, "marks that came again");
+                exercised(groundReady != 0, "ground ready");
+                exercised(groundUnpaid != 0, "ground that waits for the gold");
+                exercised(groundTaken != 0, "ground taken by room planning");
+                exercised(groundBeside != 0, "ground taken beside a route");
+                exercised(groundWaits != 0, "a passage still closed");
+                exercised(groundStalled != 0, "ground nobody works at");
+                exercised(groundOther != 0, "ground no room fits any more");
+                exercised(groundLost != 0, "ground a rival took");
+                exercised(groundAdopted != 0, "ground taken by another room of its size");
+            }
+            if (runners[p] == researchPendingProperty) {
+                exercised(pendingPlots != 0, "a plot dug ahead of the research");
+                exercised(pendingNative != 0, "the same with the native site search");
+                exercised(pendingRoutes != 0, "a passage to such a plot");
+                exercised(pendingNoSite != 0, "no site for one");
+                exercised(pendingAgain != 0, "the same plot found again");
+                exercised(pendingMoved != 0, "a nearer plot opened by the passage to the first");
+                exercised(pendingGem != 0, "infinite gold beside the dungeon");
+                exercised(pendingDevice != 0, "a trap of the keeper on the dug ground");
+                exercised(pendingOpened != 0, "a room planned once the research is done");
+            }
+            if (runners[p] == routeWidthProperty) {
+                exercised(widthMarks != 0, "a tile beside the path");
+                exercised(widthBoth != 0, "both sides of the path");
+                exercised(widthFew != 0, "too few spare Imps");
+                exercised(widthOff != 0, "a route one tile wide");
+                exercised(widthBlocked != 0, "a side that is no earth");
+            }
+            if (runners[p] == impLogisticsProperty) {
+                exercised(logisticsWay != 0, "an Imp taken on its way");
+                exercised(logisticsIdle != 0, "an idle Imp taken");
+                exercised(logisticsWall != 0, "an Imp taken from a wall");
+                exercised(logisticsFull != 0, "a tile without a free place");
+                exercised(logisticsReserve != 0, "walls that keep their Imps");
+                exercised(logisticsDown != 0, "the last spare Imp of the walls taken");
+                exercised(logisticsGold != 0, "an idle Imp carried to marked gold");
+                exercised(logisticsMark != 0, "an Imp carried to a dig mark");
+                exercised(logisticsClaim != 0, "an Imp carried to a claim");
+                exercised(logisticsRecent != 0, "an Imp carried a short time ago");
+                exercised(logisticsLimit != 0, "the limit of a tick");
+                exercised(logisticsLast != 0, "the last unit of the budget kept");
+        exercised(logisticsHandMoved != 0, "an Imp the hand carried a moment ago left alone");
+                exercised(logisticsSecond != 0, "two tiles served in one tick");
+                exercised(logisticsEnemy != 0, "an enemy beside the work");
+        exercised(logisticsEnemyFar != 0, "an enemy beside the work that has no way to the ground there");
+                exercised(logisticsRefused != 0, "a pick-up the engine refused");
+                exercised(logisticsNear != 0, "an idle Imp left to come by itself");
+                exercised(logisticsRemote != 0, "a wall kept because no landing is near the work");
+                exercised(logisticsBrief != 0, "a wall kept because the work is nearly done");
+                exercised(logisticsGoldWall != 0, "an Imp from a wall for gold the next room waits for");
+                exercised(logisticsFought != 0, "a route whose objective's guards are being fought");
             }
             if (runners[p] == miningReliefProperty) {
                 exercised(reliefSuspended != 0, "a suspension");
@@ -24495,8 +34389,12 @@ namespace {
                 exercised(retreatAlarmPassed != 0, "an alarm beside a door that does not make it device-defended");
                 exercised(retreatFearDrops != 0, "a fighter sent against a Fear Trap");
                 exercised(retreatNoProgress != 0, "a retreat for no progress against a device");
+                exercised(retreatUntouched != 0, "a retreat after losses at a door without any damage");
+                exercised(retreatHeldRoute != 0, "another route that met the held door");
+                exercised(retreatHoldOver != 0, "a route to the door after its hold");
             }
             if (runners[p] == deviceRouteProperty) {
+                exercised(deviceResortStarts != 0, "a removal from a tile the device does not reach");
                 exercised(deviceStarted != 0, "a device removal that started");
                 exercised(deviceApproaches != 0, "a route that goes on to a device no fighter can walk to");
                 exercised(deviceApproachedStarts != 0, "a removal started once the way to the device was open");
@@ -24542,6 +34440,8 @@ namespace {
                 exercised(notReadyByCount != 0, "an army too small by the count");
                 exercised(readyDiffers != 0, "a verdict other than the native test's");
                 exercised(mayLaunchYes != 0, "attackMayLaunch answering yes");
+                exercised(plannerClockKept != 0, "a question to the planner that leaves the clock of Hard's turn");
+                exercised(plannerClockSet != 0, "a question to the planner that sets the clock of Hard's turn back");
                 exercised(mayLaunchStarted != 0, "a route started after attackMayLaunch's yes");
                 exercised(launchAsksCheck != 0, "a launch that asks for a new check of the objectives");
             }
@@ -24558,6 +34458,10 @@ namespace {
             }
             if (runners[p] == developmentTurnProperty) {
                 exercised(turnYielded != 0, "a route that gave the task slot to room planning");
+                exercised(turnGoldYielded != 0, "a route to gold that gave the task slot to room planning");
+                exercised(turnGoldKept != 0, "a route to gold that kept the slot without gold_route_yields");
+                exercised(turnGoldInTurn != 0, "a route to gold in a turn that runs already");
+                exercised(turnGateShut != 0, "a gold search kept from the turn of room planning");
                 exercised(turnStarted != 0, "a turn in which room planning started a task");
                 exercised(turnIdle != 0, "a turn in which room planning had nothing to start");
                 exercised(turnFighters != 0, "a route kept because fighters are out");
@@ -24606,6 +34510,8 @@ namespace {
             }
             if (runners[p] == goldDemandProperty) {
                 exercised(demandLeft != 0, "finite gold left unmarked because the keeper has enough");
+                exercised(demandDearer != 0, "gold marked for a room that needs more than the map's own area would");
+                exercised(demandCheaper != 0, "gold left for a room whose first share is less than the map's own area");
                 exercised(demandMarked != 0, "finite gold marked because the keeper needs it");
                 exercised(demandCarried != 0, "gold in the Imps' hands that covers the rest");
                 exercised(demandByMarks != 0, "marks of finite gold that cover the rest");
@@ -24713,6 +34619,9 @@ namespace {
             }
             if (runners[p] == prisonerPriorityProperty) {
                 exercised(priorityOther != 0, "a better prisoner instead of the drawn one");
+                exercised(priorityOwnKind != 0, "a type both lists name: the list of its own kind decides");
+                exercised(priorityOtherList != 0, "a type only the other list names takes that entry");
+                exercised(priorityUnlisted != 0, "a type neither list names stays unlisted");
                 exercised(priorityKept != 0, "the drawn prisoner is the best");
                 exercised(priorityNone != 0, "no prisoner the torture may take");
                 exercised(priorityExcluded != 0, "a do_not_convert prisoner drawn");
@@ -24747,16 +34656,22 @@ namespace {
                 exercised(lengthAround != 0, "a way round over own floor");
             }
             if (runners[p] == armyByHandProperty) {
+                exercised(handThirdTrap != 0, "a third player's trap at the battle counted for the defence");
+                exercised(handThirdCreature != 0, "a third player's creature at the battle counted for the defence");
+                exercised(handThirdElsewhere != 0, "a third player's creature that fights somebody else, not counted");
+                exercised(handThirdRetreats != 0, "an offensive that retreats before a third player's forces");
                 exercised(handAttacks != 0, "an attack by hand");
                 exercised(handRedrops != 0, "an idle fighter of the army dropped again");
                 exercised(handJoined != 0, "a call that joined the attack");
                 exercised(handManaHeld != 0, "a call held back for the mana of the battle");
+                exercised(handOwnReserve != 0, "a call held back for a larger reserve of its own");
                 exercised(handEnded != 0, "an attack by hand that ended by its limit");
                 exercised(handWaits != 0, "an army that waits for the spell without the entry");
                 exercised(handNoContact != 0, "an attack by hand ended for no contact");
                 exercised(handContactKept != 0, "an attack by hand that fought, under the contact rule");
                 exercised(handRetryRefused != 0, "a drop tile without contact refused, then free again");
                 exercised(handSightDrops != 0, "a fighter dropped in sight of an enemy (drop_in_sight)");
+        exercised(armyKeptSeen != 0, "a fighter of the army dropped beside a creature an exchange waits for");
                 exercised(handSightWaits != 0, "an army by hand that waits for an enemy in sight (drop_in_sight)");
                 exercised(handSightHidden[1] != 0, "an allied creature in sight is no enemy (drop_in_sight)");
                 exercised(handSightHidden[2] != 0, "an enemy behind a wall is not in sight (drop_in_sight)");
@@ -24766,6 +34681,9 @@ namespace {
                 exercised(handRetreats != 0, "an offensive that lost its fighters retreated");
                 exercised(handGoesOn != 0, "an offensive that made progress went on despite its losses");
                 exercised(handGoesOnWeaker != 0, "an offensive weaker than the defence went on for its progress");
+        exercised(handWentOn != 0, "an attack by hand that went on past its limit while it fought");
+        exercised(handRecoveryEnds[1] != 0, "a wait for the army's strength ended by its limit");
+        exercised(handRecoveryEnds[0] != 0, "a wait for the army's strength without a limit");
                 exercised(handLostAllAhead != 0, "an offensive with nobody left retreated despite its progress");
                 exercised(handSightHidden[4] != 0, "an enemy in sight across lava, beyond reach, is no frontline");
                 exercised(handSightHidden[5] != 0, "a destroyed door in sight is no frontline");
@@ -24802,6 +34720,139 @@ namespace {
                 exercised(originIsolated != 0, "an isolated room passed over");
             }
             if (runners[p] == pitHealProperty) {
+                exercised(pitHealSetDown != 0, "a fighter on the Pit's floor without its mark");
+                exercised(pitHealEnemy != 0, "a fighter on the Pit's floor against an enemy");
+            }
+            if (runners[p] == trapResortProperty)
+                for (size_t i = 0; i < std::size(trapResortSeen); ++i) exercised(trapResortSeen[i] != 0, trapResortNames[i]);
+            if (runners[p] == clearThreatsProperty)
+                for (size_t i = 0; i < std::size(clearThreatSeen); ++i) exercised(clearThreatSeen[i] != 0, clearThreatNames[i]);
+            if (runners[p] == armyCallBackProperty)
+                for (size_t i = 0; i < std::size(callBackSeen); ++i) exercised(callBackSeen[i] != 0, callBackNames[i]);
+            if (runners[p] == goalLifeProperty)
+                for (size_t i = 0; i < std::size(goalLifeSeen); ++i) exercised(goalLifeSeen[i] != 0, goalLifeNames[i]);
+            if (runners[p] == liquidGoalProperty)
+                for (size_t i = 0; i < std::size(liquidGoalSeen); ++i) exercised(liquidGoalSeen[i] != 0, liquidGoalNames[i]);
+            if (runners[p] == parkedChoiceProperty) {
+                exercised(parkedChoiceMoved != 0, "the room the order would choose is being built beside the slot: the next one");
+                exercised(parkedChoiceGuard != 0, "a Guard Room beside the slot counts among the standing ones");
+                exercised(parkedChoiceResearch != 0, "the room research would be asked for is being built beside the slot");
+                exercised(parkedChoiceSame != 0, "a room beside the slot that the order would not choose now");
+                exercised(parkedChoiceNone != 0, "no room beside the slot: the selection as it is");
+            }
+            if (runners[p] == roomUpkeepProperty)
+                exercised(upkeepBeyondWalk != 0, "a fighter within the safe distance of a room and beyond the walk");
+            if (runners[p] == threatSurveyProperty)
+                for (size_t i = 0; i < std::size(threatSurveySeen); ++i) exercised(threatSurveySeen[i] != 0, threatSurveyNames[i]);
+            if (runners[p] == objectiveGuardsProperty) {
+                exercised(guardsItemRests != 0, "a route that rests at an item until its tile is claimed");
+                exercised(guardsItemTaken != 0, "an item whose tile was claimed: the route's end");
+                exercised(guardsItemFights != 0, "a fight with the heroes at an item");
+            }
+            if (runners[p] == itemDeviceProperty)
+                for (size_t i = 0; i < std::size(itemDeviceSeen); ++i) exercised(itemDeviceSeen[i] != 0, itemDeviceNames[i]);
+            if (runners[p] == armyClocksProperty)
+                for (size_t i = 0; i < std::size(armyClockSeen); ++i) exercised(armyClockSeen[i] != 0, armyClockNames[i]);
+            if (runners[p] == endlessWalkProperty)
+                for (size_t i = 0; i < std::size(endlessWalkSeen); ++i) exercised(endlessWalkSeen[i] != 0, endlessWalkNames[i]);
+            if (runners[p] == heroPortalsProperty)
+                for (size_t i = 0; i < std::size(heroPortalsSeen); ++i) exercised(heroPortalsSeen[i] != 0, heroPortalsNames[i]);
+            if (runners[p] == battleForcesProperty)
+                for (size_t i = 0; i < std::size(battleSeen); ++i) exercised(battleSeen[i] != 0, battleNames[i]);
+            if (runners[p] == recoveryPolicyProperty)
+                for (size_t i = 0; i < std::size(recoverySeen); ++i) exercised(recoverySeen[i] != 0, recoverySeenNames[i]);
+            if (runners[p] == openGoalProperty)
+                for (size_t i = 0; i < std::size(openGoalSeen); ++i) exercised(openGoalSeen[i] != 0, openGoalNames[i]);
+            if (runners[p] == heartCallProperty)
+            {
+                for (size_t i = 0; i < std::size(heartCallSeen); ++i) exercised(heartCallSeen[i] != 0, heartCallNames[i]);
+                exercised(heartDetourTooLong != 0, "an enemy near by the distance whose way round a rock is too long");
+            }
+            if (runners[p] == guardedLandProperty)
+                for (size_t i = 0; i < std::size(guardedLandSeen); ++i) exercised(guardedLandSeen[i] != 0, guardedLandNames[i]);
+            if (runners[p] == claimLandProperty)
+                for (size_t i = 0; i < std::size(landSeen); ++i) exercised(landSeen[i] != 0, landNames[i]);
+            if (runners[p] == brokenRoomProperty)
+                for (size_t i = 0; i < std::size(brokenRoomSeen); ++i) exercised(brokenRoomSeen[i] != 0, brokenRoomNames[i]);
+            if (runners[p] == bannerRulesProperty) {
+                exercised(handBannerWaited != 0, "a free banner kept for a longer banner_move_wait_ticks");
+                exercised(handRecast != 0, "a moved call cast again at once");
+                exercised(handRecastDelayed != 0, "a moved call cast again after recast_delay_ticks");
+                exercised(handPlaceLimit != 0, "a banner moved at its place limit");
+                exercised(handPlaceRecast != 0, "a call cast again after a move by the place limit, the offensive's clocks untouched");
+                exercised(handPlaceHome != 0, "the banner of a stand at home kept beyond the place limit");
+                exercised(handPlaceHeart != 0, "a banner beside the enemy Heart moved at its place limit");
+                exercised(handSuperiorMoved != 0, "the banner of a far stronger army moved on");
+                exercised(handSuperiorWeak != 0, "a banner kept: its army is not stronger");
+                exercised(handSuperiorDoor != 0, "a banner kept: a door is attacked there");
+                exercised(handSuperiorNear != 0, "a banner kept: the frontline is at the banner");
+                exercised(handSuperiorHome != 0, "a banner kept: a stand at home");
+                exercised(handLimitEnded != 0, "an offensive ended at offensive_limit_ticks");
+                exercised(handLimitHome != 0, "a stand at home beyond offensive_limit_ticks");
+                exercised(handHoldGain != 0, "a call held from the last gain, its time since the cast over");
+                exercised(handHoldNoEntry != 0, "a gain that holds no call without hold_from_progress");
+                exercised(handHoldOver != 0, "hold_from_progress without a gain: the hold is over");
+                std::printf("  banner rules: scenes passed over %llu, offensives ended otherwise %llu, casts refused %llu\n",
+                    static_cast<unsigned long long>(bannerSceneOff), static_cast<unsigned long long>(bannerLimitOther),
+                    static_cast<unsigned long long>(bannerRecastRefused));
+            }
+            if (runners[p] == offensiveCallProperty) {
+                exercised(removalOffRemoved != 0, "an offensive's call removed where the profile's values keep it");
+                exercised(removalOffKept != 0, "an offensive's call kept where the profile's values remove it");
+                exercised(removalHome != 0, "a stand at home judged by the profile's values, the offensive's differing");
+                exercised(removalHand != 0, "a call that is not the army's judged by the profile's values, the offensive's differing");
+                exercised(removalRangeFree != 0, "a door beyond call_removal_range: the banner is free");
+                exercised(removalRangeHeld != 0, "a door within the profile's range holds the banner");
+                exercised(removalRangeHome != 0, "call_removal_range does not reach a stand at home");
+                exercised(removalOwnEnded != 0, "an offensive by hand ended below call_removal_own");
+                exercised(removalOwnKept != 0, "an offensive by hand that goes on without call_removal_own");
+                exercised(removalOwnHome != 0, "call_removal_own does not end a stand at home");
+                exercised(removalAfterSet != 0, "a cast for an offensive with call_removal_after");
+                exercised(removalAfterNative != 0, "a cast with the profile's counter");
+                exercised(removalAfterHome != 0, "a cast of a stand at home with the profile's counter, call_removal_after set");
+                exercised(gainFoe != 0, "a gain: an enemy lost");
+                exercised(gainPost != 0, "a gain: a door destroyed");
+                exercised(gainFront != 0, "a gain: a frontline nearer the front");
+                exercised(gainNone != 0, "no gain");
+                exercised(gainHeldByHand != 0, "an offensive by hand kept by its gain (hold_from_progress)");
+                exercised(gainEndedByHand != 0, "an offensive by hand ended in spite of a gain (no hold_from_progress)");
+                exercised(noFrontEnded != 0, "an offensive without a frontline ended after no_frontline_ticks, without a pause");
+                exercised(noFrontNoRival != 0, "a call without an attacked keeper and without a frontline goes to the native test");
+                exercised(noFrontHeld != 0, "no offensive from the place where the last one lost its frontline");
+                exercised(noFrontBegun != 0, "an offensive from a nearer frontline begins");
+                std::printf("  offensive call: not moved %llu, not cast again %llu, ended otherwise %llu, no frontline gain %llu\n",
+                    static_cast<unsigned long long>(removalNotMoved), static_cast<unsigned long long>(removalNotRecast),
+                    static_cast<unsigned long long>(gainOther), static_cast<unsigned long long>(gainFrontMissed));
+            }
+            if (runners[p] == routeImpsProperty) {
+                exercised(routeCrewSent != 0, "Imps taken from other work for the route");
+                exercised(routeCrewOff != 0, "no route_imps: nobody is taken");
+                exercised(routeCrewFull != 0, "the route has its crew: nobody is taken");
+                exercised(routeCrewPortal != 0, "a route to a neutral Portal with its own number");
+                exercised(routeCrewMiner != 0, "a miner taken with route_takes_miners");
+                exercised(routeCrewMinerKept != 0, "a miner left without route_takes_miners");
+                exercised(routeCrewOwn != 0, "one of the route's own crew far away is not taken");
+                exercised(routeCrewArmy != 0, "the Imp of the army's ground is not taken");
+                exercised(routeCrewFew != 0, "fewer Imps to take than the crew lacks");
+                exercised(routeCrewFrontEmpty != 0, "the army's ground waits without an Imp: nobody is taken from other work for it");
+            }
+            if (runners[p] == heldWithoutRoomProperty) {
+                exercised(heldSetDown != 0, "a held creature without a job room set down at the Lair");
+                exercised(heldSetDownHeart != 0, "a held creature without a job room set down at the Heart");
+                exercised(heldPlaced != 0, "a held creature with a job room: the native drop");
+                exercised(heldNoLevel != 0, "no training level: the native call keeps the creature in the hand");
+            }
+            if (runners[p] == createGoldProperty)
+                for (size_t i = 0; i < std::size(createGoldSeen); ++i) exercised(createGoldSeen[i] != 0, createGoldNames[i]);
+            if (runners[p] == battleHeldSpellsProperty) {
+                exercised(heldSpellsKept != 0, "a battle spell held back");
+                exercised(heldSpellsAttack != 0, "an attacking spell held back");
+                static const char *const names[] = {"no reserve of mana", "mana enough for the reserve", "a spell the reserve allows",
+                    "every spell held for the reserve"};
+                for (size_t i = 0; i < std::size(names); ++i) exercised(heldByReserve[i] != 0, names[i]);
+                exercised(heldSpellsOthers != 0, "another battle spell in its place");
+            }
+            if (runners[p] == pitHealProperty) {
                 exercised(pitHealSkipped != 0, "a Heal the native step casts on a fighter of the Pit, not cast");
                 exercised(pitHealOther != 0, "a Heal cast on another creature with the entry off");
                 exercised(pitHealNone != 0, "nobody barred from Heal: the native step");
@@ -24815,6 +34866,16 @@ namespace {
                 exercised(battleSparHeal != 0, "a Heal asked for by a sparring fighter");
                 exercised(battleSparNoTarget != 0, "a sparring fighter without a readable target");
                 exercised(battleSparNone != 0, "nobody spars: the native step");
+            }
+            if (runners[p] == rescuePitProperty) {
+                std::printf("rescue_pit situations: waited for on the floor %llu, raised to the rim %llu, served on the rim %llu, "
+                            "beside the Pit %llu, inside another room %llu, before a stronger one on the floor %llu\n",
+                    rescuePitHeld, rescuePitRaised, rescuePitRim, rescuePitBeside, rescuePitOther, rescuePitWeaker);
+                exercised(rescuePitHeld != 0, "a creature on the Pit's floor");
+                exercised(rescuePitRim != 0, "a creature on the rim");
+                exercised(rescuePitBeside != 0, "a creature beside the Pit");
+                exercised(rescuePitOther != 0, "a creature inside another room");
+                exercised(rescuePitWeaker != 0, "a weaker creature served first");
             }
             if (runners[p] == trappedImpProperty) {
                 exercised(trappedReleased != 0, "a trapped Imp released");
@@ -24860,7 +34921,9 @@ namespace {
                     count(armyRefusedHand), count(armyHoldsSeen), count(armyReturnedSeen), count(armyReturnLimits),
                     count(armyDisbandedSeen), count(armyWaitsSeen));
                 exercised(armyCasts != 0, "a Call to Arms cast for a gathered army");
-                exercised(armyCastsAtLimit != 0, "a cast at the limit of the muster");
+                exercised(armyCastsAtLimit != 0, "a gathering judged ready at its time limit");
+        exercised(armyNotGathered != 0, "a gathering that was not ready at its time limit and went home");
+        exercised(armyNobodyToLift != 0, "a look with nobody to lift that ended no gathering");
                 exercised(armyNoCast != 0, "a gathered army whose call was never cast");
                 exercised(armySparringTaken != 0, "a sparring fighter gathered");
                 exercised(armyTrainingTaken != 0, "a fighter taken out of the Training Room");
@@ -24902,6 +34965,9 @@ namespace {
                 exercised(orderHeld != 0, "an attack held until the next check");
                 exercised(orderForced != 0, "a check made before an attack that could launch");
                 exercised(orderNotForced != 0, "no check while the attack could not launch");
+                exercised(orderOwed != 0, "the attack planner first after a failed objective");
+        exercised(orderTurn != 0, "the attack planner's turn after attack_turn_ticks");
+        exercised(orderTurnWaits != 0, "a turn of the attack planner that waits because no attack can begin");
                 exercised(orderRoom != 0, "an objective that waits for a room");
                 exercised(orderArmy != 0, "an objective that waits for the army");
                 exercised(orderTick != 0, "an objective that waits for a tick");
@@ -24962,6 +35028,8 @@ namespace {
                 exercised(guardRuleRoomMissing != 0, "a guarded objective that waits for a room only");
                 exercised(guardRuleArmyShort != 0, "a guarded objective that waits for the army only");
                 exercised(guardRuleReady != 0, "a guarded objective the keeper is ready for");
+                exercised(guardRuleOutmatched != 0, "a ready army weaker than the defenders of an objective");
+                exercised(guardRuleStrengthAlone != 0, "an army that is strong enough by its strength alone");
                 exercised(guardRulePit != 0, "a fighter of the own Combat Pit in the army of a guarded objective");
                 exercised(guardRuleUnguarded != 0, "an unguarded objective");
                 exercised(guardRuleJailed != 0, "a guarded objective with a fighter of the keeper in a foreign Prison");
@@ -24987,6 +35055,12 @@ namespace {
                     n(deviceStarted), n(deviceDestroyed), n(deviceClaimWaits), n(deviceDrops), n(devicePassed), n(deviceIgnored),
                     n(deviceClosed), n(deviceGuardedPaths), n(deviceGuardedStarts), n(deviceKeeperPassed),
                     n(deviceSightApproaches), n(deviceSightSteps), n(deviceSightHolds), n(deviceSightStarts));
+                std::printf("objective_guards situations: held %llu, started %llu, drops %llu, on own ground %llu, cleared %llu, "
+                            "steps %llu, claim waits %llu, at the target %llu, hall %llu, far %llu, rival %llu, unready %llu, "
+                            "off %llu, other objectives %llu\n",
+                    n(guardsHeld), n(guardsStarted), n(guardsDrops), n(guardsOnOwn), n(guardsCleared), n(guardsSteps),
+                    n(guardsClaimHolds), n(guardsAtTarget), n(guardsHall), n(guardsFar), n(guardsRival), n(guardsUnready),
+                    n(guardsRuleOff), n(guardsOther));
                 std::printf("guarded_rule situations: creatures %llu, device alone %llu, room missing %llu, army short %llu, "
                             "ready %llu, unguarded %llu, jailed %llu, in liquid %llu, firing %llu, moat guarded %llu\n",
                     n(guardRuleByCreatures), n(guardRuleByDevice), n(guardRuleRoomMissing), n(guardRuleArmyShort),
@@ -25095,6 +35169,9 @@ namespace {
             if (runners[p] == doorBreachProperty) {
                 exercised(breachSparringSent != 0, "a sparring fighter dropped at a door");
                 exercised(breachPitSent != 0, "a fighter with its own keeper's tag as captor word dropped at a door");
+        exercised(breachKeptSeen[0] != 0, "a fighter sent to a door beside the offering under way");
+        exercised(breachKeptSeen[1] != 0, "a fighter sent to a door beside creatures an exchange waits for");
+        exercised(breachKeptSeen[2] != 0, "a creature of an exchange sent to a door while the army stands at home");
                 exercised(breachPitDefends != 0, "an enemy of its own keeper's Combat Pit counted as a defender");
                 exercised(breachPitStarts != 0, "a breach started against such a defender");
                 exercised(breachCastsUnderCall != 0, "a breach Call to Arms held back by a standing call");
@@ -25128,6 +35205,11 @@ namespace {
                 exercised(jobHeldBy[unsigned(Participant::Battle)] != 0, "a fighter in a battle not lifted for a job");
                 exercised(jobHeldBy[unsigned(Participant::CallToArms)] != 0, "a fighter answering a Call to Arms not lifted for a job");
             }
+            if (runners[p] == combatPitFirstProperty) {
+                exercised(trainingFreeAttempts != 0, "an attempt that moved nobody and cost nothing");
+                exercised(trainingCaptives != 0, "a fighter in another player's Prison");
+                exercised(trainingAtLevel != 0, "a fighter that has reached the training level");
+            }
             // The Training Room fallback of combat_pit_first must have dropped a fighter as well.
             if (runners[p] == combatPitFirstProperty &&
                 (trainingFallbackDrops == 0 || trainingPitBelowThreeQuarters == 0 || trainingWoundedDrops == 0)) {
@@ -25156,22 +35238,33 @@ namespace {
 int main(int argc, char **argv) {
     if (argc < 3) {
         std::fprintf(stderr, "usage: aao_recon_test <DKII-DX.exe> <DKII_EXE_v170.refmap> [--cases N] [--seed S] [--report file]"
-            " [--stop-at-first-difference] [--only text]\n");
+            " [--stop-at-first-difference] [--only text] [--part functions|property=NAME|phase=NAME] [--list-properties]\n");
         return 2;
     }
     uint64_t cases = 20000, seed = 20261210;
     const char *reportPath = nullptr;
     const char *only = nullptr; // run only the phases whose name contains the text: for work on one phase, never a result
+    // One part of the complete test, judged by itself: every function phase with the block coverage, one policy property,
+    // or one phase. A property and a phase draw from a sequence of their own, so the parts together run exactly the cases
+    // of the complete test; tests/equivalence_parts.py runs them side by side and joins the reports.
+    const char *part = nullptr;
+    const char *partPhase = nullptr;
     for (int i = 3; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--stop-at-first-difference")) { stopAtFirstDifference = true; continue; }
+        if (!std::strcmp(argv[i], "--list-properties")) { listProperties = true; continue; }
         if (i + 1 >= argc) { std::fprintf(stderr, "option %s needs a value\n", argv[i]); return 2; }
         if (!std::strcmp(argv[i], "--cases")) cases = std::strtoull(argv[i + 1], nullptr, 10);
         else if (!std::strcmp(argv[i], "--seed")) seed = std::strtoull(argv[i + 1], nullptr, 10);
         else if (!std::strcmp(argv[i], "--report")) reportPath = argv[i + 1];
         else if (!std::strcmp(argv[i], "--only")) only = argv[i + 1];
+        else if (!std::strcmp(argv[i], "--part")) part = argv[i + 1];
         else { std::fprintf(stderr, "unknown option %s\n", argv[i]); return 2; }
         ++i;
     }
+    if (part && !std::strncmp(part, "property=", 9)) partProperty = part + 9;
+    else if (part && !std::strncmp(part, "phase=", 6)) partPhase = part + 6;
+    else if (part && std::strcmp(part, "functions") != 0) { std::fprintf(stderr, "unknown part %s\n", part); return 2; }
+    if (part && only) { std::fprintf(stderr, "--part and --only exclude each other\n"); return 2; }
     loadTables();
     const auto file = readFile(argv[1]);
     const auto referenceMap = readFile(argv[2]);
@@ -25185,7 +35278,8 @@ int main(int argc, char **argv) {
     currentPhase = "self checks";
     const bool dataOk = pinnedData();
     const bool randomOk = randomModelMatches();
-    const bool guardsOk = tileSolidMatches();
+    const bool guardsOk = tileSolidMatches() && taskOfTileMatches() && newTaskMatches() && tileOfRoomMatches() && objectiveBackoffHolds() &&
+        crossingMatches() && freeTagsMatch() && findWayMatches() && leaveDungeonMatches() && tortureMatches() && captureMatches() && lineWalkMatches();
 
     // Stubs: every direct callee of the functions under test that is not itself under test.
     struct Hook { uint32_t address; void *target; };
@@ -25257,6 +35351,7 @@ int main(int argc, char **argv) {
     for (auto &slot : worldVtable) slot = reinterpret_cast<void *>(&worldUnexpected);
     worldVtable[0x6C / 4] = reinterpret_cast<void *>(&worldTerrain);
     worldVtable[0x98 / 4] = reinterpret_cast<void *>(&worldRoomData);
+    worldVtable[0x1C8 / 4] = reinterpret_cast<void *>(&worldCreatureData); // elite_recruitment
     worldVtable[0x1CC / 4] = reinterpret_cast<void *>(&worldMapWidth);
     worldVtable[0x1D0 / 4] = reinterpret_cast<void *>(&worldMapHeight);
     worldVtable[0x1D8 / 4] = reinterpret_cast<void *>(&worldElement);
@@ -25429,6 +35524,7 @@ int main(int argc, char **argv) {
         if (phase.mode == Mode::RouteDigStubbedTest) hook(vaEnemyLandTest, reinterpret_cast<void *>(&enemyLandStub));
         // M0: a contract phase runs the engine function itself, so its hook leaves for the phase.
         if (only && !std::strstr(modeName(phase.mode), only)) continue; // after the hooks: they stay for later phases
+        if (partProperty || listProperties || (partPhase && std::strcmp(modeName(phase.mode), partPhase) != 0)) continue;
         if (only) std::fprintf(stderr, "phase %s\n", modeName(phase.mode));
         const Contract *const contract = contractOf(phase.mode);
         if (contract && contract->stub) unhook(contract->address);
@@ -25509,8 +35605,11 @@ int main(int argc, char **argv) {
     // Development: "--only policy_properties:<text>" runs the properties whose name contains the text.
     const bool someProperties = only && !std::strncmp(only, "policy_properties:", 18);
     if (someProperties) onlyProperty = only + 18;
-    if (!only || someProperties || std::strstr("policy_properties", only))
+    if (partProperty || listProperties || (!part && (!only || someProperties || std::strstr("policy_properties", only))))
         policySection = runPolicyProperties(std::max<uint64_t>(cases / 4, 200), seed, policyViolations);
+
+    if (listProperties) return 0;
+    if (partProperty && !partPropertyFound) { std::fprintf(stderr, "no property %s\n", partProperty); return 2; }
 
     currentPhase = "report";
     uint64_t allCases = 0, allDifferences = 0;
@@ -25607,8 +35706,11 @@ int main(int argc, char **argv) {
     report += policySection.empty() ? std::string("\n  \"policy_properties\": \"not run\",") : policySection;
     std::snprintf(line, sizeof(line), "\n  \"policy_property_violations\": %llu", policyViolations);
     report += line;
-    const bool passed = allDifferences == 0 && unexpected.empty() && allCases > 0 && imageDataChanges == 0 &&
-                        policyViolations == 0 && !policySection.empty() && !only;
+    if (partPhase && allCases == 0) { std::fprintf(stderr, "no phase %s\n", partPhase); return 2; }
+    // Block coverage is a matter of all the phases together, so only a run with all of them judges it.
+    const bool coverageOk = partProperty || partPhase || (unexpected.empty() && allCases > 0);
+    const bool passed = allDifferences == 0 && coverageOk && imageDataChanges == 0 && policyViolations == 0 &&
+                        (part || !policySection.empty()) && !only;
     report += std::string(",\n  \"result\": \"") + (passed ? "passed" : "failed") + "\"\n}\n";
     std::fputs(report.c_str(), stdout);
     if (reportPath) {
@@ -25623,6 +35725,7 @@ int main(int argc, char **argv) {
             allDifferences);
         return allDifferences || policyViolations ? 1 : 4;
     }
-    std::printf("native AI equivalence: %s\n", passed ? "passed" : "failed");
+    if (part) std::printf("native AI equivalence part %s: %s\n", part, passed ? "passed" : "failed");
+    else std::printf("native AI equivalence: %s\n", passed ? "passed" : "failed");
     return passed ? 0 : 1;
 }

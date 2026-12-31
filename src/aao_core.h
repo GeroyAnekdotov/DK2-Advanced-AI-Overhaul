@@ -40,7 +40,7 @@ namespace aao {
     bool aaoOffered();            // the lobby offers the AAO profiles
     unsigned designatedKeeper();  // the launcher's keeper in the Active mode, else 0
     // The profile (index of the profile table) the launcher's keeper is played with: the one DK2_AAO_PROFILE names
-    // (AAO_Normal, AAO_Easy, AAO_MyKeeper), else the default one. launcherProfileName() is its name, or "unknown" when the variable
+    // (AAO_Normal, AAO_Easy, AAO_Hard, AAO_MyKeeper), else the default one. launcherProfileName() is its name, or "unknown" when the variable
     // names no profile (the default one is then played and an error is reported).
     unsigned launcherProfile();
     const char *launcherProfileName();
@@ -166,6 +166,8 @@ namespace aao {
     // keeper's fight flag: does the flag stand for Combat Pit sparring alone. Then the Imp creation runs in place of
     // the fight branch 00503060. Always false for the stock policy.
     bool sparringAlone(dk2::MyComputerPlayer &computer, const TickPolicy &policy);
+    // [hard_strategy.exchanges] keep_mana: the mana is kept for a Knight's exchange, so the tick makes no Imp now.
+    bool impsWaitForMana(dk2::MyComputerPlayer &computer, const TickPolicy &policy);
     // The attack response 004FE0B0, served for every "respond to attack" event task.
     uint8_t respondToAttack(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy);
     // The retreat of the wounded 004FF260.
@@ -183,6 +185,40 @@ namespace aao {
     // Treasury with room are released while other work waits, and the hand carries an Imp to that work. Returns the
     // budget unchanged for the stock policy.
     uint8_t manageWorkforce(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy);
+    // [scheduler]: one turn of the task slot. waited(): the turn gave no order and changed nothing; the budget is then as
+    // it was, but for one unit when the waiting route lent the slot and a room was marked. Never true for the stock policy.
+    class SlotTurn {
+    public:
+        SlotTurn(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy);
+        bool waited(dk2::MyComputerPlayer &computer, uint8_t &actionsLeft, const TickPolicy &policy) const;
+
+    private:
+        recon::SlotMark mark_;
+        uint8_t actionsLeft_;
+    };
+    // [scheduler]: the marked room leaves the slot (task phase 3); the parked room is built on, and the Imps are sent
+    // where the work waits, with the units the slot left. False and the budget unchanged for the stock policy.
+    bool parkRoom(dk2::MyComputerPlayer &computer, const TickPolicy &policy);
+    class TickBudget;
+    // [hard_strategy.scheduler]: the share of the tick's actions that is kept for the work beside the slot (reserved_actions),
+    // and that work itself in a tick that ends before it (every_tick). For the stock policy it keeps nothing and does nothing.
+    class BesideSlot {
+    public:
+        BesideSlot(dk2::MyComputerPlayer &computer, uint8_t &actionsLeft, TickBudget &budget, const TickPolicy &policy);
+        ~BesideSlot(); // the tick ended early
+        // The tick has come to it: the kept share is added again. True: there is something to do.
+        bool begins();
+
+    private:
+        dk2::MyComputerPlayer &computer_;
+        uint8_t &actionsLeft_;
+        TickBudget &budget_;
+        const TickPolicy &policy_;
+        uint8_t kept_ = 0;
+        bool every_ = false, done_ = false;
+    };
+    uint8_t buildBesideSlot(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy);
+    uint8_t sendSpareImps(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy);
     // [creatures.welfare]: the welfare step: the hand carries a hungry creature into a Hatchery and an
     // unpaid one onto a Treasury. Returns the budget unchanged for the stock policy.
     uint8_t tendCreatures(dk2::MyComputerPlayer &computer, uint8_t actionsLeft, const TickPolicy &policy);

@@ -294,7 +294,7 @@ namespace {
         if (profiles::fromName(nullptr) != profiles::none || profiles::fromName("") != profiles::none ||
             profiles::fromName("AAO_Norma") != profiles::none || profiles::fromName("AAO_Normal2") != profiles::none)
             return fail("an unknown profile name", profiles::count);
-        if (profiles::fromName("AAO_Easy") < 0 || profiles::fromName("AAO_MyKeeper") < 0 ||
+        if (profiles::fromName("AAO_Easy") < 0 || profiles::fromName("AAO_Hard") < 0 || profiles::fromName("AAO_MyKeeper") < 0 ||
             profiles::fromName("AAO_Normal") != int(profiles::defaultProfile))
             return fail("the shipped profiles", profiles::count);
         return true;
@@ -415,6 +415,213 @@ namespace {
     // [prisoners], [prisoners.heroes] and [prisoners.keepers]. The lists name keeper creatures and heroes;
     // [creatures.expel] still names keeper creatures only. The category choice is a quoted name of its own table. Not
     // set, the switches are off and every type is unlisted. The rank puts the category before the level.
+    // [creatures.elite] and [creatures.elite.priority]: the values, the ranks in the order of the elite types (32 to 44),
+    // the refusals, and the native values, under which no pattern is ever begun.
+    bool eliteEntriesTest() {
+        namespace behavior = aao::behavior;
+        const auto fail = [](const char *what) { std::printf("elite entries: %s\n", what); return false; };
+        const auto set = behavior::parse(
+            "[creatures.elite]\nenabled = true\nminimum_ordinary = 2\nminimum_creatures = 6\nafter_ticks = 2400\n"
+            "required_rooms = [\"library\", \"training_room\"]\ngold_reserve = 5000\nmaximum_cost = 20000\n"
+            "maximum_dig_tiles = 12\nreused_tiles_percent = 40\nfree_beds = 2\nportal_wait_ticks = 600\n"
+            "wait_limit_ticks = 1800\nprepare_limit_ticks = 900\nattempts = 3\nretry_ticks = 1200\nduring_attack = true\n"
+            "check_interval_ticks = 120\n[creatures.elite.priority]\nwarlock = 1\nmistress = 2\ndark_angel = 13\n");
+        if (!set.ok()) return fail(set.errors.empty() ? "rejected" : set.errors.front().c_str());
+        if (set.entries != 20) return fail("entry count");
+        const auto &config = set.config;
+        if (!config.policySwitch(behavior::ElEnabled) || config.policyValue(behavior::ElMinimumOrdinary) != 2 ||
+            config.policyValue(behavior::ElAfterTicks) != 2400 || config.policyValue(behavior::ElGoldReserve) != 5000 ||
+            config.policyValue(behavior::ElMaximumCost) != 20000 || config.policyValue(behavior::ElFreeBeds) != 2 ||
+            config.policyValue(behavior::ElPortalWaitTicks) != 600 || config.policyValue(behavior::ElAttempts) != 3 ||
+            !config.policySwitch(behavior::ElDuringAttack) || config.policyValue(behavior::ElCheckIntervalTicks) != 120 ||
+            config.roomList(behavior::ElRequiredRooms, 0) != ((1u << 6) | (1u << 7)))
+            return fail("values");
+        for (unsigned i = 0; i < 13; ++i) {
+            const auto id = behavior::Id(behavior::ElPriFirefly + i);
+            if (behavior::descriptors[id].room != 32 + i ||
+                config.policyValue(id) != (i == 2 ? 1 : i == 6 ? 2 : i == 12 ? 13 : 0))
+                return fail("the ranks");
+        }
+        for (const char *invalid : {"[creatures.elite.priority]\nknight = 1\n", "[creatures.elite.priority]\nwarlock = 14\n",
+                                    "[creatures.elite]\nattempts = 0\n", "[creatures.elite]\nenabled = 2\n"})
+            if (behavior::parse(invalid).ok()) return fail(invalid);
+        const auto empty = behavior::parse("");
+        for (unsigned i = 0; i < 13; ++i)
+            if (empty.config.policyValue(behavior::Id(behavior::ElPriFirefly + i)) != 0) return fail("a native rank");
+        return !empty.config.policySwitch(behavior::ElEnabled) || fail("native values");
+    }
+
+    // [creatures.imp_logistics], [scheduler] and the two entries of [training] of AAO - Hard: the values, the
+    // refusals at both ends of each range, and the native values, under which none of it acts.
+    bool schedulerEntriesTest() {
+        namespace behavior = aao::behavior;
+        const auto fail = [](const char *what) { std::printf("scheduler entries: %s\n", what); return false; };
+        const auto set = behavior::parse(
+            "[creatures.imp_logistics]\nenabled = true\nper_imp_ticks = 90\nminimum_walk_tiles = 8\nminimum_reinforcing = 0\n"
+            "moves_per_tick = 3\n[scheduler]\nenabled = true\npark_rooms = true\ntiles_per_tick = 4\nloan_after_ticks = 30\n"
+            "loan_minimum_imps = 5\n[training]\nreturn_health_percent = 75\nredrop_ticks = 40\n");
+        if (!set.ok()) return fail(set.errors.empty() ? "rejected" : set.errors.front().c_str());
+        if (set.entries != 12) return fail("entry count");
+        const auto &config = set.config;
+        if (!config.policySwitch(behavior::IlEnabled) || config.policyValue(behavior::IlPerImpTicks) != 90 ||
+            config.policyValue(behavior::IlMinimumWalkTiles) != 8 || config.policyValue(behavior::IlMinimumReinforcing) != 0 ||
+            config.policyValue(behavior::IlMovesPerTick) != 3)
+            return fail("the Imp logistics");
+        if (!config.policySwitch(behavior::ScEnabled) || !config.policySwitch(behavior::ScParkRooms) ||
+            config.policyValue(behavior::ScTilesPerTick) != 4 || config.policyValue(behavior::ScLoanAfterTicks) != 30 ||
+            config.policyValue(behavior::ScLoanMinimumImps) != 5)
+            return fail("the scheduler");
+        if (config.policyValue(behavior::TrReturnHealthPercent) != 75 || config.policyValue(behavior::TrRedropTicks) != 40)
+            return fail("the return to training");
+        for (const char *invalid : {"[creatures.imp_logistics]\nper_imp_ticks = 14\n", "[creatures.imp_logistics]\nmoves_per_tick = 0\n",
+                                    "[creatures.imp_logistics]\nmoves_per_tick = 9\n", "[creatures.imp_logistics]\nminimum_walk_tiles = 2\n",
+                                    "[scheduler]\ntiles_per_tick = 0\n", "[scheduler]\ntiles_per_tick = 17\n", "[scheduler]\nenabled = 2\n",
+                                    "[scheduler]\nloan_minimum_imps = 65\n", "[training]\nreturn_health_percent = 101\n",
+                                    "[training]\nredrop_ticks = 301\n", "[scheduler]\nworks_plots = 1\n"})
+            if (behavior::parse(invalid).ok()) return fail(invalid);
+        const auto empty = behavior::parse("");
+        return !(empty.config.policySwitch(behavior::IlEnabled) || empty.config.policySwitch(behavior::ScEnabled) ||
+                 empty.config.policySwitch(behavior::ScParkRooms) || empty.config.policyValue(behavior::ScLoanAfterTicks) != 0 ||
+                 empty.config.policyValue(behavior::TrReturnHealthPercent) != 0) || fail("native values");
+    }
+
+    // The 21 entries of [attack.force] and [rooms.narrow]: the values, the refusals at both ends of each range, and the native values.
+    bool armyForceAndNarrowRoomEntriesTest() {
+        namespace behavior = aao::behavior;
+        const auto fail = [](const char *what) { std::printf("army force and narrow room entries: %s\n", what); return false; };
+        struct Number { behavior::Id id; const char *section, *key; int lowest, highest, native; };
+        static const Number numbers[] = {
+            {behavior::AfStartPercent, "attack.force", "start_percent", 50, 1000, 150},
+            {behavior::AfSendPercent, "attack.force", "send_percent", 50, 1000, 200},
+            {behavior::AfMinimumPercent, "attack.force", "minimum_percent", 25, 1000, 100},
+        {behavior::AfDistantPercent, "attack.force", "distant_percent", 0, 100, 50},
+            {behavior::AfGatherPercent, "attack.force", "gather_percent", 1, 100, 80},
+            {behavior::AfWaitLimitTicks, "attack.force", "wait_limit_ticks", 0, 1000000, 2400},
+            {behavior::AfReassessTicks, "attack.force", "reassess_ticks", 5, 10000, 30},
+            {behavior::AfProgressTicks, "attack.force", "progress_ticks", 30, 10000, 240},
+            {behavior::NrFirstTiles, "rooms.narrow", "first_tiles", 3, 9, 3},
+            {behavior::NrStepTiles, "rooms.narrow", "step_tiles", 1, 6, 2},
+            {behavior::NrLengthTiles, "rooms.narrow", "length_tiles", 3, 15, 9},
+            {behavior::NrMaximumTiles, "rooms.narrow", "maximum_tiles", 3, 32, 32},
+            {behavior::NrSparePlaces, "rooms.narrow", "spare_places", 0, 8, 1},
+            {behavior::NrWallWaitTicks, "rooms.narrow", "wall_wait_ticks", 0, 100000, 1200}};
+        struct Switch { behavior::Id id; const char *section, *key; bool native; };
+        static const Switch switches[] = {
+            {behavior::AfEnabled, "attack.force", "enabled", false}, {behavior::AfContinueWhenAhead, "attack.force", "continue_when_ahead", true},
+            {behavior::AfBannerForAllOnly, "attack.force", "banner_for_all_only", true},
+            {behavior::AfGuardedByStrength, "attack.force", "guarded_by_strength", true},
+            {behavior::AfGuardedStrengthOnly, "attack.force", "guarded_strength_only", false},
+            {behavior::NrWorkshop, "rooms.narrow", "workshop", false}, {behavior::NrTortureChamber, "rooms.narrow", "torture_chamber", false},
+            {behavior::NrHeartRing, "rooms.narrow", "heart_ring", true}};
+        const auto empty = behavior::parse("");
+        const auto text = [](const char *section, const char *key, const std::string &value) {
+            return "[" + std::string(section) + "]\n" + key + " = " + value + "\n";
+        };
+        for (const auto &one : numbers) {
+            for (const int value : {one.lowest, one.highest}) {
+                const auto set = behavior::parse(text(one.section, one.key, std::to_string(value)));
+                if (!set.ok() || set.entries != 1 || int(set.config.policyValue(one.id)) != value) return fail(one.key);
+            }
+            if (behavior::parse(text(one.section, one.key, std::to_string(one.lowest - 1))).ok() ||
+                behavior::parse(text(one.section, one.key, std::to_string(one.highest + 1))).ok() ||
+                int(empty.config.policyValue(one.id)) != one.native)
+                return fail(one.key);
+        }
+        for (const auto &one : switches) {
+            const auto on = behavior::parse(text(one.section, one.key, "true")), off = behavior::parse(text(one.section, one.key, "false"));
+            if (!on.ok() || !off.ok() || !on.config.policySwitch(one.id) || off.config.policySwitch(one.id) ||
+                empty.config.policySwitch(one.id) != one.native || behavior::parse(text(one.section, one.key, "2")).ok())
+                return fail(one.key);
+        }
+        return true;
+    }
+
+    // The 30 entries of [hard_strategy]: the values, the refusals at both ends of each range, the two room
+    // lists, and the native values, under which none of it acts.
+    bool hardStrategyEntriesTest() {
+        namespace behavior = aao::behavior;
+        const auto fail = [](const std::string &what) { std::printf("hard strategy entries: %s\n", what.c_str()); return false; };
+        const auto text = [](const behavior::Descriptor &entry, const std::string &value) {
+            return "[" + std::string(entry.section) + "]\n" + entry.key + " = " + value + "\n";
+        };
+        const auto empty = behavior::parse("");
+        unsigned numbers = 0, switches = 0;
+        for (const auto &entry : behavior::descriptors) {
+            if (!std::string_view(entry.section).starts_with("hard_strategy")) continue;
+            const std::string name = std::string(entry.section) + "." + entry.key;
+            if (entry.kind == behavior::Kind::PolicySwitch) {
+                ++switches;
+                const auto on = behavior::parse(text(entry, "true")), off = behavior::parse(text(entry, "false"));
+                // library_layout_first is a detail of elite_layouts and on by itself; every other switch is off natively.
+                const bool detail = entry.id == behavior::HsRmLayoutFirst;
+                if (!on.ok() || !on.config.policySwitch(entry.id) || !off.ok() || off.config.policySwitch(entry.id) ||
+                    empty.config.policySwitch(entry.id) != detail || behavior::parse(text(entry, "2")).ok())
+                    return fail(name);
+            } else if (entry.kind == behavior::Kind::PolicyValue) {
+                ++numbers;
+                for (const int value : {entry.minimum, entry.maximum}) {
+                    const auto set = behavior::parse(text(entry, std::to_string(value)));
+                    if (!set.ok() || int(set.config.policyValue(entry.id)) != value) return fail(name);
+                }
+                if (behavior::parse(text(entry, std::to_string(entry.minimum - 1))).ok() ||
+                    behavior::parse(text(entry, std::to_string(entry.maximum + 1))).ok() ||
+                    int(empty.config.policyValue(entry.id)) != entry.stock)
+                    return fail(name);
+            }
+        }
+        if (numbers != 88 || switches != 24) return fail("the number of entries");
+        // recovery_mode names its three values, and nothing else.
+        for (const char *const mode : {"fixed", "dynamic", "hybrid"}) {
+            const auto set = behavior::parse(std::string("[hard_strategy.offence]\nrecovery_mode = \"") + mode + "\"\n");
+            if (!set.ok() || std::string_view(behavior::choiceNames(2).names[set.config.policyValue(behavior::HsOffRecoveryMode)]) != mode)
+                return fail("recovery_mode");
+        }
+        if (behavior::parse("[hard_strategy.offence]\nrecovery_mode = \"sooner\"\n").ok() ||
+            empty.config.policyValue(behavior::HsOffRecoveryMode) != 0)
+            return fail("recovery_mode");
+        const auto lists = behavior::parse("[hard_strategy.rooms]\nprimary_rooms = [\"library\", \"lair\", \"combat_pit\"]\n"
+                                           "[hard_strategy.gold]\nsell_rooms = [\"casino\", \"graveyard\"]\n");
+        if (!lists.ok()) return fail(lists.errors.empty() ? "the lists" : lists.errors.front());
+        const auto &rooms = lists.config[behavior::HsPrimaryRooms];
+        if (rooms.value != 3 || rooms.rooms[0] != 6 || rooms.rooms[1] != 2 || rooms.rooms[2] != 16) return fail("the primary rooms");
+        for (const char *invalid : {"[hard_strategy.rooms]\nprimary_rooms = [\"library\", \"library\"]\n",
+                                    "[hard_strategy.rooms]\nprimary_rooms = [\"portal\"]\n", "[hard_strategy.gold]\nsell_rooms = [\"heart\"]\n",
+                                    "[hard_strategy]\nrooms = true\n"})
+            if (behavior::parse(invalid).ok()) return fail(invalid);
+        return !empty.config[behavior::HsPrimaryRooms].set && !empty.config[behavior::HsSellRooms].set || fail("native lists");
+    }
+
+    // The ten entries of claims, spare Imps and prepared ground: the values, the refusals at both ends of each range, and the native values.
+    bool preparedGroundEntriesTest() {
+        namespace behavior = aao::behavior;
+        const auto fail = [](const char *what) { std::printf("prepared ground entries: %s\n", what); return false; };
+        const auto set = behavior::parse(
+            "[creatures.imp_logistics]\nclaim_objectives = true\nreal_capacity = true\nminimum_work_ticks = 80\n"
+            "gold_from_walls = true\n[scheduler]\nprepare_room = true\nprepare_minimum_imps = 4\nprepare_passage_tiles = 20\n"
+            "prepare_within_ticks = 900\n[construction]\nstart_tiles = 2\n[economy]\nroute_width = 3\n");
+        if (!set.ok()) return fail(set.errors.empty() ? "rejected" : set.errors.front().c_str());
+        if (set.entries != 10) return fail("entry count");
+        const auto &config = set.config;
+        if (!config.policySwitch(behavior::IlClaimObjectives) || !config.policySwitch(behavior::IlRealCapacity) ||
+            config.policyValue(behavior::IlMinimumWorkTicks) != 80 || !config.policySwitch(behavior::IlGoldFromWalls))
+            return fail("the Imp logistics");
+        if (!config.policySwitch(behavior::ScPrepareRoom) || config.policyValue(behavior::ScPrepareMinimumImps) != 4 ||
+            config.policyValue(behavior::ScPreparePassageTiles) != 20 || config.policyValue(behavior::ScPrepareWithinTicks) != 900)
+            return fail("the prepared room");
+        if (config.policyValue(behavior::ConStartTiles) != 2 || config.policyValue(behavior::EcoRouteWidth) != 3)
+            return fail("the first tiles and the width of a route");
+        for (const char *invalid : {"[creatures.imp_logistics]\nminimum_work_ticks = 2001\n", "[creatures.imp_logistics]\nreal_capacity = 2\n",
+                                    "[scheduler]\nprepare_minimum_imps = 65\n", "[scheduler]\nprepare_passage_tiles = 65\n",
+                                    "[scheduler]\nprepare_within_ticks = 100001\n", "[construction]\nstart_tiles = 101\n",
+                                    "[economy]\nroute_width = 0\n", "[economy]\nroute_width = 4\n"})
+            if (behavior::parse(invalid).ok()) return fail(invalid);
+        const auto empty = behavior::parse("");
+        return !(empty.config.policySwitch(behavior::IlClaimObjectives) || empty.config.policySwitch(behavior::IlRealCapacity) ||
+                 empty.config.policySwitch(behavior::IlGoldFromWalls) || empty.config.policySwitch(behavior::ScPrepareRoom) ||
+                 empty.config.policyValue(behavior::IlMinimumWorkTicks) != 0 || empty.config.policyValue(behavior::ConStartTiles) != 0 ||
+                 empty.config.policyValue(behavior::EcoRouteWidth) != 1) || fail("native values");
+    }
+
     bool prisonerPolicyEntriesTest() {
         namespace behavior = aao::behavior;
         const auto fail = [](const char *what) { std::printf("prisoner policy entries: %s\n", what); return false; };
@@ -805,6 +1012,34 @@ namespace {
             window.spent[aao::BudgetArmy] != 1 || window.spent[aao::BudgetJobs] || window.spent[aao::BudgetResponse] != 1 ||
             window.spent[aao::BudgetTaskPhase + 2] != 2) return fail("units per step");
         if (window.due(609) || !window.due(610) || !window.due(3)) return fail("the window's length");
+        {
+            // [hard_strategy.scheduler] reserved_actions: two of four units are kept at the tick's begin and come back
+            // before the work beside the task slot. The step before it has the one unit it took, the work beside the slot
+            // the two it took, and the kept share is nobody's: three units spent of four, one left.
+            aao::BudgetWindow kept;
+            unsigned char left = 4;
+            aao::BudgetTick tick(left);
+            left = 2; tick.moved(-2);                          // the share is kept
+            tick.at(aao::BudgetArmy);                          // took nothing
+            tick.at(aao::BudgetTaskPhase + 7); left = 1;       // the task slot took one
+            left = 3; tick.moved(2);                           // the share comes back
+            tick.at(aao::BudgetTaskPhase + 3); left = 1;       // the work beside the slot took two
+            tick.at(aao::BudgetWorkforce);
+            tick.settle();
+            tick.addTo(kept, 20);
+            if (kept.granted != 4 || kept.left != 1 || kept.spent[aao::BudgetArmy] || kept.spent[aao::BudgetTaskPhase + 7] != 1 ||
+                kept.spent[aao::BudgetTaskPhase + 3] != 2 || kept.spent[aao::BudgetWorkforce]) return fail("the kept share of the budget");
+            // Without the note the step that ran last would be short, which is what the note is for.
+            aao::BudgetWindow untold;
+            unsigned char other = 2;
+            aao::BudgetTick blind(other);
+            blind.at(aao::BudgetTaskPhase + 7); other = 1;
+            other = 3;
+            blind.at(aao::BudgetTaskPhase + 3);
+            blind.settle();
+            blind.addTo(untold, 20);
+            if (untold.spent[aao::BudgetTaskPhase + 7]) return fail("the scene of the kept share shows nothing");
+        }
         char fields[900];
         window.write(fields, sizeof(fields));
         if (std::string_view(fields) != "reason=PERIODIC_SAMPLE actions_per_tick=1 ticks=2 granted=5 unused=1 "
@@ -1122,7 +1357,10 @@ namespace {
                 key == "return_after_combat" || key == "evacuate_wounded_in_combat" || key == "take_guarded" ||
                 key == "keep_gold_treasury" || key == "during_combat" || key == "response_to_threat_fix" ||
                 key == "blocking_response_to_threat_fix" ||
-                key == "combat_pit_heal" || key == "heal_imps"; // the battle step heals fighters of the Pit and Imps natively
+                key == "continue_when_ahead" || key == "banner_for_all_only" ||
+                (key == "guarded_by_strength" && std::string_view(entry.section) == "attack.force") || key == "heart_ring" ||
+                key == "combat_pit_heal" || key == "heal_imps" || // the battle step heals fighters of the Pit and Imps natively
+                key == "library_layout_first"; // a detail of [hard_strategy.rooms] elite_layouts, which is off natively
             if (entry.kind == behavior::Kind::PolicySwitch && entry.stock != (onNatively ? 1 : 0)) return false;
             // An entry of [creatures.expel.if_rooms_exist] is a room list that carries its creature type
             // in the room field; the type is one the creature lists may name.
@@ -1146,6 +1384,10 @@ namespace {
             const bool researcherTable = entry.kind == behavior::Kind::CreatureList &&
                 std::string_view(entry.section) == "training.research";
             if (researcherTable && entry.room != 2) return false;
+            // [hard_strategy]: the rewards of exchanges carry the table with the heroes (1), the wanted recruits their own (3).
+            const bool recruitTable = entry.id == behavior::HsRecruits;
+            const bool hardTable = recruitTable || entry.id == behavior::HsKeepManaFor;
+            if (hardTable && entry.room != (recruitTable ? 3 : 1)) return false;
             // 0.9.5: a recipe is a switch, off natively, carrying the type of the creature it gives, one of the
             // recipe table.
             const bool recipe = std::string_view(entry.section) == "creatures.sacrifice.recipes";
@@ -1155,28 +1397,42 @@ namespace {
                     listed |= known.reward == entry.room && std::string_view(known.key) == entry.key;
                 if (entry.kind != behavior::Kind::PolicySwitch || entry.stock != 0 || !listed) return false;
             }
+            // An elite creature's rank carries its type (32 to 44) and is not set natively.
+            const bool eliteRank = std::string_view(entry.section) == "creatures.elite.priority";
+            if (eliteRank && (entry.kind != behavior::Kind::PolicyValue || entry.minimum != 1 || entry.maximum != 13 ||
+                              entry.stock != 0 || entry.room < 32 || entry.room > 44 ||
+                              std::string_view(behavior::creatureName(entry.room)) != "elite_" + std::string(entry.key)))
+                return false;
+            // A choice names its values from the table its room byte numbers (0: the first table).
+            const bool choiceTable = entry.kind == behavior::Kind::PolicyChoice && entry.room != 0;
+            if (entry.id == behavior::HsCgPolicy && entry.room != 1) return false;
+            if (entry.id == behavior::HsOffRecoveryMode && entry.room != 2) return false;
             if ((entry.kind == behavior::Kind::RoomArea || expelRule || expelLimit || prisonerTable || researcherTable ||
-                 recipe) !=
+                 hardTable || recipe || eliteRank || choiceTable) !=
                 (entry.room != 0))
                 return false;
             if (entry.kind == behavior::Kind::RoomArea && !behavior::roomAreaApplies(entry.room)) return false;
             // A room sequence (the rooms of a Portal stage) and a creature list may be empty; not set,
             // they are empty.
             if (entry.kind == behavior::Kind::RoomSequence &&
-                (entry.minimum != 0 || entry.maximum != behavior::selectableRooms || entry.stock != 0 ||
+                (entry.minimum != 0 || entry.stock != 0 ||
+                 entry.maximum != (entry.id == behavior::HsTargetOrder ? behavior::hardTargetRooms : behavior::selectableRooms) ||
                  (!std::string_view(entry.section).starts_with("expansion.portal_requirements.owned_") &&
                   !std::string_view(entry.section).starts_with("expansion.requirements") &&
+                  std::string_view(entry.section) != "hard_strategy.rooms" && // its primary rooms, in their order
                   std::string_view(entry.section) != "expansion.guarded_objectives")))
                 return false;
             // A rank of [expansion.priority] is not set natively (0: the position in the list), and may be one more
-            // than there are objectives, for the attack planner among them.
+            // than there are objectives, for the attack planner among them. Two ranks name no objective of the list:
+            // the attack planner's, and that of a trap that threatens the keeper's land ([expansion.devices] clear_threats).
             if (std::string_view(entry.section) == "expansion.priority" &&
                 (entry.kind != behavior::Kind::PolicyValue || entry.minimum != 1 ||
                  entry.maximum != int(std::size(behavior::objectiveNames)) || entry.stock != 0 ||
-                 (behavior::objectiveByName(entry.key) == 0 && key != "attack")))
+                 (behavior::objectiveByName(entry.key) == 0 && key != "attack" && key != "trap")))
                 return false;
             if (entry.kind == behavior::Kind::CreatureList &&
-                (entry.minimum != 0 || entry.maximum != int(std::size(behavior::creatureNames)) || entry.stock != 0))
+                (entry.minimum != 0 || entry.stock != 0 ||
+                 entry.maximum != int(recruitTable ? behavior::recruitNameCount : std::size(behavior::creatureNames))))
                 return false;
             if (entry.kind == behavior::Kind::Switch && (entry.minimum != 0 || entry.maximum != 1 || entry.stock != 1))
                 return false;
@@ -1186,9 +1442,9 @@ namespace {
                  std::string_view(entry.section) != "reconstruction"))
                 return false;
             if (behavior::find(entry.section, entry.key) != &entry) return false;
-            for (unsigned j = 0; j < i && !prisonerTable; ++j) // a name table, not a type
+            for (unsigned j = 0; j < i && !prisonerTable && !hardTable; ++j) // a name table, not a type
                 if (entry.room && behavior::descriptors[j].room == entry.room && behavior::descriptors[j].kind == entry.kind &&
-                    (!expelLimit || std::string_view(behavior::descriptors[j].section) == entry.section))
+                    (!(expelLimit || eliteRank) || std::string_view(behavior::descriptors[j].section) == entry.section))
                     return false;
         }
         // Up to 120 tiles, below the 121 at which the native plan's signed bytes overflow; the manager
@@ -1243,6 +1499,7 @@ namespace {
             // No wall is left for a passage; no required research, hero rule or Guard Room step.
             use.routeCosts.passageDetour == 0 && !use.research && !use.heroCombat && !use.guardRooms && !use.guardInOrder &&
             // No prisoner policy; every type unlisted.
+            !use.elite && // no room pattern for an elite creature
             !use.prisonerPriorities && !use.prisonerHealing && use.healBelowPercent == 0 && use.healManaReserve == 0 &&
             std::all_of(std::begin(use.heroCategory), std::end(use.heroCategory), [](uint8_t c) { return c == 0; }) &&
             std::all_of(std::begin(use.keeperCategory), std::end(use.keeperCategory), [](uint8_t c) { return c == 0; });
@@ -2240,6 +2497,9 @@ namespace {
 #include "lobby_teams_test.inc"
 #include "memory_file_test.inc"
 #include "strategy_panel_test.inc"
+#if defined(AAO_INTERNAL_INSTRUMENTATION)
+#include "internal/instrumentation_tests.inc"  // a development build's own rule tests; not part of the public source
+#endif
 #undef AAO_TEST_GROUP
 
 int wmain(int argc, wchar_t **argv) {
@@ -2283,10 +2543,18 @@ int wmain(int argc, wchar_t **argv) {
         {"research, hero combat and Guard Room entries", [] { return bool(researchAndDefenceEntriesTest()); }},
         {"stabilization entries of Test 24", [] { return bool(stabilizationEntriesTest()); }},
         {"prisoner conversion and healing entries", [] { return bool(prisonerPolicyEntriesTest()); }},
+        {"elite creature entries", [] { return bool(eliteEntriesTest()); }},
+        {"scheduler and Imp logistics entries", [] { return bool(schedulerEntriesTest()); }},
+        {"prepared ground entries", [] { return bool(preparedGroundEntriesTest()); }},
+        {"hard strategy entries", [] { return bool(hardStrategyEntriesTest()); }},
+        {"army force and narrow room entries", [] { return bool(armyForceAndNarrowRoomEntriesTest()); }},
         {"lobby and AAO profiles", [] { return bool(lobbyProfilesTest()); }},
         {"lobby colours and teams", [] { return lobbyteamstest::run() == 0; }},
         {"memory file", [] { return memoryfiletest::run() == 0; }},
         {"Strategy Inspector", [] { return strategypaneltest::run() == 0; }},
+#if defined(AAO_INTERNAL_INSTRUMENTATION)
+        AAO_INTERNAL_INSTRUMENTATION_TEST_GROUPS
+#endif
         {"game window size", [] { return bool(windowSizeTest()); }},
         {"Cheats and Sandbox", [] { return bool(cheatsTest()); }},
     };

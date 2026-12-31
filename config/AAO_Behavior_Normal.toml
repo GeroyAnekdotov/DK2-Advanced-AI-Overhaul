@@ -155,6 +155,11 @@ connecting_earth_tiles = 3
 # Values: 1 to 8 tiles. "native" = original: 1 tile.
 route_dig_ahead = 3
 
+# Width of the tunnels. A tunnel to gold, a Portal or a vault is dug this many tiles wide while at least three Imps are
+#   spare. Earth only. Not used in attacks. Experimental.
+# Values: 1 to 3 tiles. "native" = original: 1 tile.
+route_width = "native"
+
 
 # ======================================================================================================================
 # [economy.local_treasury]
@@ -382,6 +387,11 @@ keep_gold_treasury = true
 # Values: 1 to 100 %. "native" = original: 100 %.
 initial_tiles_percent = 80
 
+# Start a room with the gold for so many tiles. A room is begun as soon as this many of its tiles can be paid; the rest
+#   follows with the gold. 0: the share above decides. Experimental.
+# Values: 0 to 100 tiles. "native" = original: 0 tiles.
+start_tiles = "native"
+
 # Free room tiles. Allow the Keeper to build room tiles it cannot afford. Off: wait for gold before finishing.
 #   Unfinished plans are not remembered after loading a save.
 # Values: true or false. "native" = original: On.
@@ -584,6 +594,11 @@ retry_ticks = 2400
 # Values: 60 to 1000000 ticks. "native" = original: 1200 ticks (300 s).
 stall_ticks = 1200
 
+# Claim land when stuck. With no goal within reach and no way to any rival, take the nearest free land the Keeper can reach.
+#   Many maps open new ways once more land is claimed; what could not be reached is then tried again.
+# Values: true or false. "native" = original: Off. Needs planned routes ([expansion.route]).
+claim_land = true
+
 # Pause expansion for building after. Pause a long expansion route so the Keeper can plan and build rooms. The route
 #   resumes afterwards.
 # Values: 120 to 100000 ticks. "native" = original: finish each route first.
@@ -593,6 +608,11 @@ yield_ticks = 600
 #   pause by up to one more building interval.
 # Values: true or false. "native" = original: Off. Needs [expansion] yield_ticks.
 yield_after_wall = true
+
+# Gold routes pause for building too. A route to gold gives its turn up for building and other goals as a route to a goal
+#   does. It is no failure of the deposit; the gold search starts the route again.
+# Values: true or false. "native" = original: Off. Needs [expansion] yield_ticks.
+gold_route_yields = "native"
 
 # Rooms before more Portals. Require the listed rooms before claiming additional Portals. Unavailable rooms are skipped.
 #   Other expansion goals are not blocked.
@@ -635,6 +655,11 @@ magic_item = 2
 #   cannot yet be pursued do not block attacks.
 # Values: 1 to 7 rank. "native" = original: attacks first.
 attack = 4
+
+# Trap priority. The rank of a trap or Magic Door of the heroes that threatens the Keeper's land, among the goals. A goal
+#   of a better rank goes first; with the attack's rank no worse, the attack has its turn first.
+# Values: 1 to 7 rank. "native" = original: before every ranked goal. Needs [expansion.devices] clear_threats.
+trap = "native"
 
 
 # ======================================================================================================================
@@ -1021,6 +1046,11 @@ required_rooms2 = []
 #   [expansion.guarded_objectives] enabled.
 required_rooms3 = []
 
+# Guards at the goal itself. Heroes within so many steps on foot of land or a magic item the Keeper is about to take are
+#   fought before the Imps are sent.
+# Values: 1 to 8 steps. "native" = original: 8 steps. Needs [expansion.guarded_objectives] enabled.
+guard_steps = "native"
+
 
 # ======================================================================================================================
 # [expansion.route]
@@ -1225,6 +1255,20 @@ working_positions = true
 #   dug.
 # Values: true or false. "native" = original: Off.
 planned_ground = true
+
+# Clear traps that threaten the dungeon. Send fighters to destroy traps and Magic Doors of the heroes that fire at the
+#   Keeper's land or the ground beside it, even when no route leads past them. Never Boulder Traps or alarms.
+# Values: true or false. "native" = original: Off. Needs [expansion.devices] removal.
+clear_threats = true
+
+# Wait for a claim under a trap. So long after a route stopped before a trap for a claim that does not come, fighters
+#   are dropped where they see the trap, or called to it.
+# Values: 30 to 10000 ticks. "native" = original: 240 ticks. Needs [expansion.devices] removal.
+approach_patience_ticks = "native"
+
+# Calls for one trap. How often the Call to Arms is cast at one trap nobody can be dropped under, in a match.
+# Values: 0 to 10 calls. "native" = original: 3 calls. Needs [expansion.devices] removal.
+last_resort_calls = "native"
 
 
 # ======================================================================================================================
@@ -1662,6 +1706,11 @@ exchange_only = ["rogue", "dark_elf", "salamander", "troll", "warlock", "black_k
 #   while the After the Temple rules apply.
 # Values: 1 to 10 level. "native" = original: 10 level. Needs [creatures.sacrifice] enabled.
 maximum_level = 8
+
+# Lowest health for the Temple. No creature below this health is offered, and an exchange begins only when every
+#   creature it needs has it.
+# Values: 1 to 100 percent. "native" = original: any health. Needs [creatures.sacrifice] enabled.
+minimum_health_percent = 50
 
 
 # ======================================================================================================================
@@ -2121,10 +2170,9 @@ do_not_convert = ["firefly", "elite_firefly"]
 # Values: true or false. "native" = original: Off.
 combat_pit_first = true
 
-# Pair melee fighters in the Combat Pit. Place melee fighters in pairs and place ranged fighters as far from them as
-#   possible in the Combat Pit. A melee fighter waits outside if no partner is available. Ranged fighters may spar with
-#   anyone. A melee fighter that ends up sparring with a ranged fighter is temporarily carried out. Very small Combat
-#   Pits use the original placement.
+# Melee and ranged fighters apart in the Combat Pit. Drop melee fighters beside each other and ranged fighters away from
+#   them; the game chooses who spars with whom. Nobody waits for a partner. A melee fighter that attacks a ranged one is
+#   moved to the melee fighters inside the Combat Pit. Very small Combat Pits use the original placement.
 # Values: true or false. "native" = original: Off.
 combat_pit_pairs = true
 
@@ -2141,6 +2189,15 @@ combat_pit_heal = false
 # Fighter training level. Train fighters until they reach this level. Separate from the minimum level for attacks.
 # Values: 1 to 10 level. "native" = original: attack level.
 train_to_level = 8
+
+# Return healthy fighters sooner. A fighter with at least this share of its health may be carried to training again
+#   before the usual 300 ticks have passed. 0: never. Experimental.
+# Values: 0 to 100 % HP. "native" = original: 0 % HP.
+return_health_percent = "native"
+
+# Time between two training drops. How long such a fighter is left alone after a drop.
+# Values: 0 to 300 ticks. "native" = original: 60 ticks (15 s). Needs [training] return_health_percent.
+redrop_ticks = "native"
 
 
 # ======================================================================================================================
@@ -2404,6 +2461,65 @@ contact_retry_ticks = 2400
 # Values: true or false. "native" = original: Off. Needs [attack.army] enabled.
 drop_in_sight = true
 
+# Banner follows the frontline. Move the army's banner on to the frontline ahead of it although enemies still stand at it,
+#   once the Keeper's fighters at the banner have this share of the strength of the enemies there. Not at a door or trap
+#   the army still attacks, not beside the enemy Heart.
+# Values: 100 to 1000 percent. "native" = original: only when nothing is left to fight at the banner. Needs [attack.army] drop_in_sight.
+advance_superiority_percent = 200
+
+# Hold counts from the last gain. Count call_to_arms_hold_ticks from the offensive's last gain (an enemy killed, a door or
+#   trap destroyed, a frontline nearer the enemy, the banner moved forward), so an offensive that advances is not ended by the clock.
+# Values: true or false. "native" = original: Off (from the cast). Needs [attack.army] enabled.
+hold_from_progress = true
+
+# Wait before the banner moves. How long a reason to move the banner (nothing left to fight at it, a far stronger army)
+#   must last before it moves. The place limit does not wait.
+# Values: 1 to 10000 ticks. "native" = original: 30. Needs [attack.army] drop_in_sight.
+banner_move_wait_ticks = "native"
+
+# Longest stay of the banner at one place. After so long the banner is taken away and cast again at the frontline, whatever
+#   stands at it; the offensive goes on by hand meanwhile and none of its clocks is restarted. Without a frontline it stays.
+# Values: 30 to 100000 ticks. "native" = original: no limit. Needs [attack.army] drop_in_sight.
+banner_place_limit_ticks = "native"
+
+# Delay before the banner is cast again. After a banner was taken away to move, the army goes by hand for so long before
+#   the Call to Arms is cast at the new place.
+# Values: 1 to 10000 ticks. "native" = original: at once. Needs [attack.army] drop_in_sight.
+recast_delay_ticks = "native"
+
+# Longest offensive. An offensive ends so long after its army began to fight, whatever it gained. The stand at home has no limit.
+# Values: 60 to 1000000 ticks. "native" = original: no limit. Needs [attack.army] enabled.
+offensive_limit_ticks = "native"
+
+# Removal of the army's own Call to Arms in an offensive: its time. The call the army casts for an offensive is taken
+#   away after so many ticks, unless a fight holds it (call_to_arms_hold_ticks). The defence's call and a stand at home
+#   keep [defence] remove_call_to_arms_after.
+# Values: 0 to 65535 ticks. "native" = the value of [defence] remove_call_to_arms_after. Needs [attack.army] enabled.
+call_removal_after = "native"
+
+# Removal of the army's own Call to Arms in an offensive: enemies near it. The call is taken away when fewer hostile
+#   creatures and Hearts than this stand within call_removal_range of it. 0 = never for this reason. The defence's call
+#   and a stand at home keep [defence] remove_call_to_arms_enemy.
+# Values: 0 to 255. "native" = the value of [defence] remove_call_to_arms_enemy. Needs [attack.army] enabled.
+call_removal_enemy = "native"
+
+# Removal of the army's own Call to Arms in an offensive: its range. Enemies are counted within so many tiles of the
+#   call; an enemy, a door, a trap or a Heart within them holds the army's banner, and a frontline beyond them lies ahead
+#   of it. The defence's call and a stand at home keep [defence] remove_call_to_arms_range.
+# Values: 0 to 255 tiles. "native" = the value of [defence] remove_call_to_arms_range. Needs [attack.army] enabled.
+call_removal_range = "native"
+
+# Removal of the army's own Call to Arms in an offensive: own fighters. The call is taken away, and an offensive by
+#   hand ends, when the keeper has fewer creatures that are no workers than this. The defence's call and a stand at home
+#   keep [defence] remove_call_to_arms_own.
+# Values: 0 to 255. "native" = the value of [defence] remove_call_to_arms_own. Needs [attack.army] enabled.
+call_removal_own = "native"
+
+# Wait without a frontline. An offensive that has no frontline and no fight ends after so long. With an army that
+#   fights or digs its way it goes on.
+# Values: 30 to 10000 ticks. "native" = original: 240 ticks. Needs [attack.army] drop_in_sight.
+no_frontline_ticks = "native"
+
 
 # ======================================================================================================================
 # [defence]
@@ -2471,6 +2587,23 @@ blocking_response_to_threat_fix = true
 #   fighters from the attacking army are called back only for threats within 8 tiles of the Heart.
 # Values: 4 to 128 tiles. "native" = original: 20 tiles. Needs [attack] primary_opponent.
 home_radius_tiles = 20
+
+# Defenders for the Heart behind a Call to Arms. While a Call to Arms of the Keeper stands, the game lets nobody be sent
+#   against an enemy at the Dungeon Heart. With this set, such an enemy is answered: when the fighters at home have less
+#   than this share of its strength and the Heart is attacked, every call is taken back and the strongest fighters are
+#   carried home until the share is met. The offensive goes on by hand, and no call is cast until the enemy is gone.
+# Values: 1 to 1000 percent. "native" = original: Off. Needs [attack.army] enabled.
+heart_defence_percent = 100
+
+# Critical threat at the Heart. An enemy that can walk to the Dungeon Heart and has at least this share of the
+#   strength of all the Keeper's fighters ends the offensive: defenders are brought home as above.
+# Values: 1 to 1000 percent. "native" = original: never. Needs [defence] heart_defence_percent.
+heart_threat_percent = 15
+
+# Critical Heart health. Below this health of the Dungeon Heart an enemy the defenders at home cannot meet ends the
+#   offensive. Bringing defenders home for an attacked Heart needs neither this nor the threat above.
+# Values: 1 to 100 percent. "native" = original: never. Needs [defence] heart_defence_percent.
+heart_health_percent = 75
 
 
 # ======================================================================================================================
@@ -2598,6 +2731,15 @@ check_interval_ticks = 480
 #   prisoners.
 # Values: true or false. "native" = original: On.
 heal_imps = false
+
+# Create Gold. Cast Create Gold beside a Treasury while gold is short (below [profile] gold_search_threshold), mining does not
+#   make it up and there is enough mana. The original Keeper aims the spell inside its Dungeon Heart, where it never works.
+# Values: true or false. "native" = original: Off.
+create_gold = true
+
+# Mana left by Create Gold. The spell is cast only when so much mana is left afterwards for other spells.
+# Values: 0 to 1000000 mana. "native" = 0 mana (no reserve). Needs [spells] create_gold.
+create_gold_mana_reserve = 30000
 
 
 # ======================================================================================================================
@@ -2839,3 +2981,1017 @@ battle_step = true
 #   Flame's version, not the retail game's code.
 # Values: true or false. "native" = original: Off.
 attack_response = true
+
+
+# ======================================================================================================================
+# [creatures.elite]
+# Elite creatures by room patterns (off unless enabled): the keeper turns ordinary rooms into the fixed pattern an elite
+# creature comes for, waits for it and builds the rooms back. Every tile is paid for.
+# ======================================================================================================================
+[creatures.elite]
+
+# Recruit elite creatures. Turn ordinary rooms into the pattern of an elite creature, wait for it and build the rooms
+#   back. Every tile is paid for. Needs a number in [creatures.elite.priority] for each elite creature wanted.
+# Values: true or false. "native" = original: Off.
+enabled = "native"
+
+# Ordinary creatures first. Ordinary creatures of the same kind the Keeper has before it builds the pattern.
+# Values: 0 to 50 creatures. "native" = original: 1 creature. Needs [creatures.elite] enabled.
+minimum_ordinary = "native"
+
+# Smallest army. Creatures the Keeper has before it builds a pattern. Imps do not count.
+# Values: 0 to 100 creatures. "native" = original: 0 creatures. Needs [creatures.elite] enabled.
+minimum_creatures = "native"
+
+# Not before. No pattern is begun before this time of the match.
+# Values: 0 to 100000 ticks. "native" = original: 0 ticks (0 s). Needs [creatures.elite] enabled.
+after_ticks = "native"
+
+# Rooms first. Rooms the Keeper has before it builds a pattern. A room it may not build on the map is not waited for.
+# Values: a list of room names. "native" = original: none. Needs [creatures.elite] enabled.
+required_rooms = "native"
+
+# Gold to keep. Gold that must be left after the pattern and the rebuilding are paid.
+# Values: 0 to 1000000 gold. "native" = original: 0 gold. Needs [creatures.elite] enabled.
+gold_reserve = "native"
+
+# Highest cost. The most gold a pattern and the rebuilding may cost, refunds counted. 0: no limit.
+# Values: 0 to 1000000 gold. "native" = original: no limit. Needs [creatures.elite] enabled.
+maximum_cost = "native"
+
+# Tiles to dig. The most tiles that may have to be dug or claimed for a pattern.
+# Values: 0 to 49 tiles. "native" = original: 49 tiles. Needs [creatures.elite] enabled.
+maximum_dig_tiles = "native"
+
+# Existing rooms in the pattern. How much of the pattern must already stand as rooms of its kinds.
+# Values: 0 to 100 %. "native" = original: 0 %. Needs [creatures.elite] enabled.
+reused_tiles_percent = "native"
+
+# Free Lair places. Free Lair places there must be while the pattern stands. With more creatures without a bed than free
+#   places the game sends nobody.
+# Values: 0 to 50 tiles. "native" = original: 1 tile. Needs [creatures.elite] enabled.
+free_beds = "native"
+
+# Portal due within. A pattern is begun only when a Portal is due within this time. 0: no limit.
+# Values: 0 to 100000 ticks. "native" = original: no limit. Needs [creatures.elite] enabled.
+portal_wait_ticks = "native"
+
+# Wait for the creature. How long a finished pattern waits before the rooms are built back.
+# Values: 60 to 100000 ticks. "native" = original: 2400 ticks (600 s). Needs [creatures.elite] enabled.
+wait_limit_ticks = "native"
+
+# Wait for digging or gold. How long digging, or waiting for gold, may go on without progress.
+# Values: 60 to 100000 ticks. "native" = original: 1200 ticks (300 s). Needs [creatures.elite] enabled.
+prepare_limit_ticks = "native"
+
+# Attempts. Patterns without success that are tried for one elite creature.
+# Values: 1 to 20 patterns. "native" = original: 2 patterns. Needs [creatures.elite] enabled.
+attempts = "native"
+
+# Try again after. The wait before the same pattern is tried again.
+# Values: 0 to 100000 ticks. "native" = original: 2400 ticks (600 s). Needs [creatures.elite] enabled.
+retry_ticks = "native"
+
+# Also during attacks. Begin a pattern also while the army attacks.
+# Values: true or false. "native" = original: Off. Needs [creatures.elite] enabled.
+during_attack = "native"
+
+# Look every. How often the Keeper looks for a pattern to build.
+# Values: 15 to 10000 ticks. "native" = original: 240 ticks (60 s). Needs [creatures.elite] enabled.
+check_interval_ticks = "native"
+
+
+# ======================================================================================================================
+# [creatures.elite.priority]
+# The order the elite creatures are recruited in, the lowest number first. "native": not recruited.
+# ======================================================================================================================
+[creatures.elite.priority]
+
+# Elite Firefly. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+firefly = "native"
+
+# Elite Goblin. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+goblin = "native"
+
+# Elite Warlock. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+warlock = "native"
+
+# Elite Troll. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+troll = "native"
+
+# Elite Dark Elf. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+dark_elf = "native"
+
+# Elite Skeleton. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+skeleton = "native"
+
+# Elite Mistress. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+mistress = "native"
+
+# Elite Salamander. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+salamander = "native"
+
+# Elite Rogue. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+rogue = "native"
+
+# Elite Bile Demon. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+bile_demon = "native"
+
+# Elite Vampire. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+vampire = "native"
+
+# Elite Black Knight. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+black_knight = "native"
+
+# Elite Dark Angel. The order the elite creatures are recruited in, the lowest number first.
+# Values: 1 to 13. "native" = original: never. Needs [creatures.elite] enabled.
+dark_angel = "native"
+
+
+# ======================================================================================================================
+# [creatures.imp_logistics]
+# Imps where the work waits (experimental, off): the hand fills the free places at every tile that waits for the Imps.
+# ======================================================================================================================
+[creatures.imp_logistics]
+
+# Send Imps where work waits. The hand carries Imps to every tile that waits to be dug or claimed and has room for one
+#   more. Takes the place of "Carry Imps to work". Only idle Imps, Imps on a long way to that tile and spare wall
+#   builders are taken. One action of each turn is left for other work. Experimental.
+# Values: true or false. "native" = original: Off.
+enabled = "native"
+
+# Leave a carried Imp alone for. The same Imp is not carried again before this time has passed.
+# Values: 15 to 100000 ticks. "native" = original: 60 ticks (15 s). Needs [creatures.imp_logistics] enabled.
+per_imp_ticks = "native"
+
+# Shortest way worth a lift. An Imp nearer to the work than this walks.
+# Values: 3 to 64 tiles. "native" = original: 6 tiles. Needs [creatures.imp_logistics] enabled.
+minimum_walk_tiles = "native"
+
+# Imps left at the walls. This many Imps go on reinforcing walls.
+# Values: 0 to 64 Imps. "native" = original: 1 Imp. Needs [creatures.imp_logistics] enabled.
+minimum_reinforcing = "native"
+
+# Imps carried in a turn. The most Imps the hand carries in one game turn. Each costs one action.
+# Values: 1 to 8 Imps. "native" = original: 2 Imps. Needs [creatures.imp_logistics] enabled.
+moves_per_tick = "native"
+
+# Claim Portals to the end. Once the way to a Portal or a Mana Vault is open, Imps are sent to claim it before any other
+#   work, until it is taken. Without it nobody asks for the claim once the way is open. Only ground an attack waits for
+#   goes first.
+# Values: true or false. "native" = original: Off. Needs [creatures.imp_logistics] enabled.
+claim_objectives = "native"
+
+# Count the work that is really there. An Imp leaves a wall only for work with a free place, close enough to be found at
+#   once and not nearly done. Idle Imps near the work are left to come by themselves.
+# Values: true or false. "native" = original: Off. Needs [creatures.imp_logistics] enabled.
+real_capacity = "native"
+
+# Least work worth leaving a wall for. The time the work must still last, as estimated from its tiles and the Imps at
+#   it.
+# Values: 0 to 2000 ticks. "native" = original: 0 ticks (0 s). Needs [creatures.imp_logistics] real_capacity.
+minimum_work_ticks = "native"
+
+# Mine instead of reinforcing when short of gold. While the next room waits for its gold, marked gold takes Imps from
+#   the walls as well.
+# Values: true or false. "native" = original: Off. Needs [creatures.imp_logistics] enabled.
+gold_from_walls = "native"
+
+
+# ======================================================================================================================
+# [scheduler]
+# Several tasks at once (experimental, off): waiting costs no action, a room is built beside other tasks, and a waiting
+# route lets a room begin.
+# ======================================================================================================================
+[scheduler]
+
+# Work while other work waits. A task that only waits for the Imps costs no action, and the actions left go to other
+#   work. Without it the Keeper spends its actions on waiting. Experimental.
+# Values: true or false. "native" = original: Off.
+enabled = "native"
+
+# Build a room beside other tasks. A marked room is built on its own, so the Keeper can dig routes and mine at the same
+#   time. One room at a time: no other room is begun, enlarged or repaired until it is finished.
+# Values: true or false. "native" = original: Off. Needs [scheduler] enabled.
+park_rooms = "native"
+
+# Room tiles in a turn. The most tiles of that room placed in one game turn. Each costs one action and its price. Gold
+#   the running route needs for bridges is left alone.
+# Values: 1 to 16 tiles. "native" = original: 2 tiles. Needs [scheduler] enabled.
+tiles_per_tick = "native"
+
+# Begin a room while a route waits. When a route has waited this long at one tile, the Keeper may begin a room beside
+#   it. 0: never. Not while the army is out, and not with gold the route needs for bridges.
+# Values: 0 to 100000 ticks. "native" = original: 0 ticks (0 s). Needs [scheduler] enabled.
+loan_after_ticks = "native"
+
+# Spare Imps for a second task. A room is begun beside a route only with this many Imps idle or reinforcing walls.
+# Values: 0 to 64 Imps. "native" = original: 2 Imps. Needs [scheduler] enabled.
+loan_minimum_imps = "native"
+
+# Prepare the ground of the next room. While one room is built, spare Imps dig and claim the ground of the next one, for
+#   no gold. Only the next room of the order. Portals, routes, the room being built, gold and the army go first. Needs
+#   "Send Imps where work waits", "Build a room beside other tasks" and the room placement around the Heart.
+# Values: true or false. "native" = original: Off. Needs [scheduler] park_rooms.
+prepare_room = "native"
+
+# Spare Imps for preparing ground. Ground is prepared only with this many Imps idle or reinforcing walls.
+# Values: 0 to 64 Imps. "native" = original: 3 Imps. Needs [scheduler] prepare_room.
+prepare_minimum_imps = "native"
+
+# Longest passage to prepared ground. The most tiles dug or claimed to reach it.
+# Values: 0 to 64 tiles. "native" = original: 12 tiles. Needs [scheduler] prepare_room.
+prepare_passage_tiles = "native"
+
+# Prepare only what can be paid within. The next room must be payable from the gold at hand and the present income of
+#   this time.
+# Values: 0 to 100000 ticks. "native" = original: 600 ticks (150 s). Needs [scheduler] prepare_room.
+prepare_within_ticks = "native"
+
+
+# ======================================================================================================================
+# [attack.force]
+# How large the army of an attack is (experimental, off): the group is chosen by the strength of the enemy's defence,
+# judged all through the battle, and the other fighters stay at home.
+# ======================================================================================================================
+[attack.force]
+
+# Send only as many fighters as needed. The Keeper compares its army with the enemy's defence, chooses a group for the
+#   attack and judges it all through the battle. Needs "Lead the army by hand", "Attack without Call to Arms" and "Drop
+#   the army only at a frontline". The defence of the dungeon never waits for it: an enemy that can walk to the Heart is
+#   met at once. Experimental.
+# Values: true or false. "native" = original: Off.
+enabled = "native"
+
+# Attack when the army has. The strength of all fighters that can go, as a share of the defence at the point of attack.
+#   100 is as strong as the defence. Strength counts a creature's type, level and health. That defence is the enemy's
+#   fighters and traps near the front.
+# Values: 50 to 1000 %. "native" = original: 150 %. Needs [attack.force] enabled.
+start_percent = "native"
+
+# Send up to. Fighters are chosen until the group has this share of the whole defence expected, the strongest and most
+#   content first. Everybody who is content goes when the target is beside the enemy Heart, or when the army started
+#   below the share above.
+# Values: 50 to 1000 %. "native" = original: 200 %. Needs [attack.force] enabled.
+send_percent = "native"
+
+# Never attack below. The Keeper never attacks with less than this share of the whole defence it expects, however long
+#   it has waited. The whole defence is the one at the front and a part of the enemy's other fighters. An attack under
+#   way is given up when even the fighters at home could not bring it back to this share.
+# Values: 25 to 1000 %. "native" = original: 100 %. Needs [attack.force] enabled.
+minimum_percent = "native"
+
+# Count distant enemies as. The share of the enemy's fighters away from the front that is expected to join the battle.
+#   The fighters and traps near the front always count in full. 100: the enemy's whole army is expected.
+# Values: 0 to 100 %. "native" = original: 50 %. Needs [attack.force] enabled.
+distant_percent = "native"
+
+# Gathered before the attack begins. This share of the group's strength must stand at the front first. Takes the place
+#   of the number gathered before the call.
+# Values: 1 to 100 %. "native" = original: 80 %. Needs [attack.force] enabled.
+gather_percent = "native"
+
+# Accept less after waiting. When the army has not become stronger against the defence for this long, the lowest share
+#   is enough.
+# Values: 0 to 1000000 ticks. "native" = original: 2400 ticks (600 s). Needs [attack.force] enabled.
+wait_limit_ticks = "native"
+
+# Judge the battle every. How often the group is compared with the defenders at the front. Too weak: more fighters are
+#   sent together. Hopeless twice in a row and without progress: the army retreats.
+# Values: 5 to 10000 ticks. "native" = original: 30 ticks (7.5 s). Needs [attack.force] enabled.
+reassess_ticks = "native"
+
+# Progress must be this recent. Progress is an enemy loss as great as the own, a door or trap destroyed, or ground
+#   gained.
+# Values: 30 to 10000 ticks. "native" = original: 240 ticks (60 s). Needs [attack.force] enabled.
+progress_ticks = "native"
+
+# Keep a successful attack going. An attack that is ahead and makes progress is not ended by the clock.
+# Values: true or false. "native" = original: On. Needs [attack.force] enabled.
+continue_when_ahead = "native"
+
+# Call to Arms only for the whole army. The spell calls every fighter that can reach it, so a group attacks without it.
+#   Off: it is cast for a group too and calls those left at home.
+# Values: true or false. "native" = original: On. Needs [attack.force] enabled.
+banner_for_all_only = "native"
+
+# Judge guarded goals by strength. A guarded goal also needs an army as strong against its guards as an attack does.
+#   Only the guards that can reach the goal or the way to it count.
+# Values: true or false. "native" = original: On. Needs [attack.force] enabled.
+guarded_by_strength = "native"
+
+# Strength alone decides for guarded goals. The number of creatures and their average level are not asked. The rooms the
+#   goal needs still are.
+# Values: true or false. "native" = original: Off. Needs [attack.force] guarded_by_strength.
+guarded_strength_only = "native"
+
+
+# ======================================================================================================================
+# [rooms.narrow]
+# Workshops and Torture Chambers one tile wide along a good wall (experimental, off): begun small, they grow with the
+# creatures they attract.
+# ======================================================================================================================
+[rooms.narrow]
+
+# Workshop one tile wide. Built along the outside of the wall around the Dungeon Heart where there is room, else in a
+#   straight line along another good wall. Without such a place the Workshop is built in its usual size. Needs the room
+#   placement around the Heart. Experimental.
+# Values: true or false. "native" = original: Off.
+workshop = "native"
+
+# Torture Chamber one tile wide. Built in a straight line along a good wall, never at the Dungeon Heart. Without such a
+#   place it is built in its usual size. Needs the room placement around the Heart. Experimental.
+# Values: true or false. "native" = original: Off.
+torture_chamber = "native"
+
+# Workshop around the Heart. The Workshop may go on around the corners of the Heart wall. Off: it stays on one side.
+# Values: true or false. "native" = original: On. Needs [rooms.narrow] workshop.
+heart_ring = "native"
+
+# Tiles to begin with. So many tiles are paid for and built first.
+# Values: 3 to 9 tiles. "native" = original: 3 tiles.
+first_tiles = "native"
+
+# Tiles in a step. The room grows by this many tiles at a time.
+# Values: 1 to 6 tiles. "native" = original: 2 tiles.
+step_tiles = "native"
+
+# Length of a straight room. The most tiles of a straight one.
+# Values: 3 to 15 tiles. "native" = original: 9 tiles.
+length_tiles = "native"
+
+# Length around the Heart. The most tiles of a Workshop around the Heart. 32 is the whole way round.
+# Values: 3 to 32 tiles. "native" = original: 32 tiles. Needs [rooms.narrow] heart_ring.
+maximum_tiles = "native"
+
+# Free places to keep. The room grows when it has fewer free places than this for the creatures it attracts. Trolls and
+#   Bile Demons for the Workshop, Mistresses for the Torture Chamber. Also when a creature finds the room full.
+# Values: 0 to 8 places. "native" = original: 1 place.
+spare_places = "native"
+
+# Wait for the wall. The third tile waits this long for Imps to reinforce the wall behind the room. A wall that is ready
+#   needs no wait.
+# Values: 0 to 100000 ticks. "native" = original: 1200 ticks (300 s).
+wall_wait_ticks = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy]
+# The competitive strategy of AAO - Hard. A strategy of its own: while it is off, nothing below acts and the Keeper
+# decides by the settings above alone. Its values are tuned together for AAO - Hard; the launcher does not show them.
+# ======================================================================================================================
+[hard_strategy]
+
+# Competitive strategy. The switch of everything below.
+# Values: true or false. "native" = original: Off.
+enabled = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.rooms]
+# Rooms by stages, several at a time: the first rooms, beds ahead of the need, the larger sizes and elite patterns, then
+# growth by need. Every other room waits. Takes the place of the building order, the growth of undersized rooms and the
+# prepared next room.
+# ======================================================================================================================
+[hard_strategy.rooms]
+
+# Rooms by stages. Needs the scheduler, the room placement around the Heart and the plot check.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled.
+enabled = "native"
+
+# First rooms. Built first, in this order, each in its size of [rooms.size]. A room without ground or not allowed on the
+#   map is passed over.
+# Values: a list of room names. "native" = original: none. Needs [hard_strategy.rooms] enabled.
+primary_rooms = "native"
+
+# Rooms at a time. The most rooms under way at once. A further one is begun only while the Imps have no more to dig and
+#   claim than they can do.
+# Values: 1 to 4 rooms. "native" = original: 2 rooms. Needs [hard_strategy.rooms] enabled.
+parallel_rooms = "native"
+
+# Tiles per tick. Room tiles built in one tick, each paid and each an action.
+# Values: 1 to 8 tiles. "native" = original: 2 tiles. Needs [hard_strategy.rooms] enabled.
+tiles_per_tick = "native"
+
+# Rooms in elite patterns. Build the Library, and later the ring around the Combat Pit, in the pattern the elite
+#   creature comes for. Without ground for it, or when nobody comes, the rooms go on as ordinary ones. The ranks are
+#   those of [creatures.elite.priority].
+# Values: true or false. "native" = original: Off. Needs [hard_strategy.rooms] enabled and [creatures.elite] enabled.
+elite_layouts = "native"
+
+# Treasury on gold. Choose ground for the first Treasury that holds gold, when it is not much farther away.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy.rooms] enabled.
+treasury_on_gold = "native"
+
+# Spare beds. The Lair grows while fewer beds are free. Captives count as creatures without a bed, as they do for the
+#   Portal.
+# Values: 0 to 40 beds. "native" = original: 3 beds. Needs [hard_strategy.rooms] enabled.
+lair_spare_beds = "native"
+
+# Largest Lair. The Lair is not enlarged beyond this.
+# Values: 9 to 100 tiles. "native" = original: 64 tiles. Needs [hard_strategy.rooms] enabled.
+lair_maximum_tiles = "native"
+
+# Library to aim for. The size the Library grows to after the first rooms. No limit: need enlarges it further.
+# Values: 9 to 100 tiles. "native" = original: 25 tiles. Needs [hard_strategy.rooms] enabled.
+library_target_tiles = "native"
+
+# Combat Pit to aim for. The size the Combat Pit grows to after the first rooms and its elite pattern. No limit.
+# Values: 9 to 100 tiles. "native" = original: 49 tiles. Needs [hard_strategy.rooms] enabled.
+combat_pit_target_tiles = "native"
+
+# Largest Combat Pit. Need does not enlarge the Combat Pit beyond this. Its size to aim for and the pattern of the elite
+#   Black Knight are not cut.
+# Values: 9 to 100 tiles. "native" = original: 100 tiles. Needs [hard_strategy.rooms] enabled.
+combat_pit_maximum_tiles = "native"
+
+# Temple to aim for. The size the Temple grows to after the first rooms. No limit. Not while an exchange is under way.
+# Values: 9 to 100 tiles. "native" = original: 25 tiles. Needs [hard_strategy.rooms] enabled.
+temple_target_tiles = "native"
+
+# Order of the targets. The rooms come to their targets in this order; those not named follow as usual.
+# Values: a list of "temple", "library" and "combat_pit". "native" = Temple, Library, Combat Pit.
+target_order = "native"
+
+# Elite patterns after. So many of those rooms come to their target before the pattern of an elite creature is laid round a
+#   standing room (the Library's own pattern comes with the first Library).
+# Values: 0 to 3. "native" = 1. Needs [hard_strategy.rooms] elite_layouts.
+layouts_after = "native"
+
+# Grow by need. Enlarge a Treasury that is nearly full, a Hatchery, Combat Pit, Library or Temple too small for the
+#   creatures, and the rooms wanted creatures come for.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy.rooms] enabled.
+grow_by_need = "native"
+
+# Places for new creatures. The room of a wanted creature grows while it offers fewer free places than this. The Portal
+#   weighs a creature by them. Never for a creature the Keeper sends away.
+# Values: 0 to 60 places. "native" = original: 8 places. Needs [hard_strategy.rooms] grow_by_need.
+recruit_places = "native"
+
+# Creatures the rooms grow for. Whose room is enlarged for the Portal, in this order; a creature not named gets no room of its
+#   own. Never one the Keeper sends away.
+# Values: a list of "black_knight", "warlock", "mistress", "bile_demon" and "dark_angel". "native" = all five in this order.
+#   Needs [hard_strategy.rooms] grow_by_need.
+recruits = "native"
+
+# Combat Pit for each fighter. The Combat Pit grows while it has fewer tiles for each fighter.
+# Values: 1 to 20 tiles. "native" = 3 tiles. Needs [hard_strategy.rooms] grow_by_need.
+pit_tiles_per_fighter = "native"
+
+# Creatures fed by a tile. The Hatchery grows while there are more fighters for each of its tiles.
+# Values: 1 to 20 creatures. "native" = 2 creatures. Needs [hard_strategy.rooms] grow_by_need.
+creatures_per_hatchery_tile = "native"
+
+# Other rooms: fighters. The other rooms wait for this many fighters.
+# Values: 0 to 50 creatures. "native" = original: 8 creatures. Needs [hard_strategy.rooms] enabled.
+secondary_fighters = "native"
+
+# Other rooms: level. The average level of those fighters, the strongest counted.
+# Values: 1 to 10. "native" = original: level 3. Needs [hard_strategy.rooms] enabled.
+secondary_level = "native"
+
+# Other rooms: longest wait. After this time with the first rooms standing the other rooms are built without that army.
+# Values: 0 to 100000 ticks. "native" = original: 4800 ticks (1200 s). Needs [hard_strategy.rooms] enabled.
+secondary_wait_ticks = "native"
+
+# Rooms never built. The Keeper does not build these as one of the other rooms. A first room is built all the same, and what
+#   creatures ask for is the matter of [rooms.priority] allowed_creature_requests.
+# Values: a list of room names. "native" = none. Needs [hard_strategy.rooms] enabled.
+excluded_rooms = "native"
+
+# Wait for a dear tile. While the next tile costs more than there is, cheaper tiles of other rooms wait this long for it.
+# Values: 0 to 100000 ticks. "native" = 600 ticks (150 s). Needs [hard_strategy.rooms] enabled.
+short_gold_ticks = "native"
+
+# Stalled room. A room under way on whose ground no Imp works and nothing changes for so long is given up.
+# Values: 60 to 100000 ticks. "native" = 900 ticks (225 s). Needs [hard_strategy.rooms] enabled.
+stall_ticks = "native"
+
+# Search again. After a search for ground in vain a room is looked for again only after so long.
+# Values: 10 to 100000 ticks. "native" = 600 ticks (150 s). Needs [hard_strategy.rooms] enabled.
+retry_ticks = "native"
+
+# Search again for a pattern. The same for the ground of an elite creature's room pattern.
+# Values: 10 to 100000 ticks. "native" = 2400 ticks (600 s). Needs [hard_strategy.rooms] elite_layouts.
+layout_retry_ticks = "native"
+
+# Work for each Imp. Another room is begun only while the ground still to be dug (2 a tile) and claimed (1 a tile) is at most
+#   so much for each Imp.
+# Values: 1 to 100. "native" = 4. Needs [hard_strategy.rooms] enabled.
+load_per_imp = "native"
+
+# Second Lair. The size of another Lair when the first one cannot grow where it stands.
+# Values: 9 to 100 tiles. "native" = 9 tiles. Needs [hard_strategy.rooms] enabled.
+second_lair_tiles = "native"
+
+# Full Treasury. The Treasury is enlarged once so much of the store is filled.
+# Values: 1 to 100 percent. "native" = 85 percent. Needs [hard_strategy.rooms] grow_by_need.
+treasury_full_percent = "native"
+
+# Growth of the Treasury. The tiles of one enlargement.
+# Values: 1 to 50 tiles. "native" = 6 tiles. Needs [hard_strategy.rooms] grow_by_need.
+treasury_step = "native"
+
+# Growth of the Hatchery. The tiles of one enlargement for more fighters.
+# Values: 1 to 50 tiles. "native" = 3 tiles. Needs [hard_strategy.rooms] grow_by_need.
+hatchery_step = "native"
+
+# Growth of the Combat Pit. The tiles of one enlargement for more fighters.
+# Values: 1 to 50 tiles. "native" = 7 tiles. Needs [hard_strategy.rooms] grow_by_need.
+combat_pit_step = "native"
+
+# Growth of the Library. The tiles of one enlargement of a full Library.
+# Values: 1 to 50 tiles. "native" = 5 tiles. Needs [hard_strategy.rooms] grow_by_need.
+library_step = "native"
+
+# Growth of the Temple. The tiles of one enlargement of a full Temple.
+# Values: 1 to 50 tiles. "native" = 5 tiles. Needs [hard_strategy.rooms] grow_by_need.
+temple_step = "native"
+
+# Growth for wanted creatures. The tiles of one enlargement of a room for the creatures it brings.
+# Values: 1 to 50 tiles. "native" = a size for each room (3 to 7 tiles). Needs [hard_strategy.rooms] grow_by_need.
+recruit_step = "native"
+
+# How long a room is full before it grows. A room of the strategy counts as full, and may grow by need, once it has been full
+#   for so long; a pattern is looked at again no sooner.
+# Values: 1 to 100000 ticks. "native" = 240. Needs the strategy of the rooms (hard_strategy.rooms.enabled).
+full_ticks = "native"
+
+# How much of an elite pattern must stand already. A pattern for a room that stands is laid only where so much of its area is
+#   the room already. Lower: patterns are laid sooner and cost more tiles.
+# Values: 1 to 100 percent. "native" = a third of the pattern. Needs elite_layouts.
+layout_reuse_percent = "native"
+
+# The Library begins as its elite pattern. On: the Library is laid in the elite Warlock's pattern from its first tile. Off: it
+#   begins as an ordinary room and the pattern follows like every other.
+# Values: true or false. "native" = on. Needs elite_layouts.
+library_layout_first = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.exchanges]
+# Exchanges in the Temple. The recipes are those of [creatures.sacrifice.recipes].
+# ======================================================================================================================
+[hard_strategy.exchanges]
+
+# Keep mana for Knights. Make no further Imp while the mana is short of what the exchange for a Knight has to see and
+#   that exchange is near. Ends by itself when the mana does not come together.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and Temple sacrifices.
+keep_mana = "native"
+
+# Imps made all the same. Up to this many Imps are made in any case.
+# Values: 0 to 60 Imps. "native" = original: 8 Imps. Needs [hard_strategy.exchanges] keep_mana.
+keep_mana_imps = "native"
+
+# Exchanges the mana is kept for, with "Keep mana" on: the creatures the exchange brings. A Knight needs the mana of Turncoat at
+#   hand, a Wizard that of Inferno (50,000); it is not spent.
+# Values: a list of creatures, for example ["knight", "wizard"]. "native" = Knights only.
+keep_mana_for = "native"
+
+# Battle spells held back while that mana is awaited (at most 900 s at a time). In a fight near the Dungeon Heart none is held.
+# Values: a list of spells, for example ["thunderbolt"]. "native" = none.
+keep_mana_spells = "native"
+
+# Longest wait for the mana. The mana is kept so long for one exchange; when it does not come together, it is free for as long.
+# Values: 30 to 100000 ticks. "native" = 3600 ticks (900 s). Needs [hard_strategy.exchanges] keep_mana.
+keep_mana_ticks = "native"
+
+# Wizards after the research. No Warlock is exchanged for a Wizard while a spell is left to be researched.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and Temple sacrifices.
+wizards_after_research = "native"
+
+# Spells before the Wizards: with "Wizards after the research" on, Warlocks are exchanged for Wizards once these spells are
+#   known, in place of every spell. The exchange itself needs the spell Inferno known and its mana at hand (it is not spent),
+#   as always. How many Warlocks are kept: [creatures.sacrifice.maximum] warlock. Wizards research like Warlocks when
+#   [training.research] creatures names them.
+# Values: a list of spells. "native" = no list: every spell the level offers.
+wizard_spells = "native"
+
+# Exchanges before training. While an exchange can be completed, its creatures are kept from the Combat Pit and from jobs
+#   and are taken to the Temple as soon as the game lets the hand have them, whatever their level, one exchange after the
+#   other. Elite creatures and creatures in a fight are left alone.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and Temple sacrifices.
+before_training = "native"
+
+# Creatures kept for exchanges: how many of a type wait for their exchange at a time while it can be made; the others train.
+#   One that counts against the Portal limit waits first, then the lower level. Has no effect without before_training.
+# Values: 1 to 64. "native" = 64: all of them.
+reserved_creatures = "native"
+
+# Longest wait for an exchange, in ticks: creatures kept so long without an exchange being made train again for as long.
+# Values: 30 to 100000. "native" = 480 (120 s).
+reserve_limit_ticks = "native"
+
+# Time between exchanges, in ticks, with before_training on (it takes the place of "Time between removals" for exchanges).
+#   While the time runs nobody is kept waiting. How many are kept for good: [creatures.sacrifice.maximum]; up to which level:
+#   [creatures.sacrifice] maximum_level.
+# Values: 0 to 100000. "native" = 0: one after the other.
+interval_ticks = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.training]
+# Training before further research. The first spells are researched as before.
+# ======================================================================================================================
+[hard_strategy.training]
+
+# Spells before training. Once these spells are known, the creatures of the Library are taken to the Combat Pit like every
+#   other fighter, before the remaining spells and the upgrades are researched. A creature that recovers, waits or has
+#   reached the training level goes on researching by itself. A spell the map does not offer is not waited for.
+# Values: a list of spells. "native" = original: none (never). Needs [hard_strategy] enabled and [training] combat_pit_first.
+train_after_spells = "native"
+
+# Researchers kept: while the training comes before the research (train_after_spells), so many of the creatures of
+#   [training.research], the strongest first, go on researching all the same.
+# Values: 0 to 40. "native" = 0: all of them train first.
+researchers_kept = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.hand]
+# The hand saves the creatures their walks: a creature on a long way to its food, its bed, its pay, the Library or the
+# Combat Pit is set down there, an Imp with gold at a Treasury. What it does stays its own choice. Never a creature that
+# fights, answers the Call to Arms, belongs to the army on its way, waits for its exchange, eats, sleeps or takes its
+# pay.
+# ======================================================================================================================
+[hard_strategy.hand]
+
+# The one switch of this section. Off, none of the other entries has an effect.
+# Values: true or false. "native" = original: Off.
+enabled = "native"
+
+# The most creatures moved in one tick. Each move is one action; reserve_percent of the tick's actions stay with the other work.
+# Values: 1 to 8. "native" = 2.
+moves_per_tick = "native"
+
+# The shortest way worth a move, in tiles (straight). For a creature that is stunned by the drop its type's stun is added: one
+# tile for three ticks.
+# Values: 2 to 60. "native" = 3.
+minimum_walk_tiles = "native"
+
+# The same for an Imp, which no drop stuns.
+# Values: 2 to 60. "native" = 4.
+imp_walk_tiles = "native"
+
+# How long a creature is left alone after a drop, in ticks, by the hand, the training, the research and the care moves of
+# this keeper (the original waits 300).
+# Values: 10 to 300. "native" = 40 (10 s).
+again_after_ticks = "native"
+
+# The same for an Imp, for the hand alone.
+# Values: 1 to 300. "native" = 8 (2 s).
+imp_again_after_ticks = "native"
+
+# The share of a tick's actions the hand leaves to the other work.
+# Values: 0 to 100 percent. "native" = 50 percent.
+reserve_percent = "native"
+
+# Pause after a drop. So long every other step of the keeper (training, research, welfare, jobs, removals, exchanges) leaves a
+#   creature alone that the hand has set down. The hand's own errands have again_after_ticks.
+# Values: 1 to 300 ticks. "native" = 300 ticks (75 s), as in the original.
+pause_ticks = "native"
+
+# The same errand for a creature again. A creature the hand has carried for an errand is not carried for the same errand again
+#   for so long.
+# Values: 10 to 100000 ticks. "native" = 300. Needs hard_strategy.hand.enabled.
+errand_again_ticks = "native"
+
+# How long an Imp is carried back to its mine. After the hand has carried an Imp with gold to a Treasury, it carries the Imp
+#   back to where it mined within so many ticks.
+# Values: 10 to 10000 ticks. "native" = 120. Needs hard_strategy.hand.enabled and the gold kind in its priorities.
+haul_ticks = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.hand.priority]
+# Which kind of move goes first: 1 before 9; equal numbers by the longest way; 0: that kind is never made. Needs
+# [hard_strategy.hand] enabled.
+# ======================================================================================================================
+[hard_strategy.hand.priority]
+
+# A hurt creature that stands idle, into its bed.
+# Values: 0 to 9. "native" = 1.
+wounded = "native"
+
+# A creature without a bed, to a Lair with a free place.
+# Values: 0 to 9. "native" = 2.
+home = "native"
+
+# A creature on its way to food, bed or pay.
+# Values: 0 to 9. "native" = 3.
+care = "native"
+
+# A creature on its way to the Combat Pit.
+# Values: 0 to 9. "native" = 4.
+training = "native"
+
+# A creature on its way to the Library.
+# Values: 0 to 9. "native" = 5.
+research = "native"
+
+# An Imp with gold, to a Treasury with room, and back to its mine.
+# Values: 0 to 9. "native" = 6.
+gold = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.imps]
+# Imps on the ground of rooms. Needs [creatures.imp_logistics] enabled.
+# ======================================================================================================================
+[hard_strategy.imps]
+
+# Claim first. Open tiles of a room get an Imp before the solid ones, dropped where no digging is nearer.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and [creatures.imp_logistics] enabled.
+claim_first = "native"
+
+# Spread over the ground. One Imp for every waiting tile before a tile gets its second.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and [creatures.imp_logistics] enabled.
+spread_out = "native"
+
+# Imps for the route. Keep so many Imps at the route that holds the building turn; while fewer work there, Imps are also
+#   taken from the digging and claiming of rooms. Never from the army's ground or the claim of a goal.
+# Values: 1 to 16 Imps. "native" = original: idle Imps and spare wall builders only. Needs [hard_strategy] enabled and [creatures.imp_logistics] enabled.
+route_imps = "native"
+
+# Imps for a route to a neutral Portal. The same for a route to a neutral Portal; without it route_imps holds.
+# Values: 1 to 16 Imps. "native" = original: as route_imps. Needs [hard_strategy] enabled and [creatures.imp_logistics] enabled.
+portal_route_imps = "native"
+
+# The route may take miners. Imps that mine and carry nothing may be taken for the route as well.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy.imps] route_imps or portal_route_imps.
+route_takes_miners = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.gold]
+# Gold for the way to the next gold.
+# ======================================================================================================================
+[hard_strategy.gold]
+
+# Keep gold for the next income. Hold back what the bridges to the nearest unworked gem seam and the wages cost, less a
+#   share of the gold still within reach. The first rooms and beds may use it, growth and other rooms may not.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled.
+reserve = "native"
+
+# Share of the gold in the ground. How much of the gold within reach is counted on.
+# Values: 0 to 100 percent. "native" = original: 50 percent. Needs [hard_strategy] enabled.
+reachable_percent = "native"
+
+# Wages to hold. Share of the last payday that is held back.
+# Values: 0 to 300 percent. "native" = original: 100 percent. Needs [hard_strategy.gold] reserve.
+payday_percent = "native"
+
+# Only routes that can be paid. No route is begun whose bridges cost more than the gold at hand and within reach.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and the route planner.
+payable_routes = "native"
+
+# Sell a room tile for a bridge. Last resort: a route waits at a bridge and no gold will come.
+# Values: true or false. "native" = original: Off. Needs [hard_strategy] enabled and [construction] free_room_tiles off.
+sell_for_bridges = "native"
+
+# Rooms to sell from. A first room keeps nine tiles.
+# Values: a list of room names. "native" = original: none. Needs [hard_strategy.gold] sell_for_bridges.
+sell_rooms = "native"
+
+# Level against doors and traps. Average level the army needs where only doors and traps guard an objective. 0: as
+#   against creatures.
+# Values: 0 to 10. "native" = original: 0. Needs [hard_strategy] enabled and guarded objectives.
+devices_level = "native"
+
+# Strength against the danger. The army's strength in percent of the creatures and traps that guard the objective. 0:
+#   not asked.
+# Values: 0 to 1000 percent. "native" = original: 0 percent. Needs [hard_strategy] enabled and guarded objectives.
+danger_percent = "native"
+
+# Gold within reach. A gold deposit counts as within reach when a passage of at most so many new tiles leads to it.
+# Values: 1 to 100 tiles. "native" = 24 tiles. Needs [hard_strategy.gold] reserve.
+reach_tiles = "native"
+
+# Wait for a way that cannot be paid. After so long the way to infinite gold is begun without the gold for its bridges: a
+#   running route may sell a room tile and is served by Create Gold.
+# Values: 1 to 100000 ticks. "native" = wait for ever. Needs [hard_strategy.gold] payable_routes.
+payable_wait_ticks = "native"
+
+# How long a bridge tile waits for gold before a room tile is sold. A bridge tile of the way to gold that cannot be paid for
+#   so long lets one tile of a secondary room be sold.
+# Values: 1 to 100000 ticks. "native" = 240. Needs sell_for_bridges.
+bridge_patience_ticks = "native"
+
+# How far gold is marked beside the task slot. The longest passage, in tiles from the dungeon, to finite gold that is marked
+#   for the rooms under way while a route holds the task slot.
+# Values: 1 to 40 tiles. "native" = 12. Needs the strategy of the rooms (hard_strategy.rooms.enabled).
+mine_reach_tiles = "native"
+
+# How many gold tiles are marked at a time. The gold tiles marked beside the nearest one at one look.
+# Values: 1 to 40 tiles. "native" = 8. Needs the strategy of the rooms (hard_strategy.rooms.enabled).
+mine_batch_tiles = "native"
+
+# How often gold is looked for beside the task slot. The ticks between two looks for finite gold to mark for the rooms under
+#   way.
+# Values: 1 to 10000 ticks. "native" = 30. Needs the strategy of the rooms (hard_strategy.rooms.enabled).
+mine_interval_ticks = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.expansion]
+# Guarded objectives by strength: that of the army's fighters (type, level and health) against the creatures and traps
+# that guard the objective, without [attack.force] and apart from the strength an attack asks for.
+# ======================================================================================================================
+[hard_strategy.expansion]
+
+# Guarded objectives by strength. An objective is begun only by an army with the share below. The number and the level of
+#   [expansion.guarded_objectives] are asked as well, unless strength_only is on.
+# Values: true or false. "native" = Off. Needs [hard_strategy] enabled and guarded objectives.
+guarded_by_strength = "native"
+
+# Strength for a Portal, in percent of its guards.
+# Values: 25 to 1000 percent. "native" = 150 percent. Needs [hard_strategy.expansion] guarded_by_strength.
+portal_percent = "native"
+
+# Strength for a gem seam, in percent of its guards.
+# Values: 25 to 1000 percent. "native" = 150 percent. Needs [hard_strategy.expansion] guarded_by_strength.
+infinite_gold_percent = "native"
+
+# Strength for any other objective: gold, Mana Vaults, magic items and neutral creatures.
+# Values: 25 to 1000 percent. "native" = 150 percent. Needs [hard_strategy.expansion] guarded_by_strength.
+other_percent = "native"
+
+# Strength to go on. An operation under way is given up below this share.
+# Values: 25 to 1000 percent. "native" = 100 percent. Needs [hard_strategy.expansion] guarded_by_strength.
+keep_percent = "native"
+
+# Strength alone. The number and the level of the fighters are not asked where the strength of the guards is known.
+# Values: true or false. "native" = Off. Needs [hard_strategy.expansion] guarded_by_strength.
+strength_only = "native"
+
+# Infinite gold without other gold. A keeper with no other gold in reach takes a guarded gem seam once its army has this share
+#   of the danger there, whatever number and level the other settings ask for.
+# Values: 1 to 1000 percent. "native" = the same rule as with gold. Needs [expansion.guarded_objectives] enabled.
+urgent_percent = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.mana]
+# The mana a battle leaves. A spell the Keeper casts in a battle is held back while it would leave less than this. A
+# battle near the Dungeon Heart may use all of it. The Call to Arms of the defence is not held; the army's has its own
+# reserve.
+# ======================================================================================================================
+[hard_strategy.mana]
+
+# Mana left by Heal. Heal in a battle is cast only when so much mana is left afterwards.
+# Values: 0 to 1000000 mana. "native" = 0 mana (no reserve). Needs [hard_strategy] enabled.
+heal_reserve = "native"
+
+# Mana left by attacking spells. Thunderbolt and the like are cast only when so much mana is left afterwards.
+# Values: 0 to 1000000 mana. "native" = 0 mana (no reserve). Needs [hard_strategy] enabled.
+attack_reserve = "native"
+
+# Mana left by the army's Call to Arms. The banner of an attack is cast only when so much mana is left afterwards; the attack
+#   goes by hand until then.
+# Values: 1 to 1000000 mana. "native" = the cost of the spell again. Needs [attack.army] without_call_to_arms.
+call_to_arms_reserve = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.create_gold]
+# When Create Gold is cast ([spells] create_gold turns it on, create_gold_mana_reserve is the mana it leaves). Without these
+# entries the rule of every profile holds.
+# ======================================================================================================================
+[hard_strategy.create_gold]
+
+# Gold threshold. Cast only with less gold than this.
+# Values: 1 to 1000000 gold. "native" = [profile] gold_search_threshold. Needs [spells] create_gold.
+gold_threshold = "native"
+
+# Least mana. Cast only from this much mana on, whatever the spell and its reserve ask for.
+# Values: 0 to 1000000 mana. "native" = 0 mana (cost and reserve alone). Needs [spells] create_gold.
+minimum_mana = "native"
+
+# Pause between two casts.
+# Values: 1 to 100000 ticks. "native" = 30 ticks (7.5 s). Needs [spells] create_gold.
+interval_ticks = "native"
+
+# Emergency or proactive. "emergency": only while the gold mined does not make up what is missing. "proactive": whenever there
+#   is less gold than the threshold.
+# Values: "emergency" or "proactive". "native" = "emergency". Needs [spells] create_gold.
+policy = "native"
+
+# Before exchanges. Do not wait while the mana is kept for a Temple exchange.
+# Values: true or false. "native" = Off. Needs [spells] create_gold.
+before_exchanges = "native"
+
+# Before Imps. Do not leave the mana for an Imp the Keeper is short of.
+# Values: true or false. "native" = Off. Needs [spells] create_gold.
+before_imps = "native"
+
+# Before battle spells. Cast during a fight as well.
+# Values: true or false. "native" = Off. Needs [spells] create_gold.
+before_battle_spells = "native"
+
+# Income measured over. The time over which the gold mined is counted.
+# Values: 60 to 100000 ticks. "native" = 600 ticks (150 s). Needs [spells] create_gold.
+income_ticks = "native"
+
+# Income expected for. In an emergency policy the income of so much time counts as gold already there.
+# Values: 0 to 100000 ticks. "native" = 600 ticks (150 s). Needs [spells] create_gold.
+expected_ticks = "native"
+
+# Highest income. Never cast while more gold than this is mined in 1000 ticks.
+# Values: 1 to 1000000 gold. "native" = no limit. Needs [spells] create_gold.
+maximum_income = "native"
+
+# First below. With less gold than this, Create Gold goes before exchanges, Imps and battle spells, whatever the three
+#   settings above say.
+# Values: 1 to 1000000 gold. "native" = never. Needs [spells] create_gold.
+first_below_gold = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.offence]
+# Rules of the offensive that no other setting reaches. Without these entries the army keeps the rules of
+# [attack] and [operations.retreat].
+# ======================================================================================================================
+[hard_strategy.offence]
+
+# Longest recovery. After a retreat the army attacks the same rival again at the latest after so long, even if it has not
+#   reached the strength that beat it.
+# Values: 1 to 100000 ticks. "native" = no limit. Needs [operations.retreat] retreat.
+recovery_limit_ticks = "native"
+
+# A good offensive goes on. An offensive led by the hand goes on past [attack.army] call_to_arms_hold_ticks while its fighters
+#   meet the enemy and have not lost more than they destroyed.
+# Values: true or false. "native" = Off. Needs [attack.army] without_call_to_arms.
+hand_goes_on = "native"
+
+# Turn of the attack. When objectives ranked before the attack have kept it waiting for so long, the attack is judged first,
+#   once.
+# Values: 1 to 100000 ticks. "native" = never. Needs [expansion.priority] attack.
+attack_turn_ticks = "native"
+
+# Least fighters of a stand at home. The army meets an enemy on its way to the Heart together only with so many fighters;
+#   until then the attack response answers. Not with the enemy at the Heart.
+# Values: 1 to 50 fighters. "native" = 1 fighter. Needs [attack.force] enabled.
+home_minimum_fighters = "native"
+
+# Least strength of a stand at home. The same for the share of that enemy's strength.
+# Values: 1 to 1000 percent. "native" = no share. Needs [attack.force] enabled.
+home_minimum_percent = "native"
+
+# After a lost stand at home. So long the army gathers again and no single creature is sent there.
+# Values: 1 to 100000 ticks. "native" = [operations.retreat] retreat_hold_ticks. Needs [attack.force] enabled.
+home_hold_ticks = "native"
+
+# Recovery after a retreat. "fixed": no offensive for [operations.retreat] retreat_hold_ticks. "dynamic": the hold ends
+#   sooner when a look at the armies allows it. "hybrid": the same, but not before recovery_minimum_ticks.
+# Values: "fixed", "dynamic" or "hybrid". "native" = fixed. Needs [operations.retreat] retreat.
+recovery_mode = "native"
+
+# Shortest recovery. With "hybrid" the hold after a retreat is not ended before so long.
+# Values: 1 to 100000 ticks. "native" = none. Needs [hard_strategy.offence] recovery_mode.
+recovery_minimum_ticks = "native"
+
+# Time between looks. How often the armies are looked at again while the hold after a retreat lasts.
+# Values: 30 to 100000 ticks. "native" = 300 ticks. Needs [hard_strategy.offence] recovery_mode.
+recovery_reassess_ticks = "native"
+
+# Strength to end the recovery. The hold ends when the fit fighters have this share of the strength that beat the army,
+#   counted for the rival as it is now. A rival that has fallen ends it at once.
+# Values: 1 to 1000 percent. "native" = 100 percent. Needs [hard_strategy.offence] recovery_mode.
+recovery_strength_percent = "native"
+
+# Gain to end the recovery. The army must also have gained this much against the rival since the retreat, so that the
+#   same attack is not repeated unchanged.
+# Values: 0 to 1000 percent. "native" = 10 percent. Needs [hard_strategy.offence] recovery_mode.
+recovery_gain_percent = "native"
+
+
+# ======================================================================================================================
+# [hard_strategy.scheduler]
+# How the actions of a tick are shared between the work beside the task slot and everything else.
+# ======================================================================================================================
+[hard_strategy.scheduler]
+
+# Look after the rooms in every tick. The work beside the task slot (the rooms under way, their plans, claims) is looked after
+#   also in a tick whose actions are used up. Tiles and Imps still cost an action.
+# Values: true or false. "native" = Off. Needs [scheduler] enabled.
+every_tick = "native"
+
+# Actions kept for it. So many actions of every tick are kept for that work; one is always left to the rest.
+# Values: 1 to 16 actions. "native" = none. Needs [scheduler] enabled.
+reserved_actions = "native"
+
+# Work during operations. An operation at a door, a trap or a tower that only waits uses up no actions.
+# Values: true or false. "native" = Off. Needs [scheduler] enabled.
+during_operations = "native"

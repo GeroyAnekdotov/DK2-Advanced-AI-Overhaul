@@ -171,7 +171,11 @@ namespace aao::diagnostics {
                  // The waits of infrastructure recovery, and remote threats left during an offensive
                  "ROOM_REBUILD_WAITS", "ROOM_RECONNECT_NO_WAY", "THREAT_LEFT_DURING_OFFENSIVE",
                  // Temple sacrifices waiting, a removal held for the army to replenish, a melee fighter held for a partner
-                 "SACRIFICE_WAITS", "REMOVAL_WAITS", "PIT_PARTNER_AWAITED"})
+                 "SACRIFICE_WAITS", "REMOVAL_WAITS", "PIT_PARTNER_AWAITED",
+                 // A room pattern for an elite creature that cannot be begun or finished yet
+                 "ELITE_WAITS", "ELITE_PROJECT_WAITS",
+                 // What keeps the army's banner where it stands; the offensive's own removal values in force
+                 "ARMY_CALL_KEPT", "ARMY_CALL_RULE"})
             if (reason == name) return true;
         return event == "NATIVE_ATTACK_CHECK" && reason != "ORIGINAL_ATTACK_STATE_CHANGED";
     }

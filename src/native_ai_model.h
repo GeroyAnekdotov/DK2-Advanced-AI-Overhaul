@@ -296,6 +296,12 @@ namespace aao::model {
         x = tile[0];
         y = tile[1];
     }
+    // The kinds of a worker's job that its evaluators write: 1 a dig (0046AACA), 3 a claim (0046AE79). Each writes the
+    // job's tile beside it (0046AA95, 0046AE46).
+    constexpr uint8_t workerDigJob = 1, workerClaimJob = 3;
+    inline bool workerDigsOrClaims(uint32_t workerStateId) { return workerStateId >= 13 && workerStateId <= 20; }
+    inline bool workerReinforces(uint32_t workerStateId) { return workerStateId == 21 || workerStateId == 22; }
+    inline bool workerMines(uint32_t workerStateId) { return workerStateId == 25 || workerStateId == 26; }
     // The idle states of a worker (ImpState_idle_10_463DF0, ImpState_idle_12_464240).
     inline bool workerIdle(const dk2::CCreature &creature) { return stateId(creature) == 10 || stateId(creature) == 12; }
 
@@ -412,6 +418,12 @@ namespace aao::model {
     inline uint32_t stateGroup(const dk2::CState &state) {
         const uint32_t group = stateGroupOf(state.currentStateId);
         return group == 2 ? stateGroupOf(uint32_t(state.utilityNewState)) : group;
+    }
+    // The state that counts for what a worker does: on a walk (state group 2) the state the walk leads to. 13 and 14
+    // are the digs, 15 to 20 the claims, 21 and 22 the reinforcement of a wall.
+    inline uint32_t workerState(const dk2::CCreature &creature) {
+        const dk2::CState &its = state(creature);
+        return stateGroupOf(its.currentStateId) == 2 ? uint32_t(its.utilityNewState) : its.currentStateId;
     }
 
     // ---------------------------------------------------------------------------------------------------------------

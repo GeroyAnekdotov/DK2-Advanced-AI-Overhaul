@@ -32,6 +32,7 @@ namespace dk2 { struct CButton; struct CFrontEndComponent; struct PlayerDesc; st
 
 namespace aao::lobby {
     struct Seating; // lobby_teams.h
+    struct RowMemory;
 
     constexpr int colourButton = 6810; // IDs of the Skirmish window (9) the original does not use
     constexpr int teamHeader = 6811;
@@ -81,4 +82,14 @@ namespace aao::lobby {
     // level), and whether the lobby started one since the game began.
     const Seating &startedSeating();
     bool skirmishStarted();
+    // For a development run (instrumentation.h): a Skirmish given to the lobby as the one it remembers, so that
+    // the lobby entered next sets it up as it sets up the Skirmish started last (lobbyFilled): the map, the computer
+    // keepers with their personalities and AAO profiles, the seats and the teams. `rows`: `count` rows, at most the
+    // lobby's seven; the local player's row has the type lobby::humanPlayer.
+    void presetSkirmish(const wchar_t *map, const RowMemory *rows, unsigned count);
+    // An AAO profile by the name the table gives it ("AAO_Normal"), for the runner's specification: its number, as
+    // chosenProfile answers it, and its place among the lobby's choices, as RowMemory::choice holds it. -1: the
+    // table has no profile of that name, or the lobby does not offer it.
+    int profileNamed(const char *name);
+    int profileChoiceNamed(const char *name);
 }

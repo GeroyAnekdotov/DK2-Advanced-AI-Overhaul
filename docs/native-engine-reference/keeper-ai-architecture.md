@@ -230,8 +230,8 @@ each list is a word array at `+0x467C`. Names and declarations: Flame's address 
   the reconstructions push the dword there, one byte past the end of the task, as the original does. Verified
   statically.
 - `00508290` answers which task list a tile is in; the keeper treats 1 and 2 as a dig or a claim task.
-- List 1 holds dig and claim tasks, list 2 the gold digs (Inference from the readers: the plot dig, the untag and the
-  gold gate).
+- List 1 holds the digs of ordinary ground, list 2 those of terrain that holds gold, list 3 the claims (Verified
+  statically at the dig action `00512D20` and the claim evaluator `0046AB50`).
 
 ### The action handler 0050E5C0
 
@@ -248,7 +248,24 @@ path (`handle138` `005119C0`). Verified statically.
 | `0x3F` Call to Arms removal | `004FEFC0` (at `004FF207`) | — |
 | `0x58` activate a special | `00500520` | — |
 
-The handler itself is not verified: whether a dig or an untag takes effect before the handler returns is Open.
+**The dispatcher's body** (96 bytes, `0050E5C0` to `0050E61E`). Verified statically:
+
+1. The object at `[[world + 4] + 0x10]`, when there is one, is asked through its virtual slot `0x20` whether it has a
+   handler for the action's kind, and on a yes it is given the action through slot `0x24`. These are the slots
+   `v_isActionHasHandler` and `v_f24(GameAction *)` of the bridge to the presentation side; its answer is not used.
+2. A kind of `0x8A` or more answers 0.
+3. Otherwise the entry `world + 0x1684 + kind × 16` is read: a function at `+0` and an offset at `+4`. Without a function
+   the answer is 0; with one it is called with `world + offset` as its object and the action as its argument, and its
+   answer is the dispatcher's.
+
+So an answer of 0 is either a kind nobody handles or the handler's own refusal; the dispatcher adds nothing of its
+own.
+
+**When an order takes effect.** Observed at runtime (AAO's order count, which reads the keeper's task list before and
+after each call): a dig order that makes a task has made it when the call returns; in the matches looked at, each of
+the 25 dig orders of a 25-tile plot changed the task list within its own call. The dig action answers 1 also for a
+tile it does not mark (Verified statically at its callers, which ignore the answer), so only the task list tells.
+The handlers themselves are not contract-verified.
 
 ## Messages
 
@@ -307,6 +324,9 @@ The handler returns the world's last answer, which is always null.
   only the tag word. Kept.
 - Every message 42 removes all gold dig marks of the keeper, whatever room it asks for. Kept; AAO's
   `[economy] capacity_request_gold_untag` limits it to the rooms listed.
+- A request (types 32, 41, 42) for the room the build slot `+0x98` names is marked handled and schedules nothing. The slot
+  keeps its room after the last tile, until the next room is planned, so a creature's request for the room built last is
+  lost, not only one for the room being built. Kept.
 
 #### AAO policy branches
 

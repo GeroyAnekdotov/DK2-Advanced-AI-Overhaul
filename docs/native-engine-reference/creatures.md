@@ -141,8 +141,19 @@ native advantage of the computer player.
 - `[advantages] level_grant_to_level` is the ceiling of the counting walk, the grant condition and the grant walk.
 - `[training] train_to_level` is the level of the final walk.
 
-These act only on the calls of the tick and the training job test. The original attack planner calls the original
-function; AAO's reconstructed planner calls this reconstruction with the profile's level.
+The training level acts only on the calls of the tick and the training job test. The original attack planner calls
+the original function; AAO's reconstructed planner calls this reconstruction with the profile's level for the final
+walk, and with the same two level grant settings as the tick.
+
+**Every way to the level grant from the computer player's code.** `0048B120` is the engine's general level-up: the
+executable calls it from 20 places (experience, training, a level-raising special, the level of a Temple reward,
+creatures loaded with a map, a cheat). Inside the keeper AI block (`004F8150`–`00504D5F`) the only call is `004FABC6`
+in this function. This function has three callers and is never used as a value in a table: the keeper tick
+(`00500E21`), the attack planner `004FAEF0` (`004FAF32`) and the training job test `00502EF0`, which the job moves
+`00503690` reach through the job table. A keeper is therefore given no level by its AI code when all three callers
+run AAO's reconstruction with `[advantages] level_grant` off; with the original attack planner, job moves or training
+job test the original function runs and grants whatever the setting says. Verified statically (every direct call and
+every use of the two addresses as a value in the pinned executable).
 
 **Open questions.**
 
@@ -314,7 +325,12 @@ The entries AAO records (**Verified statically**):
   `005036F6`, `00503714` and the end of the slot walk all lead to `005037E8`.
   - A non-creature in the hand, or a creature none of whose jobs has a room, therefore uses up the whole budget.
   - The second part then does not run.
-  - Verified statically. Netherhold's record was not checked by AAO for this defect.
+  - Nothing else takes such a creature out of the hand, so the same happens at every later call: the keeper's
+    remaining actions of every game turn are spent here, and the steps of the tick that come after the job moves get
+    none. It needs a room that is lost between the lift of the second part and the next call.
+  - Verified statically. Observed in two matches by AAO: after a keeper's last Training Room tiles were turned into a
+    Combat Pit, its job moves took every remaining action for the rest of the match and sent no order.
+    Netherhold's record was not checked by AAO for this defect.
 - **A lift for one job can end at another room.** The first part drops a held creature at the room of its first job
   slot that has a room, whatever job it was lifted for. Verified statically; it follows from the two parts.
 
@@ -806,9 +822,11 @@ with it signed. The full health is the definition's `+0x692` at level 1, else th
 
 **Algorithm.** Not reconstructed. AAO's static reading:
 
-1. It looks at creatures of job class 5 (`00478A20`) that are above half their full health and have no running slap
-   effect (a cooldown field).
-2. On a draw of 1 in 100, such a creature receives action `0x3E` (62) through the action handler, at `00503008`.
+1. It walks the keeper's creatures and asks, in this order: job class 5 of the current state (`00478A20`, at `00502F43`),
+   health above half of the full health at the creature's level (`00502FA6`), no slap still at work (the word `+0x459`,
+   `00502FAA`).
+2. When a draw of 100 then gives 0 (`00502FD1`), the creature receives action `0x3E` (62) through the action handler, at
+   `00503008`. Neither the creature's type nor its elite form is asked.
 3. Each slap costs one action of the budget.
 4. The tick's feature flag `0x20` is set in the Master Keeper preset, so the Master Keeper slaps.
 
@@ -818,7 +836,6 @@ with it signed. The full health is the definition's `+0x692` at level 1, else th
 
 **Open questions.**
 
-- The exact order of the state, health, cooldown and draw tests, and the field the cooldown reads.
 - What job class 5 means. AAO's function catalogue calls the slapped creatures "working", while AAO's source names the
   same class value "idle" in the job moves. Neither name is established.
 

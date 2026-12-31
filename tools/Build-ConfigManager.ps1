@@ -39,7 +39,11 @@ param(
     # never files of the source tree. Without them the program is built without the originals and shows AAO's own
     # pictures; tools\Build-Release.ps1 refuses such a program.
     [string] $EditorGraphics = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'DK2_Original\DK2 Editor\Graphics'),
-    [string] $MarkerFolder = (Join-Path $PSScriptRoot 'local\art')
+    [string] $MarkerFolder = (Join-Path $PSScriptRoot 'local\art'),
+    # The game build the checks read the configuration and its checker from. Default: the newest valid playable build
+    # for players (tools\Find-LatestPlayableBuild.ps1, which never takes a build for internal testing). Name a build
+    # here to check against another one, such as a build for internal testing.
+    [string] $GameBuild
 )
 if ($Package -and $BuildOnly) { throw '-BuildOnly builds without the checks; -Package needs them.' }
 
@@ -61,7 +65,7 @@ foreach ($required in $cmake, $ninja, $setup, (Join-Path $source 'CMakeLists.txt
 $version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
 # AAO's own pictures the launcher reads from its resource folder (config-manager\src\resources.cpp names the same):
 # its branding only. The pictures of the game's items are the originals of the icons folder, or the item's name.
-$launcherArt = 'aao_app_256.png', 'aao_app_64.png', 'aao_launch_64.png', 'aao_easy_64.png', 'aao_mykeeper_64.png'
+$launcherArt = 'aao_app_256.png', 'aao_app_64.png', 'aao_launch_64.png', 'aao_easy_64.png', 'aao_hard_64.png', 'aao_mykeeper_64.png'
 foreach ($name in $launcherArt) {
     if (-not (Test-Path -PathType Leaf -LiteralPath (Join-Path $source "art/$name"))) { throw "Picture missing: config-manager\art\$name" }
 }
@@ -126,7 +130,9 @@ try {
     if ($LASTEXITCODE) { throw "CMake build failed: $LASTEXITCODE" }
 
     if (-not $BuildOnly) {
-        & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File (Join-Path $root 'tests/test_config_manager.ps1')
+        $checkArguments = @('-NoProfile', '-File', (Join-Path $root 'tests/test_config_manager.ps1'))
+        if ($GameBuild) { $checkArguments += '-GameBuild', (Resolve-Path -LiteralPath $GameBuild).Path }
+        & (Join-Path $PSHOME 'pwsh.exe') @checkArguments
         if ($LASTEXITCODE) { throw "The checks failed (exit $LASTEXITCODE); nothing is packaged" }
     }
 

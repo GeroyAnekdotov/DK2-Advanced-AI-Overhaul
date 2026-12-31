@@ -10,8 +10,9 @@ Installing
 1. Get the Flame Mod Loader & Mod Manager @LOADER_VERSION@ and choose your game in it. It needs Dungeon Keeper II 1.7; the English
    GOG and Steam editions were tested.
 2. Choose "Install Mod" and pick this ZIP file, as it is. Enable the mod.
-3. Choose "Start Game", or "Create Shortcut" for a shortcut on the desktop. In the Skirmish lobby, click a computer keeper in the list of players, then "Keeper: Master Keeper"
-   in the middle, until it shows AAO - Normal, AAO - Easy or My Keeper.
+3. Choose "Start Game", or "Create Shortcut" for a shortcut on the desktop. In the Skirmish lobby,
+   click a computer keeper in the list of players, then "Keeper: Master Keeper" in the middle, until it shows
+   AAO - Normal, AAO - Easy, AAO - Hard or My Keeper.
 
 This package needs exactly the version of the Mod Loader it was made for: @LOADER_VERSION@. Do not unpack it into the game folder.
 If the standalone release of AAO is in the same game, the Mod Manager asks before it takes the place of its Flame.
@@ -20,6 +21,7 @@ Configuring
 -----------
 Choose "Configure" among the actions of the mod. AAO's configuration opens: change the settings of a profile and save
 them. The game reads them at the start of every match. The original values of every setting are shown beside it.
+AAO - Hard is played as supplied: the program shows an overview of it and does not change it.
 
 Your settings are in  <game>\flame\settings\aao . They stay when you update, disable or remove the mod. To take over the settings
 of a standalone release of AAO, choose "Import settings" in the menu of the program and pick that game's folder.

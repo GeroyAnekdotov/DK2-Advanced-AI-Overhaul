@@ -37,7 +37,11 @@ The keeper names the room to build with a one-byte token at `+0x98` (current) an
   13 Temple, 14 Graveyard, 16 Combat Pit, and so on);
 - 3 or `0x19` (25): a Portal to claim;
 - the room type with bit `0x80`: an expansion of an existing room of that type;
-- `0xE5`: a plot that is dug but not built (see [room selection](#004f93b0--room-selection)).
+- `0xE5`: a plot that is dug but not built (see [room selection](#004f93b0--room-selection)). Its low bits (`0x65`) are no
+  room type. The engine's room test `00509280` and its room data `0050D0B0` check no limit, so asking them about `0x65`
+  reads past the room table and can crash (`0044F73C`). The original computer player never does: its site search tests
+  terrain only, and the plot dig ends the task before the tile build. Verified statically; the crash was observed at
+  runtime in an AAO build that asked, and is corrected.
 
 After every plan, the next-room slot holds the Portal token 3, so a neutral Portal is considered between two rooms.
 
@@ -382,7 +386,11 @@ price with the player's gold and, when the price is higher, passes 1 to the buil
 without payment. Every room tile of task phase 3 passes here, so the computer keeper never stops building a room for
 lack of gold once the plot is dug. Verified statically. AAO counts it among the native advantages of the computer
 player; `[construction] free_room_tiles` (native: true) switches it off for AAO's keeper inside the reconstructed tile
-build. Whether other callers of `004C5B40` exist is not recorded here.
+build. `004C5B40` has three call sites in the executable and is never used as a value in a table: `004FD56E` in the
+room tile build `004FD2B0`, and `004FDD79` and `004FDE44` in the route dig `004FDC50`, which places a bridge tile with
+it. A route's bridge tile is therefore also built without payment when its price is above the keeper's gold; with
+`free_room_tiles` set to false AAO's route waits on that tile until the keeper can pay it. Verified statically (every direct call and every use of the address as a value in
+the pinned executable).
 
 ### 004FBE00 — Room expansion
 
@@ -423,6 +431,10 @@ build. Whether other callers of `004C5B40` exist is not recorded here.
 - The corners are the extremes of x + y, not the bounding box; for a room that is not a rectangle the strips start
   from those two tiles. Netherhold records the x + y extremes. The chain is followed without a bounds test until a tile
   without a room.
+- For such a room the tile of the greatest x + y can lie left of or above the tile of the least one. The strips then
+  have no length and the planned rectangle has a width or height of 0. Status: from the reconstruction, reproduced in
+  AAO's tests. AAO's policy (with its plot rules or storage recovery) takes the rectangle round all tiles of the room
+  in that case; under the native policy the original's plan stays.
 
 #### AAO policy branches
 

@@ -58,6 +58,7 @@ add_library(aaocm_core STATIC
         src/wad.cpp
         src/catalog.cpp
         src/consistency.cpp
+        src/requirements.cpp
         src/names.cpp
         src/local_art.cpp
         src/lang.cpp

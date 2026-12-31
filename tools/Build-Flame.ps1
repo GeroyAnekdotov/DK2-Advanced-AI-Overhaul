@@ -11,13 +11,20 @@ source checkout. Creates an unversioned build cache and install tree under
 builds, plus a unique transcript under logs. TestDiagnostics also builds the
 AAO log test driver and the native AI equivalence test (aao_recon_test).
 Errors terminate the command.
+
+Without -Internal the AAO build is the one for players: it has no development instrumentation
+(src\instrumentation_none.cpp), and its record names no source of one. With -Internal (variant aao only) the build
+links the instrumentation of src\internal, which is not part of the public source; it is made in
+builds\work-aao-internal, its BUILD_INFO.txt says instrumentation=internal, and it is never released. The sources
+both builds share are compiled without any knowledge of the choice.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
     [ValidateSet('reference', 'aao')]
     [string] $Variant,
-    [switch] $TestDiagnostics
+    [switch] $TestDiagnostics,
+    [switch] $Internal
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,7 +36,11 @@ $cmake = Join-Path $scripts 'cmake.exe'
 $ninja = Join-Path $scripts 'ninja.exe'
 $setup = Join-Path $localTools 'msvc/setup_x86.bat'
 $source = Join-Path $root $(if ($Variant -eq 'aao') {'Flame'} else {'reference/Flame-source'})
-$build = Join-Path $root "builds/work-$Variant"
+if ($Internal -and $Variant -ne 'aao') { throw '-Internal is an option of the variant aao' }
+if ($Internal -and -not (Test-Path -PathType Leaf -LiteralPath (Join-Path $root 'src/internal/instrumentation.cmake'))) {
+    throw 'This source has no development instrumentation (src\internal): only the build for players can be made'
+}
+$build = Join-Path $root "builds/work-$Variant$(if ($Internal) { '-internal' })"
 $install = Join-Path $build 'install'
 # Every path this script writes is checked by the project guard (tools/ProjectGuard.ps1).
 . (Join-Path $PSScriptRoot 'ProjectGuard.ps1')
@@ -72,6 +83,7 @@ try {
     & $ninja --version
     $options = @('-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DNO_VCRUNTIME=ON',
         "-DCMAKE_INSTALL_PREFIX=$install", "-DPython3_EXECUTABLE=$buildPython")
+    if ($Variant -eq 'aao') { $options += "-DAAO_INTERNAL_INSTRUMENTATION=$(if ($Internal) { 'ON' } else { 'OFF' })" }
     & $cmake -S $source -B $build @options
     if ($LASTEXITCODE) { throw "CMake configure failed: $LASTEXITCODE" }
     & $cmake --build $build --parallel 6
@@ -103,7 +115,8 @@ try {
             "msvc_toolset=$env:VCToolsVersion",
             "windows_sdk=$($env:WindowsSDKVersion.TrimEnd('\'))",
             "cmake=$(& $cmake --version | Select-Object -First 1)",
-            "ninja=$(& $ninja --version)"
+            "ninja=$(& $ninja --version)",
+            "instrumentation=$(if ($Internal) { 'internal' } else { 'none' })"
         ) | Set-Content -Encoding ascii -LiteralPath (Join-Path $install 'BUILD_INFO.txt')
 
         # Source and build provenance beside the modules. The record identifies the AAO sources, the Flame
@@ -121,14 +134,21 @@ try {
             Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File
             Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File -Filter '*.cpp'
             Get-ChildItem -LiteralPath (Join-Path $root 'tests') -File -Filter '*.inc'
+            # A development build's own rule tests.
+            if ($Internal) { Get-ChildItem -LiteralPath (Join-Path $root 'tests/internal') -File }
             Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior.native-equivalent.toml')
             Get-Item -LiteralPath (Join-Path $root 'VERSION')
             Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior_Normal.toml')
             # The AAO - Easy profile's shipped configuration.
             Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior_Easy.toml')
+            # The AAO - Hard profile's shipped configuration.
+            Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior_Hard.toml')
             # The My Keeper profile's shipped configuration: the values of the native-equivalent file.
             Get-Item -LiteralPath (Join-Path $root 'config/AAO_Behavior_MyKeeper.toml')
-        ) | Sort-Object FullName | ForEach-Object {
+        ) | Where-Object {
+            # The build for players is not made of src\internal, and its record does not name it.
+            $Internal -or $_.FullName.Substring($root.Length + 1) -notmatch '^src[\\/]internal[\\/]'
+        } | Sort-Object FullName | ForEach-Object {
             [ordered]@{ path = $_.FullName.Substring($root.Length + 1).Replace('\', '/'); sha256 = & $sha $_.FullName }
         }
         $flameStatus = @(& git -C $source status --porcelain --untracked-files=all)
@@ -195,6 +215,7 @@ try {
             project = 'DK2 Advanced AI Overhaul'
             development_line = 'AAO Next (native foundation)'
             version = $version
+            instrumentation = $(if ($Internal) { 'internal' } else { 'none' })
             built_utc = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
             build_log = "logs/$logName"
             configuration = [ordered]@{
@@ -234,7 +255,7 @@ try {
                 }
             }
             test_driver = if ($TestDiagnostics -and (Test-Path -PathType Leaf -LiteralPath $driver)) {
-                [ordered]@{ path = 'builds/work-aao/src/aao_log_test.exe'; sha256 = & $sha $driver }
+                [ordered]@{ path = "$((Split-Path -Leaf (Split-Path -Parent $build)))/$(Split-Path -Leaf $build)/src/aao_log_test.exe"; sha256 = & $sha $driver }
             } else { $null }
         } | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $install 'BUILD_PROVENANCE.json')
     }

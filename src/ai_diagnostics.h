@@ -5,9 +5,10 @@
 #include "match_log.h"
 
 #include "action_budget.h"
+#include "instrumentation.h"
 #include "spell_prisoner_diagnostics.h"
 
-namespace dk2 { struct CWorld; struct MyComputerPlayer; }
+namespace dk2 { struct CPlayer; struct CWorld; struct MyComputerPlayer; }
 
 namespace aao {
     void initDiagnostics();
@@ -31,14 +32,26 @@ namespace aao {
     // The step boundaries are also where the keeper's spell records are compared, so a cast is reported
     // with the step that made it and the mana before and after it (spell_prisoner_diagnostics.h). `at` hides
     // BudgetTick::at; the tick calls it on this object.
+    // The same boundaries are told to the development instrumentation (instrumentation.h), which a build for players
+    // does not have.
     class TickBudget : public BudgetTick {
     public:
         TickBudget(const dk2::MyComputerPlayer &computer, const unsigned char &left)
-            : BudgetTick(left), computer_(computer), stepLeft_(left) { spellTickBegin(computer); }
+            : BudgetTick(left), computer_(computer), stepLeft_(left) {
+            spellTickBegin(computer);
+            instrument::tickBegins(computer, left);
+        }
         ~TickBudget();
         void at(unsigned step) {
             endSpellStep();
+            instrument::tickBoundary(computer_, BudgetTick::step(), left(), step);
             BudgetTick::at(step);
+        }
+        // BudgetTick::moved, for every record that follows the counter: the budget, the spell steps, the instrumentation.
+        void counterMoved(int change) {
+            BudgetTick::moved(change);
+            stepLeft_ = static_cast<unsigned char>(int(stepLeft_) + change);
+            instrument::tickCounterMoved(computer_, change);
         }
         TickBudget(const TickBudget &) = delete;
         TickBudget &operator=(const TickBudget &) = delete;
@@ -88,6 +101,13 @@ namespace aao {
     // Developer-only AI vs AI mode: setup, the stock keeper's first tick, observer refusals, summary.
     void emitAiVsAiEvent(unsigned keeper, unsigned tick, const char *fields);
     void emitSkirmishSetupEvent(unsigned keeper, unsigned tick, const char *fields);
+    // For the development instrumentation (instrumentation.h); a build for players never calls them.
+    // keeperTraced: a match with diagnostics runs and this keeper's records are written.
+    // emitKeeperRecord: a record of that keeper, written as its other periodic records are.
+    // emitRuntimeRecord: a record of the run itself, written at once with the match it belongs to.
+    bool keeperTraced(const dk2::MyComputerPlayer &computer);
+    void emitKeeperRecord(const char *event, unsigned keeperTag, unsigned tick, const char *fields);
+    void emitRuntimeRecord(const char *event, unsigned tick, const char *fields);
     void observeOriginalGoldUntag(const dk2::MyComputerPlayer &computer, unsigned task,
                                   unsigned x, unsigned y, int handlerResult);
     void observeGoldGate(const dk2::MyComputerPlayer &computer, int phase, bool searchAllowed, bool aaoOwnsSearch);

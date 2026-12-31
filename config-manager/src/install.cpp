@@ -241,6 +241,15 @@ namespace aaocm {
         return {active, install.supplied() / (stemOf(profile) + L".default.toml")};
     }
 
+    unsigned myKeeper() {
+        const int profile = aao::profiles::fromName("AAO_MyKeeper");
+        return profile < 0 ? aao::profiles::count : unsigned(profile);
+    }
+    bool offersAdvancedAi(unsigned profile) { return profile == myKeeper(); }
+    bool keepsItsStrategy(unsigned profile) { return profile < aao::profiles::count && int(profile) == aao::profiles::fromName("AAO_Hard"); }
+
+    fs::path startFile(const Install &install) { return install.dir / (stemOf(myKeeper()) + L".start.toml"); }
+
     ProfileFiles legacyFiles(const fs::path &dir, unsigned profile) {
         const wchar_t *const name = aao::profiles::table[profile].legacyFile;
         if (!name) return {};
@@ -257,7 +266,7 @@ namespace aaocm {
     std::string profileLabel(unsigned profile) {
         // The profile's name in the launcher's language: the text of the Local Keeper profile's option for the same
         // profile (launcher.local_profile.options.<NAME>, NAME the table's name without "AAO_", in capitals: NORMAL,
-        // EASY, MYKEEPER), else the label of the table, which the game's lobby shows.
+        // EASY, HARD, MYKEEPER), else the label of the table, which the game's lobby shows.
         std::string option = aao::profiles::table[profile].name;
         if (option.starts_with("AAO_")) option.erase(0, 4);
         for (auto &c : option) c = char(std::toupper(static_cast<unsigned char>(c)));
@@ -267,7 +276,7 @@ namespace aaocm {
 
     std::string profileIcon(unsigned profile) {
         const std::string_view name = aao::profiles::table[profile].name;
-        return name == "AAO_Easy" ? "@AAO_EASY" : name == "AAO_MyKeeper" ? "@AAO_MYKEEPER" : "@AAO_APP_SMALL";
+        return name == "AAO_Easy" ? "@AAO_EASY" : name == "AAO_Hard" ? "@AAO_HARD" : name == "AAO_MyKeeper" ? "@AAO_MYKEEPER" : "@AAO_APP_SMALL";
     }
 
     bool readFile(const fs::path &path, std::string &bytes, std::string &error) {
@@ -345,9 +354,20 @@ namespace aaocm {
         return replaceFile(target, bytes, error);
     }
 
+    bool writeStartFile(const Install &install, const std::string &bytes, std::string &error) {
+        return replaceFile(startFile(install), bytes, error);
+    }
+    bool removeStartFile(const Install &install, std::string &error) {
+        const fs::path file = startFile(install);
+        if (!isFile(file) || DeleteFileW(file.c_str())) return true;
+        const DWORD code = GetLastError();
+        error = lang::format("message.install.cannot_replace_file", {toUtf8(file.wstring()), std::to_string(code)});
+        return false;
+    }
+
     bool writeExportFile(const fs::path &target, const std::string &bytes, std::string &error) {
         const std::wstring name = lower(target.filename().wstring());
-        bool own = name.ends_with(L".default.toml") || name.find(L"native-equivalent") != std::wstring::npos;
+        bool own = name.ends_with(L".default.toml") || name.ends_with(L".start.toml") || name.find(L"native-equivalent") != std::wstring::npos;
         for (unsigned i = 0; i < aao::profiles::count; ++i) {
             own |= name == lower(aao::profiles::table[i].file);
             own |= aao::profiles::table[i].legacyFile && name == lower(aao::profiles::table[i].legacyFile);

@@ -71,7 +71,8 @@ namespace aaocm {
             arguments.push_back("-AiVsAi");
             if (options.localProfile == "ORIGINAL") arguments.insert(arguments.end(), {"-Arrangement", "STOCK_LOCAL"});
             else if (options.localProfile == "EASY") arguments.insert(arguments.end(), {"-AaoProfile", "EASY"});
-            else if (options.localProfile == "MYKEEPER") arguments.insert(arguments.end(), {"-AaoProfile", "MYKEEPER"});
+            else if (options.localProfile == "HARD") arguments.insert(arguments.end(), {"-AaoProfile", "HARD"});
+        else if (options.localProfile == "MYKEEPER") arguments.insert(arguments.end(), {"-AaoProfile", "MYKEEPER"});
         }
         arguments.insert(arguments.end(), {"-Observer", options.observer, "-Seed", options.seed, "-Diagnostics",
                                            options.diagnostics});
@@ -170,7 +171,7 @@ namespace aaocm {
         options.localProfile = pick(settings, "launch.local_profile",
                                     pick(settings, "launch.arrangement", "", {"STOCK_LOCAL"}) == "STOCK_LOCAL"
                                         ? std::string("ORIGINAL") : defaults.localProfile,
-                                    {"NORMAL", "EASY", "MYKEEPER", "ORIGINAL"});
+                                    {"NORMAL", "EASY", "HARD", "MYKEEPER", "ORIGINAL"});
         options.observer = pick(settings, "launch.observer", defaults.observer, {"OFF", "PLAYER", "FULL_MAP"});
         options.seed = pick(settings, "launch.seed", defaults.seed, {"RANDOM", "NATIVE"});
         options.diagnostics = pick(settings, "launch.diagnostics", defaults.diagnostics, {"OFF", "STANDARD", "FULL"});
@@ -242,6 +243,7 @@ namespace aaocm {
 
         std::string profileFileOf(const LaunchOptions &options) {
             return options.localProfile == "EASY" ? "AAO_Behavior_Easy.toml"
+                   : options.localProfile == "HARD" ? "AAO_Behavior_Hard.toml"
                    : options.localProfile == "MYKEEPER" ? "AAO_Behavior_MyKeeper.toml" : "AAO_Behavior_Normal.toml";
         }
         // The Local Keeper profile's AAO profile: its launcher name and its name in the game (DK2_AAO_PROFILE); its
@@ -251,6 +253,7 @@ namespace aaocm {
         };
         LocalProfile localProfileOf(const LaunchOptions &options) {
             if (options.localProfile == "EASY") return {"EASY", "AAO_Easy"};
+            if (options.localProfile == "HARD") return {"HARD", "AAO_Hard"};
             if (options.localProfile == "MYKEEPER") return {"MYKEEPER", "AAO_MyKeeper"};
             return {"NORMAL", "AAO_Normal"};
         }

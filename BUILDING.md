@@ -1,7 +1,7 @@
 # Building Advanced AI Overhaul from source
 
-This snapshot holds the source of Advanced AI Overhaul 0.9.8.1: the AI code that is compiled into Flame's
-`Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the three
+This snapshot holds the source of Advanced AI Overhaul 0.9.9: the AI code that is compiled into Flame's
+`Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the four
 keeper profiles and the scripts that build them. Flame itself is not included: it is fetched from its author's repository and patched.
 
 The build is Windows-only and produces 32-bit (x86) modules, as Dungeon Keeper II 1.7 requires.
@@ -62,8 +62,8 @@ The build scripts expect this layout. Paths are relative to the snapshot folder.
 <snapshot>\
   src\                 the AI code compiled into Flame.dll
   config\              the shipped profiles: AAO_Behavior_Normal.toml (AAO - Normal), AAO_Behavior_Easy.toml (AAO - Easy),
-                       AAO_Behavior_MyKeeper.toml (My Keeper), AAO_Behavior.native-equivalent.toml (every setting at
-                       its original value)
+                       AAO_Behavior_Hard.toml (AAO - Hard), AAO_Behavior_MyKeeper.toml (My Keeper),
+                       AAO_Behavior.native-equivalent.toml (every setting at its original value)
   config-manager\      the Configuration & Launcher: src (the program), art (AAO's icons, drawn by make_icons.py),
                        lang (en.json, the English texts, and TRANSLATING.txt), texts (the generator of the English texts
                        built into the program, src\ui_texts.inc, from lang\en.json)
@@ -130,8 +130,8 @@ Copy into the Dungeon Keeper II folder (back it up first, or use a copy of it):
 
 - `PATCH.dll` as `patch.dll`, the `flame` folder and `Advanced_AI_Overhaul.exe`;
 - an `AAO` folder holding `config\AAO_Behavior_Normal.toml` as `AAO_Behavior_Normal.default.toml`,
-  `config\AAO_Behavior_Easy.toml` as `AAO_Behavior_Easy.default.toml`, `config\AAO_Behavior_MyKeeper.toml` as
-  `AAO_Behavior_MyKeeper.default.toml`, `config\AAO_Behavior.native-equivalent.toml`, `aao_config_check.exe` and the
+  `config\AAO_Behavior_Easy.toml` as `AAO_Behavior_Easy.default.toml`, `config\AAO_Behavior_Hard.toml` as
+  `AAO_Behavior_Hard.default.toml`, `config\AAO_Behavior_MyKeeper.toml` as `AAO_Behavior_MyKeeper.default.toml`, `config\AAO_Behavior.native-equivalent.toml`, `aao_config_check.exe` and the
   `Launcher` folder.
 
 Then start `Advanced_AI_Overhaul.exe`. It creates the editable profile files from the defaults when it first needs
@@ -170,10 +170,11 @@ files at run time.
 
 ## The profiles
 
-The three profile files of `config` are the shipped defaults. Each setting is described in the file itself. A setting
+The four profile files of `config` are the shipped defaults. Each setting is described in the file itself. A setting
 set to `"native"` keeps the original Master Keeper's value; `config\AAO_Behavior.native-equivalent.toml` sets every
 setting so, which makes the keeper the original computer player. My Keeper's file has the same values, so it starts as
-the original Master Keeper.
+the original Master Keeper. AAO - Hard's file switches on `[hard_strategy]`, a strategy of its own that no other shipped
+profile uses.
 
 ## Licences and attribution
 

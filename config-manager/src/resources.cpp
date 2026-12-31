@@ -26,6 +26,7 @@ namespace aaocm {
             {"@AAO_APP_SMALL", L"aao_app_64.png"},      // General and AAO - Normal
             {"@AAO_LAUNCH", L"aao_launch_64.png"},      // Launch game
             {"@AAO_EASY", L"aao_easy_64.png"},          // AAO - Easy
+            {"@AAO_HARD", L"aao_hard_64.png"},          // AAO - Hard
             {"@AAO_MYKEEPER", L"aao_mykeeper_64.png"},  // My Keeper
         };
     }

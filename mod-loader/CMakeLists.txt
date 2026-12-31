@@ -56,7 +56,9 @@ endif()
 # The equivalence test on the module's own object code: the machine code of the game against the reconstruction.
 # It brings its own stand-ins for the game's functions and data, so it takes everything of the kit but the import
 # libraries: with them it would ask for the game itself.
-add_executable(aao_recon_test EXCLUDE_FROM_ALL "${AAO_ROOT}/tests/native_ai_equivalence.cpp" $<TARGET_OBJECTS:aao_recon>)
+add_executable(aao_recon_test EXCLUDE_FROM_ALL "${AAO_ROOT}/tests/native_ai_equivalence.cpp"
+        "${AAO_SRC}/economic_stability.cpp"  # the keeper's memory, which the property goal_life runs with
+        $<TARGET_OBJECTS:aao_recon>)
 target_compile_features(aao_recon_test PRIVATE cxx_std_23)
 target_include_directories(aao_recon_test PRIVATE ${AAO_INCLUDES} "${AAO_ROOT}/tests"
         $<TARGET_PROPERTY:flame_module,INTERFACE_INCLUDE_DIRECTORIES>)

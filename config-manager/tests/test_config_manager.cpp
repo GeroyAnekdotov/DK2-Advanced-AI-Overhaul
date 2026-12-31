@@ -22,6 +22,7 @@
 
 #include "game_start.h"
 #include "catalog.h"
+#include "requirements.h"
 #include "cheats.h"
 #include "config_document.h"
 #include "device_startup.h"
@@ -128,6 +129,25 @@ namespace {
         return value;
     }
 
+    // [hard_strategy] is not shown: AAO - Hard has an overview in place of its settings. Its entries keep their lines in
+    // every file. They leave this rule with their rows in the catalogue.
+    // [expansion] claim_land and [spells] create_gold, create_gold_mana_reserve (2026-12-28, experimental): on in AAO - Normal
+    // and AAO - Easy and not shown either, until the owner has seen them in play. They keep their lines in every file.
+    // The banner and offensive settings of [attack.army] and [expansion] gold_route_yields: internal
+    // settings, not shown.
+    bool notShownYet(int id) {
+        return std::string_view(B::descriptors[id].section).starts_with("hard_strategy") || id == B::ExpClaimLand ||
+            id == B::SplCreateGold || id == B::SplCreateGoldReserve || id == B::ArmyAdvancePercent ||
+            id == B::ArmyHoldFromProgress || id == B::ArmyBannerMoveWait || id == B::ArmyBannerPlaceLimit ||
+            id == B::ArmyRecastDelay || id == B::ArmyOffensiveLimit || id == B::ExpGoldRouteYields || id == B::DevClearThreats ||
+            id == B::ArmyCallRemovalAfter || id == B::ArmyCallRemovalEnemy || id == B::ArmyCallRemovalRange ||
+            id == B::ArmyCallRemovalOwn ||
+            // Internal settings of the Heart's defence, the Temple, the trap rules and the frontline.
+            id == B::DefHeartDefencePercent || id == B::DefHeartThreatPercent || id == B::DefHeartHealthPercent ||
+            id == B::SacMinimumHealthPercent || id == B::PrTrap || id == B::ArmyNoFrontlineTicks ||
+            id == B::DevApproachPatienceTicks || id == B::DevLastResortCalls || id == B::GuardedGuardSteps;
+    }
+
     void testCatalog() {
         std::vector<int> seen(B::Count, 0);
         for (const auto &setting : settings()) {
@@ -142,7 +162,7 @@ namespace {
                       "choice range of " + entryName(setting.id));
         }
         for (int id = 0; id < B::Count; ++id)
-            check(seen[id] == 1, "catalogue places " + entryName(EntryId(id)) + " exactly once (" +
+            check(seen[id] == (notShownYet(id) ? 0 : 1), "catalogue places " + entryName(EntryId(id)) + " exactly once (" +
                                      std::to_string(seen[id]) + ")");
         check(pages().size() == size_t(Page::Count), "one page description per page");
         for (size_t i = 0; i < pages().size(); ++i) check(pages()[i].page == Page(i), "page order");
@@ -178,8 +198,21 @@ namespace {
         // preference are Everyday, their longest wait Advanced.
         // The rules before and after the Temple: 27 maximums each, one list each; 18 recipes.
         // The recovery from gold storage deadlocks is Everyday, beside the share of a room's price.
-        check(tiers[0] == 297 && tiers[1] == 169 && tiers[2] == 53, "the tiers: Everyday 297, Advanced 169, "
-                                                                    "Developer 53");
+        // Elite creatures are a standard mechanic: the switch and the 13 ranks Everyday, their 16 conditions
+        // Advanced. The 44 settings of the advanced AI features stay Developer options, of My Keeper only.
+        check(tiers[0] == 311 && tiers[1] == 185 && tiers[2] == 97, "the tiers: Everyday 311, Advanced 185, "
+                                                                   "Developer 97");
+        int advancedAi = 0, hiddenElite = 0;
+        for (const auto &setting : settings()) {
+            advancedAi += setting.advancedAi;
+            if (setting.advancedAi) check(setting.tier == Tier::Developer, "an advanced AI setting is a Developer option: " + entryName(setting.id));
+            hiddenElite += setting.group == "creatures.elite" && (setting.advancedAi || setting.tier == Tier::Developer);
+        }
+        check(advancedAi == 44 && hiddenElite == 0 && !settingInfo(B::SacEnabled).advancedAi && !settingInfo(B::SacExchangeOnly).advancedAi,
+              "44 advanced AI settings; elite creatures and Temple exchanges are none of them");
+        for (unsigned p : offeredProfiles())
+            check(offersAdvancedAi(p) == (std::string_view(aao::profiles::table[p].name) == "AAO_MyKeeper"),
+                  "the advanced AI settings are offered by My Keeper only");
         check(std::string(settingInfo(B::ConStorageRecovery).group) == settingInfo(B::ConInitialTilesPercent).group &&
                   settingInfo(B::ConStorageRecovery).tier == Tier::Everyday &&
                   settingInfo(B::ConStorageRecovery).label == "Prevent gold storage deadlocks",
@@ -237,7 +270,7 @@ namespace {
                       "seconds only beside ticks: " + entryName(setting.id));
                 timed += setting.tickScale != 0;
             }
-            check(timed == 49, "49 settings are counted in game ticks, regular and advanced: " + std::to_string(timed));
+            check(timed == 64, "64 settings are counted in game ticks, regular and advanced: " + std::to_string(timed));
         }
         check(findEntry("creatures.sacrifice.recipes", "imp") < 0, "no recipe that gives an Imp");
         check(std::string(settingInfo(B::UpRequiredRooms).group) == "rooms.upkeep" &&
@@ -337,7 +370,7 @@ namespace {
         broken["launch.resolution"] = "12x9";
         broken["launch.detail"] = "military+nonsense";
         broken["launch.menu_resolution"] = "1024x768";
-        broken["launch.local_profile"] = "HARD";
+        broken["launch.local_profile"] = "BRUTAL";
         const LaunchOptions read = launchOptionsFrom(broken);
         check(read.seed == "RANDOM" && read.resolution.empty() && read.detail == std::vector<std::string>{"military"},
               "launch options: an unknown value is replaced by the default");
@@ -614,11 +647,12 @@ namespace {
         const int native = differencesFromOriginal(load(L"AAO_Behavior.native-equivalent.toml"));
         const int normal = differencesFromOriginal(load(L"AAO_Behavior_Normal.toml"));
         const int easy = differencesFromOriginal(load(L"AAO_Behavior_Easy.toml"));
+        const int hard = differencesFromOriginal(load(L"AAO_Behavior_Hard.toml"));
         std::printf("differences from the original Master Keeper: My Keeper %d, native-equivalent %d, AAO - Normal %d, "
-                    "AAO - Easy %d\n", mine, native, normal, easy);
+                    "AAO - Easy %d, AAO - Hard %d\n", mine, native, normal, easy, hard);
         check(mine == 0, "a fresh My Keeper differs from Original in nothing (" + std::to_string(mine) + ")");
         check(native == 0, "the native-equivalent file differs from Original in nothing");
-        check(normal > 0 && easy > 0, "AAO - Normal and AAO - Easy show their differences from Original");
+        check(normal > 0 && easy > 0 && hard > normal, "AAO - Normal, AAO - Easy and AAO - Hard show their differences from Original");
         check(normal != easy, "the two AAO profiles differ from Original in different settings");
         // The rules: "native" and a [reconstruction] entry are not differences; a value equal to the original is not one;
         // a Set in another order is the same set; an ordered list in another order differs.
@@ -667,7 +701,7 @@ namespace {
             offered = offered || (std::string_view(profile.name) == "AAO_MyKeeper" && profile.offered &&
                                   std::wstring_view(profile.file) == L"AAO_Behavior_MyKeeper.toml");
         check(offered, "My Keeper is an offered profile with its own file");
-        check(profileIcon(2) == "@AAO_MYKEEPER", "My Keeper's picture");
+        check(profileIcon(myKeeper()) == "@AAO_MYKEEPER", "My Keeper's picture");
     }
 
     void testEdits(const std::string &bytes) {
@@ -1249,6 +1283,9 @@ static int writeLaunchCases(const fs::path &file) {
     easy.detail = {"military"};
     easy.detailKeeper = 3;
     cases.push_back({"Testing mode: AAO - Easy on the local keeper", easy, false});
+    LaunchOptions hard = testing;
+    hard.localProfile = "HARD";
+    cases.push_back({"Testing mode: AAO - Hard on the local keeper", hard, false});
     LaunchOptions myKeeper = testing;
     myKeeper.localProfile = "MYKEEPER";
     cases.push_back({"Testing mode: My Keeper on the local keeper", myKeeper, false});
@@ -1837,7 +1874,7 @@ static void testSearch() {
               find("route_dig").count(at("economy.route_dig_ahead")) && find("Economy.Local_Treasury").count(at("economy.local_treasury.min_tiles")),
           "search: names in the file");
     for (int i = 0; i < B::Count; ++i)
-        check(find(entryName(EntryId(i))) == std::set<EntryId>{EntryId(i)}, "search: the problems list goes to " + entryName(EntryId(i)));
+        check(notShownYet(i) || find(entryName(EntryId(i))) == std::set<EntryId>{EntryId(i)}, "search: the problems list goes to " + entryName(EntryId(i)));
     // Other alphabets.
     check(wordFound("\xD0\xA0\xD0\xB0\xD0\xB7\xD0\xBC\xD0\xB5\xD1\x80", "\xD1\x80\xD0\xB0\xD0\xB7") &&
               !wordFound("\xD0\xA0\xD0\xB0\xD0\xB7\xD0\xBC\xD0\xB5\xD1\x80", "\xD0\xBC\xD0\xB5\xD1\x80"),
@@ -1873,10 +1910,11 @@ static void testTransfers(const fs::path &build) {
             if (a.valueText(EntryId(i)) != b.valueText(EntryId(i))) return false;
         return true;
     };
-    unsigned normal = 0, easy = 0, mine = 0;
+    unsigned normal = 0, easy = 0, mine = 0, hard = 0;
     for (unsigned p : offeredProfiles()) {
         const std::string name = aao::profiles::table[p].name;
-        (name == "AAO_Easy" ? easy : name == "AAO_MyKeeper" ? mine : normal) = p;
+        if (name == "AAO_Hard") hard = p;
+        else (name == "AAO_Easy" ? easy : name == "AAO_MyKeeper" ? mine : normal) = p;
     }
     check(easy != normal && mine != normal && fs::exists(profileFiles(install, easy).active), "transfer: the three profiles");
 
@@ -1960,6 +1998,38 @@ static void testTransfers(const fs::path &build) {
     result = copySettings(install, invalid, easy);
     check(!result.ok && result.rejected && readAll(profileFiles(install, easy).active) == easyNow && listBackups(install, easy).size() == 1,
           "copy: a configuration the game would reject changes nothing");
+    // AAO - Hard: nothing is copied into it, and nothing of its strategy comes out of it unseen.
+    if (keepsItsStrategy(hard) && fs::exists(profileFiles(install, hard).defaults)) {
+        const std::string hardActive = readAll(profileFiles(install, hard).active);
+        const ConfigDocument own = ConfigDocument::fromBytes(readAll(profileFiles(install, hard).defaults));
+        std::vector<bool> shown(B::Count, false);
+        for (const auto &info : settings()) shown[size_t(info.id)] = !info.advancedAi;
+        const auto parts = [&](const ConfigDocument &got, const ConfigDocument &visible, const ConfigDocument &hidden) {
+            for (int i = 0; i < B::Count; ++i)
+                if (got.valueText(EntryId(i)) != (shown[size_t(i)] ? visible : hidden).valueText(EntryId(i))) return false;
+            return true;
+        };
+        check(own.valueText(B::HsRooms) == "true", "AAO - Hard's supplied file has its strategy on");
+        result = copySettings(install, source, hard, normal);
+        check(!result.ok && !result.error.empty() && readAll(profileFiles(install, hard).active) == hardActive && listBackups(install, hard).empty(),
+              "copy into AAO - Hard: refused, its file is as before");
+        for (const unsigned to : {easy, mine}) {
+            const std::string kept = readAll(profileFiles(install, to).active);
+            const ConfigDocument target = ConfigDocument::fromBytes(readAll(profileFiles(install, to).defaults));
+            result = copySettings(install, own, to, hard);
+            check(result.ok && result.leftOut > 0 && parts(ConfigDocument::fromBytes(readAll(profileFiles(install, to).active)), own, target),
+                  "copy from AAO - Hard: nothing of its strategy arrives unseen: " + result.error);
+            writeAll(profileFiles(install, to).active, kept);
+        }
+        std::string fromHard, error;
+        CarryReport told;
+        writeAll(game / L"hard.toml", own.toBytes());
+        check(importFile(game / L"hard.toml", normalDefault, fromHard, told, error, false) &&
+                  parts(ConfigDocument::fromBytes(fromHard), own, ConfigDocument::fromBytes(normalDefault)),
+              "import of an exported AAO - Hard file: the same");
+        fs::remove(game / L"hard.toml", code);
+        check(!offersAdvancedAi(hard), "AAO - Hard offers no advanced AI setting");
+    }
     fs::remove(profileFiles(install, mine).active, code);
     result = copySettings(install, source, mine);
     check(result.ok && !result.backup && same(ConfigDocument::fromBytes(readAll(profileFiles(install, mine).active)), source),
@@ -1971,6 +2041,305 @@ static void testTransfers(const fs::path &build) {
           "copy: without the target's supplied default, or to no profile, nothing changes");
     settingsFile() = keptSettings;
     for (const auto &folder : {game, outside}) fs::remove_all(folder, code);
+}
+
+// AAO - Hard, the profile the launcher does not edit, on files with the game's checker: told apart from the supplied one, restored on
+// the player's word only, never imported into, and carried to a later version when the player never changed it.
+static void testOfficialProfile(const fs::path &build) {
+    const int hard = aao::profiles::fromName("AAO_Hard");
+    if (hard < 0 || !fs::exists(build / L"AAO_Behavior_Hard.default.toml")) return;
+    const fs::path game = executableDir() / L"test-official", other = executableDir() / L"test-official-other";
+    std::error_code code;
+    for (const auto &folder : {game, other}) {
+        fs::remove_all(folder, code);
+        fs::create_directories(folder, code);
+        for (const auto &entry : fs::directory_iterator(build, code)) {
+            const std::wstring name = entry.path().filename().wstring();
+            if (name.starts_with(L"AAO_Behavior") || name == L"aao_config_check.exe" || name == L"BUILD_INFO.txt")
+                fs::copy_file(entry.path(), folder / name, code);
+        }
+    }
+    const fs::path keptSettings = settingsFile();
+    settingsFile() = game / L"AAO_ConfigManager.ini";
+    const Install install = describeInstall(game, {});
+    const ProfileFiles files = profileFiles(install, unsigned(hard));
+    const std::string supplied = readAll(files.defaults);
+    const ConfigDocument defaults = ConfigDocument::fromBytes(supplied);
+    const auto state = [&](const std::string &bytes) { return officialState(ConfigDocument::fromBytes(bytes), defaults); };
+    for (unsigned p : offeredProfiles()) check(keepsItsStrategy(p) == (int(p) == hard), "official: only AAO - Hard is not edited here");
+
+    // What counts as a change: a value, of a shown and of an unseen setting, and a file the game refuses; not a comment or a spelling.
+    check(state(supplied).official(), "official: the supplied file");
+    check(state("# mine\n" + supplied).official(), "official: a comment is no change");
+    const std::string shown = withValue(supplied, B::TrnTrainToLevel, "5"), unseen = withValue(supplied, B::HsRooms, "false");
+    check(!state(shown).official() && state(shown).differing == 1 && !state(shown).rejected, "official: one shown setting changed");
+    check(!state(unseen).official() && state(unseen).differing == 1, "official: one setting of the strategy changed");
+    check(state(withValue(supplied, B::TrnTrainToLevel, "99")).rejected, "official: a file the game would refuse");
+
+    // Opening the installation: the player's file stays, whatever version the record names.
+    writeAll(files.active, unseen);
+    fs::remove(settingsFile(), code);
+    upgradeProfiles(install, readSettings());
+    check(state(readAll(files.active)).differing == 1 && !readSettings().contains(officialKey(unsigned(hard))),
+          "official: a changed file of another version is not reset");
+    writeAll(files.active, unseen);
+    check(upgradeProfiles(install, readSettings()).empty() && readAll(files.active) == unseen, "official: nor at the next opening");
+
+    // An import of a whole installation takes the other profiles and leaves this one.
+    writeAll(other / L"AAO_Behavior_Hard.toml", shown);
+    writeAll(other / L"AAO_ConfigManager.ini", "official.AAO_Behavior_Hard=0\ndeveloper=1\n");
+    std::vector<std::string> lines;
+    std::string error;
+    check(importSettings(install, other, lines, error) && readAll(files.active) == unseen, "official: an import does not change it " + error);
+    bool told = false;
+    for (const auto &line : lines) told |= line == lang::format("message.import.not_edited_here", {profileLabel(unsigned(hard))});
+    check(told && !readSettings().contains(officialKey(unsigned(hard))) && readSettings()["developer"] == "1", "official: the import says so");
+
+    // The restoration, with the backup.
+    const size_t backups = listBackups(install, unsigned(hard)).size();
+    TransferResult result = restoreOfficial(install, unsigned(hard));
+    check(result.ok && result.backup && readAll(files.active) == supplied && listBackups(install, unsigned(hard)).size() == backups + 1 &&
+              readAll(listBackups(install, unsigned(hard)).front().path) == unseen,
+          "official: restored, the changed file is in the backups " + result.error);
+    check(readSettings()[officialKey(unsigned(hard))] == settingsMark(defaults), "official: the restored file is recorded");
+    check(upgradeProfiles(install, readSettings()).empty() && readAll(files.active) == supplied, "official: nothing to do for the supplied file");
+
+    // A later version with other supplied values: the untouched file follows, the changed one stays.
+    const std::string later = withValue(supplied, B::TrnTrainToLevel, "7");
+    writeAll(files.defaults, later);
+    const auto notes = upgradeProfiles(install, readSettings());
+    check(readAll(files.active) == later && notes.size() == 1 && readSettings()[officialKey(unsigned(hard))] == settingsMark(ConfigDocument::fromBytes(later)),
+          "official: a file the player never changed becomes the later version's");
+    writeAll(files.active, unseen);
+    writeAll(files.defaults, supplied);
+    upgradeProfiles(install, readSettings());
+    check(readAll(files.active) == unseen, "official: a changed file stays with a later version");
+
+    fs::remove(files.active, code);
+    upgradeProfiles(install, readSettings());
+    check(!fs::exists(files.active, code), "official: a missing file is made when the profile is opened, as for every profile");
+    fs::remove(files.defaults, code);
+    writeAll(files.active, unseen);
+    result = restoreOfficial(install, unsigned(hard));
+    check(!result.ok && !result.error.empty() && readAll(files.active) == unseen && !restoreOfficial(install, aao::profiles::count).ok,
+          "official: without the supplied file nothing is restored");
+    settingsFile() = keptSettings;
+    for (const auto &folder : {game, other}) fs::remove_all(folder, code);
+}
+
+// What a setting needs (requirements.h), on values in memory. That the table is the game's is tests/test_setting_requirements.py.
+static void testRequirements(const fs::path &build) {
+    namespace Q = requirements;
+    const auto valuesOf = [](const std::string &bytes) {
+        const ConfigDocument document = ConfigDocument::fromBytes(bytes);
+        Q::Values values;
+        for (int i = 0; i < B::Count; ++i) values[size_t(i)] = decode(EntryId(i), document.valueText(EntryId(i)));
+        return values;
+    };
+    const Q::Values normal = valuesOf(readAll(build / L"AAO_Behavior_Normal.default.toml")),
+                    easy = valuesOf(readAll(build / L"AAO_Behavior_Easy.default.toml")),
+                    original = valuesOf(readAll(build / L"AAO_Behavior_MyKeeper.default.toml"));
+    Value yes;
+    yes.native = false;
+    yes.number = 1;
+    for (const auto &[values, name] : {std::pair{&normal, "AAO - Normal"}, {&easy, "AAO - Easy"}, {&original, "My Keeper"}}) {
+        std::string idle;
+        for (const EntryId id : Q::notWorking(*values)) idle += " " + entryName(id);
+        check(idle.empty(), std::string("needs: nothing idle in the supplied ") + name + idle);
+    }
+    // Every switch turned on alone in every supplied profile: either it works, or the launcher can say why not; the plan
+    // makes it work, or leaves only what the player has to choose; and nothing that worked stops.
+    int idleInOriginal = 0;
+    for (const auto *base : {&normal, &easy, &original})
+        for (const auto &info : settings()) {
+            if (shapeOf(info.id) != Shape::Switch) continue;
+            Q::Values values = *base;
+            values[info.id] = yes;
+            const auto missing = Q::missing(values, info.id);
+            check(Q::working(values, info.id) == missing.empty(), "needs: a reason exactly when it does not work: " + entryName(info.id));
+            if (missing.empty()) continue;
+            idleInOriginal += base == &original;
+            for (const auto &rule : missing) check(!Q::describe(rule).empty() && Q::describe(rule).find("ui.") == std::string::npos, "needs: a text");
+            const Q::Plan plan = Q::plan(values, info.id, &normal);
+            for (const auto &[id, value] : plan.changes) {
+                const Value read = decode(id, encode(id, value));
+                check(read.valid && read == value, "needs: a value the game accepts for " + entryName(id));
+                values[id] = value;
+            }
+            check(Q::working(values, info.id) == plan.open.empty(), "needs: the plan is complete for " + entryName(info.id));
+            check(plan.open.empty() || info.group == "creatures.elite", "needs: only the elite creatures are left to the player: " + entryName(info.id));
+        }
+    check(idleInOriginal > 25, "needs: many switches do nothing alone in a new My Keeper: " + std::to_string(idleInOriginal));
+
+    Q::Values values = original;
+    values[B::ElEnabled] = yes;
+    check(!Q::working(values, B::ElEnabled) && Q::notWorking(values) == std::vector<EntryId>{B::ElEnabled}, "needs: elite creatures alone do nothing");
+    Q::Plan plan = Q::plan(values, B::ElEnabled, &normal);
+    check(plan.changes.size() == 2 && plan.changes[0].first == B::PlcValidatePlots &&
+              plan.changes[1].first == B::PlcHeartCentred && plan.open.size() == 1,
+          "needs: elite creatures need the placement settings, and a creature of the player's choice");
+    check(!Q::nothingChosen(values, B::ElEnabled), "elite creatures: the placement settings are named first");
+    for (const auto &[id, value] : plan.changes) values[id] = value;
+    check(Q::nothingChosen(values, B::ElEnabled) && Q::notWorking(values).empty() && !Q::working(values, B::ElEnabled),
+          "elite creatures: none selected is no fault, and does nothing");
+    check(!Q::nothingChosen(original, B::ElEnabled) && !Q::nothingChosen(values, B::PlcHeartCentred), "elite creatures: only while on, only they");
+    {
+        // Switched on in any order, every creature has its own number, the Warlock and the Black Knight first.
+        const int expected[] = {3, 4, 1, 5, 6, 7, 8, 9, 10, 11, 12, 2, 13}; // in the order of the entries
+        Q::Values forward = values, backward = values;
+        for (int i = 0; i < 13; ++i) {
+            const EntryId up = EntryId(B::ElPriFirefly + i), down = EntryId(B::ElPriDarkAngel - i);
+            forward[up] = yes, forward[up].number = Q::eliteNumber(forward, up);
+            backward[down] = yes, backward[down].number = Q::eliteNumber(backward, down);
+        }
+        for (int i = 0; i < 13; ++i) {
+            const EntryId id = EntryId(B::ElPriFirefly + i);
+            check(Q::eliteCreature(id) && forward[id].number == expected[i] && forward[id] == backward[id], "elite creatures: the order, " + entryName(id));
+            const Value read = decode(id, encode(id, forward[id]));
+            check(read.valid && read == forward[id], "elite creatures: a number the game accepts, " + entryName(id));
+        }
+        check(!Q::eliteCreature(B::ElEnabled) && !Q::eliteCreature(B::ElMinimumOrdinary), "elite creatures: the creatures only");
+        // A number the file already gives another creature is kept there and not used twice.
+        Q::Values own = values;
+        own[B::ElPriGoblin] = yes;
+        own[B::ElPriDarkAngel] = yes, own[B::ElPriDarkAngel].number = 13;
+        check(Q::eliteNumber(own, B::ElPriWarlock) == 2, "elite creatures: the next free number");
+        own[B::ElPriVampire] = yes, own[B::ElPriVampire].number = 12;
+        own[B::ElPriSkeleton] = yes, own[B::ElPriSkeleton].number = 11;
+        check(Q::eliteNumber(own, B::ElPriBileDemon) == 10 && own[B::ElPriGoblin].number == 1, "elite creatures: a free number before it");
+    }
+    values[B::ElPriGoblin] = yes;
+    check(Q::working(values, B::ElEnabled) && Q::notWorking(values).empty(), "needs: elite creatures work with them");
+    Q::Values without = values;
+    without[B::PlcHeartCentred].number = 0;
+    const auto stops = Q::stopped(values, without, B::PlcHeartCentred);
+    check(stops.size() == 2 && stops[0] == B::PlcValidatePlots && stops[1] == B::ElEnabled, "needs: what stops with the placement");
+    check(Q::stopped(normal, [&] { auto v = normal; v[B::WfEnabled].number = 0; return v; }(), B::WfEnabled).empty(),
+          "needs: a feature's own details are no surprise when it is turned off");
+
+    values = easy; // one action a turn
+    values[B::IlEnabled] = yes;
+    check(!Q::working(values, B::IlEnabled) && Q::replacedBy(values, B::IrEnabled) == B::IlEnabled, "needs: Imp logistics with one action");
+    values[B::ActionsPerTick] = yes;
+    values[B::ActionsPerTick].number = 2;
+    check(Q::working(values, B::IlEnabled), "needs: Imp logistics with two actions");
+    values = easy;
+    values[B::IlEnabled] = yes;
+    check(Q::plan(values, B::IlEnabled, &normal, +[](EntryId id) { return !settingInfo(id).advancedAi; }).changes.front().first == B::ActionsPerTick,
+          "needs: a plan never turns on what the profile does not offer");
+}
+
+// My Keeper's starting point (import.h) on files, with the game's checker.
+static void testStartingPoint(const fs::path &build) {
+    const fs::path game = executableDir() / L"test-start";
+    std::error_code code;
+    fs::remove_all(game, code);
+    fs::create_directories(game, code);
+    for (const auto &entry : fs::directory_iterator(build, code)) {
+        const std::wstring name = entry.path().filename().wstring();
+        if (name.starts_with(L"AAO_Behavior") || name == L"aao_config_check.exe" || name == L"BUILD_INFO.txt")
+            fs::copy_file(entry.path(), game / name, code);
+    }
+    const fs::path keptSettings = settingsFile();
+    settingsFile() = game / L"AAO_ConfigManager.ini";
+    const Install install = describeInstall(game, {});
+    const auto files = [&] {
+        std::map<std::wstring, std::string> all;
+        for (const auto &entry : fs::directory_iterator(game, code))
+            if (entry.is_regular_file()) all[entry.path().filename().wstring()] = readAll(entry.path());
+        return all;
+    };
+    const auto differing = [](const ConfigDocument &a, const ConfigDocument &b) {
+        int count = 0;
+        for (int i = 0; i < B::Count; ++i) count += a.valueText(EntryId(i)) != b.valueText(EntryId(i));
+        return count;
+    };
+    const unsigned mine = myKeeper();
+    unsigned normal = 0, easy = 0;
+    for (unsigned p : startingProfiles()) (std::string_view(aao::profiles::table[p].name) == "AAO_Easy" ? easy : normal) = p;
+    check(startingProfiles().size() == 2 && mine < aao::profiles::count, "start: from Easy and Normal, beside Original; not from AAO - Hard");
+    const fs::path file = profileFiles(install, mine).active, record = startFile(install);
+
+    // A player's own My Keeper of an earlier version: no record. It is compared with Original, and nothing is touched.
+    writeAll(file, withValue(readAll(file), B::TrnTrainToLevel, "6"));
+    auto before = files();
+    check(readStartingPoint(install).profile == fromOriginal && changedSince(install, readStartingPoint(install)) == 0 && files() == before,
+          "start: an existing My Keeper starts from Original and keeps its settings");
+
+    // From Normal: a complete copy of the supplied file, not of the player's edited one.
+    writeAll(profileFiles(install, normal).active, withValue(readAll(profileFiles(install, normal).active), B::ArmyMusterPercent, "61"));
+    before = files();
+    TransferResult result = startMyKeeper(install, int(normal));
+    const ConfigDocument reference = ConfigDocument::fromBytes(readAll(profileFiles(install, normal).defaults));
+    StartingPoint start = readStartingPoint(install);
+    check(result.ok && result.backup && differing(ConfigDocument::fromBytes(readAll(file)), reference) == 0,
+          "start: every setting of the supplied AAO - Normal: " + result.error);
+    check(start.profile == int(normal) && start.version == schemaVersion() && differing(start.values, reference) == 0,
+          "start: the record names the profile, the version and the values");
+    auto after = files();
+    check(readAll(listBackups(install, mine).front().path) == before.at(file.filename().wstring()), "start: the earlier file is backed up");
+    after.erase(L"AAO_ConfigManager.ini");
+    after.erase(record.filename().wstring());
+    after[file.filename().wstring()] = before.at(file.filename().wstring());
+    check(after == before, "start: no other file changes, the player's AAO - Normal included");
+    bool ran = false;
+    std::string output;
+    check(acceptedByChecker(install, readAll(file), ran, output) && ran, "start: accepted by the game's checker " + output);
+
+    // An edit, then a later version with other supplied values: My Keeper stays, the launcher can say so.
+    const std::string edited = withValue(readAll(file), B::TrnTrainToLevel, "5");
+    writeAll(file, edited);
+    const std::string supplied = readAll(profileFiles(install, normal).defaults);
+    writeAll(profileFiles(install, normal).defaults, withValue(supplied, B::LtMinTiles, "11"));
+    check(changedSince(install, readStartingPoint(install)) == 1 && readAll(file) == edited, "start: a changed supplied default is noticed, not applied");
+    // A supplied file with a setting missing, or none, is refused and changes nothing.
+    before = files();
+    writeAll(profileFiles(install, normal).defaults, withoutLine(supplied, "muster_percent = "));
+    check(!startMyKeeper(install, int(normal)).ok && readAll(file) == edited && readAll(record) == before.at(record.filename().wstring()),
+          "start: an incomplete reference is refused");
+    writeAll(profileFiles(install, normal).defaults, supplied);
+    check(!startMyKeeper(install, int(mine)).ok && !startMyKeeper(install, 99).ok, "start: not from itself or from no profile");
+    // My Keeper's file cannot be written: the earlier record stays with the earlier file.
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY);
+    result = startMyKeeper(install, int(easy));
+    SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL);
+    check(!result.ok && !result.error.empty() && readAll(file) == edited && readStartingPoint(install).profile == int(normal),
+          "start: a failed write leaves file and record as they were");
+
+    check(startMyKeeper(install, int(easy)).ok && readStartingPoint(install).profile == int(easy), "start: from Easy");
+    check(startMyKeeper(install, fromOriginal).ok && !fs::exists(record) && readStartingPoint(install).profile == fromOriginal &&
+              differing(ConfigDocument::fromBytes(readAll(file)), ConfigDocument::fromBytes(readAll(profileFiles(install, mine).defaults))) == 0,
+          "start: Original again, as a new My Keeper");
+    // A damaged record is none.
+    writeAll(record, "# something else\n" + supplied);
+    check(readStartingPoint(install).profile == fromOriginal, "start: a file that is no record is not taken for one");
+    std::string error;
+    check(!writeExportFile(record, supplied, error), "start: an export never replaces the record");
+    fs::remove(record, code);
+
+    // The advanced AI settings of a file or of My Keeper do not reach a profile that does not offer them.
+    const ConfigDocument advanced = ConfigDocument::fromBytes(withValue(supplied, B::ScEnabled, "true"));
+    result = copySettings(install, advanced, easy);
+    const ConfigDocument copy = ConfigDocument::fromBytes(readAll(profileFiles(install, easy).active));
+    check(result.ok && result.leftOut == 1 && copy.valueText(B::ScEnabled) == "\"native\"" && differing(copy, advanced) == 1,
+          "copy: an advanced AI setting is left out of AAO - Easy, everything else arrives");
+    result = copySettings(install, advanced, mine);
+    check(result.ok && result.leftOut == 0 && differing(ConfigDocument::fromBytes(readAll(file)), advanced) == 0, "copy: My Keeper takes them");
+    writeAll(game / L"from.toml", advanced.toBytes());
+    std::string bytes;
+    CarryReport report;
+    check(importFile(game / L"from.toml", supplied, bytes, report, error, false) && report.notes.size() == 1 &&
+              ConfigDocument::fromBytes(bytes).valueText(B::ScEnabled) == "\"native\"",
+          "import: the same, and it is told");
+    // A profile file that already holds one, edited by hand, is not touched by reading or upgrading it.
+    const std::string byHand = withValue(readAll(profileFiles(install, normal).active), B::ScEnabled, "true");
+    writeAll(profileFiles(install, normal).active, byHand);
+    writeSettings({{schemaKey(normal), "0.0.0"}});
+    upgradeProfiles(install, readSettings());
+    check(ConfigDocument::fromBytes(readAll(profileFiles(install, normal).active)).valueText(B::ScEnabled) == "true",
+          "an existing file keeps an advanced AI setting made by hand");
+    settingsFile() = keptSettings;
+    fs::remove_all(game, code);
 }
 
 // The language files (lang.h): a translation replaces the English texts it has; a missing key, a text whose
@@ -2136,9 +2505,14 @@ int wmain(int argc, wchar_t **argv) {
     testImport(readAll(build / L"AAO_Behavior_Normal.default.toml"));
     testReleaseDefaults(readAll(build / L"AAO_Behavior_Normal.default.toml"), "AAO - Normal", 1, true);
     testReleaseDefaults(readAll(build / L"AAO_Behavior_Easy.default.toml"), "AAO - Easy", 2, true);
+    if (fs::exists(build / L"AAO_Behavior_Hard.default.toml"))
+        testReleaseDefaults(readAll(build / L"AAO_Behavior_Hard.default.toml"), "AAO - Hard", 4, false);
     testReleaseDefaults(readAll(build / L"AAO_Behavior_MyKeeper.default.toml"), "My Keeper", 3, false);
     testSearch();
     testTransfers(build);
+    testRequirements(build);
+    testStartingPoint(build);
+    testOfficialProfile(build);
 
     std::printf("%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

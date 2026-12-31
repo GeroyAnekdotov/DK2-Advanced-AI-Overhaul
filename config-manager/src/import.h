@@ -83,8 +83,10 @@ namespace aaocm {
 
     // file: the text for the editor made from one settings file on the profile's supplied default. Nothing is written.
     // False with `error` when the file cannot be read, names no keeper setting, or would not give a valid file.
+    // `advancedAi` false: the profile does not offer the advanced AI features, so the file's values of them are left out
+    // and counted in the report's notes; the template's stay.
     bool importFile(const fs::path &file, const std::string &templateBytes, std::string &bytes, CarryReport &report,
-                    std::string &error);
+                    std::string &error, bool advancedAi = true);
 
     // The template's text with every setting as `source` has it, a setting the source does not name included ("native").
     std::string completeSettings(const ConfigDocument &source, const std::string &templateBytes);
@@ -97,6 +99,7 @@ namespace aaocm {
         bool ok = false;
         bool rejected = false;     // the reader or the checker refused the text: `error` holds the checker's words
         bool backup = false;       // the replaced file is in AAO_Config_Backups
+        unsigned leftOut = 0;      // advanced AI settings the target does not offer, left at the target's own default
         std::string error;
     };
     // Export settings: the source as a complete file; its own text when it names every setting, else the template's. The
@@ -106,5 +109,44 @@ namespace aaocm {
     // Copy settings to profile: every setting of the source into the target profile's file, on the target's supplied
     // default (its comments and order). Checked first; the present file is backed up; nothing else is written but the
     // version record of that file. The source profile and the supplied defaults are only read.
-    TransferResult copySettings(const Install &install, const ConfigDocument &source, unsigned target);
+    // `from`: the profile the settings come from, when they are one's (aao::profiles::count: none).
+    TransferResult copySettings(const Install &install, const ConfigDocument &source, unsigned target,
+                                unsigned from = aao::profiles::count);
+
+    // A profile the launcher does not edit (keepsItsStrategy, AAO - Hard). How its file stands to the supplied one: the settings
+    // that are others, by value and not by spelling, and whether the game would refuse the file.
+    struct OfficialState {
+        unsigned differing = 0;
+        bool rejected = false;
+        bool official() const { return !differing && !rejected; }
+    };
+    OfficialState officialState(const ConfigDocument &active, const ConfigDocument &defaults);
+    // The supplied file becomes the profile's file, on the player's word only; the present file is backed up first.
+    TransferResult restoreOfficial(const Install &install, unsigned profile);
+    // The line of AAO_ConfigManager.ini with the mark of the supplied settings the profile's file was last seen to have. A
+    // later version's file replaces one that still bears it (upgradeProfiles): the player never changed that file.
+    std::string officialKey(unsigned profile);
+    std::string settingsMark(const ConfigDocument &document);
+
+    // My Keeper's starting point: the supplied settings it was last made a copy of. A new My Keeper, and one that has no
+    // record, starts from Original, its own supplied default. The editor compares My Keeper with its starting point and
+    // resets to it; the record keeps the values as they were copied, so that a later version's other defaults change
+    // nothing by themselves.
+    inline constexpr int fromOriginal = -1;
+    struct StartingPoint {
+        int profile = fromOriginal; // the row of aao::profiles::table it was copied from
+        std::string version;        // the AAO version of that copy
+        ConfigDocument values;      // every setting as copied; empty for Original
+    };
+    StartingPoint readStartingPoint(const Install &install);
+    // The profiles My Keeper can be started from beside Original: every other offered one but AAO - Hard, whose strategy the
+    // launcher does not take apart.
+    std::vector<unsigned> startingProfiles();
+    // An explicit, complete copy: every setting of the supplied default of `from` (never the player's edited file of it)
+    // into My Keeper's file, which is checked and backed up first, and the record of the starting point. Refused when the
+    // supplied file is missing or does not name every setting. When My Keeper's file cannot be written, the earlier record
+    // stays.
+    TransferResult startMyKeeper(const Install &install, int from);
+    // How many supplied settings of the starting point's profile are other ones than those copied; 0 for Original.
+    unsigned changedSince(const Install &install, const StartingPoint &start);
 }

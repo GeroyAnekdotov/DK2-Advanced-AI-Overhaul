@@ -123,6 +123,8 @@ try {
             $known = @($provenance.aao_sources.files.path)
             Get-ChildItem -LiteralPath (Join-Path $root 'src') -Recurse -File | ForEach-Object {
                 $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
+                # src\internal is the instrumentation of a development build: no package for players is made of it.
+                if ($relative -like 'src/internal/*') { return }
                 if ($relative -notin $known) { "$relative (new)" }
             }
         )
@@ -222,7 +224,7 @@ try {
             [IO.File]::WriteAllText((Join-Path $tree $file), ($t -replace "`r?`n", "`r`n"), $utf8)
         }
         Copy-Item -LiteralPath $dll -Destination (Join-Path $tree 'modules')
-        foreach ($file in 'AAO_Behavior_Normal.default.toml', 'AAO_Behavior_Easy.default.toml', 'AAO_Behavior_MyKeeper.default.toml', 'AAO_Behavior.native-equivalent.toml') {
+        foreach ($file in 'AAO_Behavior_Normal.default.toml', 'AAO_Behavior_Easy.default.toml', 'AAO_Behavior_Hard.default.toml', 'AAO_Behavior_MyKeeper.default.toml', 'AAO_Behavior.native-equivalent.toml') {
             Copy-Item -LiteralPath (Join-Path $standalone $file) -Destination (Join-Path $tree 'game\AAO')
         }
         foreach ($file in 'Advanced_AI_Overhaul.exe', 'aao_config_check.exe') { Copy-Item -LiteralPath (Join-Path $standalone $file) -Destination (Join-Path $tree 'configurator') }

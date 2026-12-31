@@ -20,7 +20,8 @@
 // The first row is the default: the launcher's keeper gets it unless the launcher names another one (DK2_AAO_PROFILE),
 // and a saved game that names an unknown profile.
 // AAO - Easy has the values of AAO - Normal with four differences (config/AAO_Behavior_Easy.toml, made by
-// tools/derive_profile.py). My Keeper is the player's own profile: its supplied file has the values of
+// tools/derive_profile.py). AAO - Hard is the competitive profile: AAO - Normal with the strategy of [hard_strategy] and its
+// own values (config/AAO_Behavior_Hard.toml); the launcher shows its ordinary settings only. My Keeper is the player's own profile: its supplied file has the values of
 // config/AAO_Behavior.native-equivalent.toml (config/AAO_Behavior_MyKeeper.toml), so it starts as the original Master
 // Keeper and changes only as the player edits it.
 #include <cstddef>
@@ -40,6 +41,7 @@ namespace aao::profiles {
     inline constexpr Profile table[] = {
         {1, "AAO_Normal", L"AAO - Normal", L"AAO_Behavior_Normal.toml", L"AAO_Behavior.toml", true},
         {2, "AAO_Easy", L"AAO - Easy", L"AAO_Behavior_Easy.toml", nullptr, true},
+        {4, "AAO_Hard", L"AAO - Hard", L"AAO_Behavior_Hard.toml", nullptr, true},
         {3, "AAO_MyKeeper", L"My Keeper", L"AAO_Behavior_MyKeeper.toml", nullptr, true},
     };
     inline constexpr unsigned count = unsigned(std::size(table));

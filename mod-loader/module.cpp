@@ -3,7 +3,7 @@
 //
 // The module "aao": the complete AAO as one independent DLL on the shared Flame core of the Flame Mod Loader.
 //
-// AAO's build puts calls of AAO into 17 files of Flame (flame-integration.patch). Here every one of those calls
+// AAO's build puts calls of AAO into 19 files of Flame (flame-integration.patch). Here every one of those calls
 // stands in a callback of an event of the module interface, in a wrapped or added button of the front end, or in a
 // function of the game the module replaces. What has no place here is listed at the end of this file.
 //
@@ -58,6 +58,17 @@ FLAME_MODULE_WITH_OPTIONS("aao", AAO_VERSION, init, kOptions, 1);
 //   0053FC40  CFrontEndComponent::lobbyMapWasChanged  the lobby's map was changed; Flame implements it
 //   00441B00  CBridge::fun_441B00                     Observer Mode
 //   005119C0  GameActionHandler::handle138            human_commands.cpp: observes, and calls the original
+//   00508200  MyTaskStack::fun_508200                 engine_guards.cpp: a player without a task list has no task
+//   004CD000  MyGlobNav_workWithTriangles1            engine_guards.cpp: the open list of a path search holds every triangle
+//   004CD490  MyGlobNav_workWithTriangles2            engine_guards.cpp: the same, the other way round
+//   004CFFD0  sub_4CFFD0                              engine_guards.cpp: a quotient that does not fit is no crossing
+//   00507A30  resetSceneObjectCount                   engine_guards.cpp: the count of free tags, one too high, corrected
+//   0045A000  CState::leavingDungeon_195_45A000       engine_guards.cpp: a leaving creature on a tile without a room
+//   0047B590  StateGroup_cpp_47B590                   engine_guards.cpp: a tortured creature that belongs to no room
+//   004E5650  CRoom::sub_4E5650                       engine_guards.cpp: the capture of a room ends; its collection takes no foreign thing
+//   00507E40  MyTaskStack::getTaskByListHeadIdx       engine_guards.cpp: the same for the first task of a list
+//   00507BB0  MyTaskStack::fun_507BB0                 engine_guards.cpp: the same for a new task
+//   004539B0  MyMapElement::sub_4539B0                engine_guards.cpp: a tile outside the map's table is no room tile
 //   00538AC0  CFrontEndComponent_createScrimishGame   the Skirmish lobby is entered; below in this file
 // Not claimed, because the shared core has the correction: 005090C0 (map edge) and 004FE0B0 (the recall's radius).
 // Not claimed either: 0059D760 CPCEngineInterface::tryReinit3d (Background Execution).
@@ -66,6 +77,17 @@ FLAME_MODULE_WITH_OPTIONS("aao", AAO_VERSION, init, kOptions, 1);
 #pragma comment(linker, "/EXPORT:?lobbyMapWasChanged@CFrontEndComponent@dk2@@QAEDH@Z")
 #pragma comment(linker, "/EXPORT:?fun_441B00@CBridge@dk2@@QAEHHH@Z")
 #pragma comment(linker, "/EXPORT:?handle138@GameActionHandler@dk2@@QAEHPAUCWorld@2@IPAUGameAction@2@@Z")
+#pragma comment(linker, "/EXPORT:?fun_508200@MyTaskStack@dk2@@QAEHEPAG0@Z")
+#pragma comment(linker, "/EXPORT:?sub_4E5650@CRoom@dk2@@QAEDG@Z")
+#pragma comment(linker, "/EXPORT:?MyGlobNav_workWithTriangles1@dk2@@YAHHHPAH@Z")
+#pragma comment(linker, "/EXPORT:?MyGlobNav_workWithTriangles2@dk2@@YAHHHPAH@Z")
+#pragma comment(linker, "/EXPORT:?sub_4CFFD0@dk2@@YAHPAHHHHH@Z")
+#pragma comment(linker, "/EXPORT:?resetSceneObjectCount@dk2@@YGHXZ")
+#pragma comment(linker, "/EXPORT:?leavingDungeon_195_45A000@CState@dk2@@QAEHXZ")
+#pragma comment(linker, "/EXPORT:?StateGroup_cpp_47B590@dk2@@YEHPAUCState@1@@Z")
+#pragma comment(linker, "/EXPORT:?getTaskByListHeadIdx@MyTaskStack@dk2@@QAEHEPAD@Z")
+#pragma comment(linker, "/EXPORT:?fun_507BB0@MyTaskStack@dk2@@QAEHDPAG0@Z")
+#pragma comment(linker, "/EXPORT:?sub_4539B0@MyMapElement@dk2@@QAEHDGH@Z")
 
 namespace {
 
@@ -309,6 +331,11 @@ static void __cdecl init(const FlameHost *host) {
 //     aao::backgroundPresentFrame (the game loop), aao::backgroundWindowActiveFlag (CWindowTest.cpp) and the
 //     AAO branch of CPCEngineInterface::tryReinit3d change decisions of Flame's own loop. The interface has
 //     notifications there, no decisions. The mode's bookkeeping (begin, end, tick) is called above.
+//   - The hooks of the development instrumentation (src/instrumentation.h; the calls named runner... in the game
+//     loop, the program's start, the display's creation, MyGameSession::tick, CWindowTest.cpp,
+//     CPCEngineInterface::tryReinit3d and the front end, and the two
+//     counts in CPlayer::dropThingFromHand): they belong to a development build of the standalone game. The module
+//     links the empty hooks (src/instrumentation_none.cpp) and never calls those of Flame's own loop.
 //   - The format of tables in flame\config.toml: a fix of Flame itself.
 //   - The window size choice is part of the shared core now (flame:window-size).
 //   - The Game Speed of the Skirmish lobby, the guard at the map's edge and the radius of the recall are corrections of

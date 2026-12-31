@@ -28,6 +28,7 @@
 #include "ai_diagnostics.h"
 #include "native_ai_model.h"
 #include "strategy_view.h"
+#include "instrumentation.h"
 
 #include <algorithm>
 #include <array>
@@ -92,6 +93,7 @@ namespace {
         uint16_t x = 0, y = 0;
         unsigned tick = 0;
         unsigned hold = 0; // as Failed::hold
+        unsigned failures = 0; // in a row; the entry stays after its time for them
     };
 
     // One limited record subject: a reason code and a key (a tile, a token).
@@ -113,7 +115,7 @@ namespace {
         bool hasTarget = false;
         uint16_t targetX = 0, targetY = 0;
         unsigned stalls = 0;
-        std::array<Failed, 8> failed{};
+        std::array<Failed, 64> failed{}; // on maps with many seams no way leads to, eight were tried in a circle
         // Seam access: rejected tiles since the last record.
         unsigned rejected = 0;
         // The unfinished plot.
@@ -320,7 +322,7 @@ namespace {
 
     const char *objectiveName(unsigned kind) {
         static const char *const names[] = {"none", "portal", "infinite_gold", "finite_gold", "mana_vault",
-            "neutral_creature", "magic_item", "reconnect"};
+            "neutral_creature", "magic_item", "reconnect", "land", "trap"};
         return kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "other";
     }
 
@@ -341,6 +343,8 @@ namespace {
             case Memory::Ineligible::NoRoute: return "NO_ROUTE";
             case Memory::Ineligible::NoSafeSide: return "NO_SAFE_SIDE";
             case Memory::Ineligible::AlliedLand: return "ALLIED_LAND";
+        case Memory::Ineligible::NotPayable: return "NOT_PAYABLE";
+        case Memory::Ineligible::ObstacleHeld: return "OBSTACLE_HELD";
         }
         return "UNKNOWN";
     }
@@ -385,6 +389,7 @@ namespace {
             case Memory::RouteEnd::Guarded: return "GUARDED";
             case Memory::RouteEnd::Retreated: return "RETREATED";
             case Memory::RouteEnd::Yielded: return "YIELDED";
+            case Memory::RouteEnd::Unclaimed: return "OPEN_WAY_UNCLAIMED";
         }
         return "UNKNOWN";
     }
@@ -565,6 +570,14 @@ namespace {
             emitPolicyBranch("TRAINING_POLICY", computer, fields);
         }
 
+        // Diagnostics only: told to the development instrumentation (instrumentation.h).
+        void trainingGate(dk2::MyComputerPlayer &computer, uint16_t creature, uint8_t type, aao::work::Gate gate) override {
+            aao::instrument::trainingGate(computer, creature, type, gate);
+        }
+        void impSent(dk2::MyComputerPlayer &computer, uint16_t imp, uint16_t body, int x, int y) override {
+            aao::instrument::impSent(computer, imp, body, x, y);
+        }
+
         // One record per interval, with the checks and the levels granted since the last one.
         void developmentCheck(dk2::MyComputerPlayer &computer, unsigned attackLevel, unsigned trainingLevel,
                               unsigned grantLevel, unsigned fighters, unsigned belowTraining, unsigned belowGrant,
@@ -716,13 +729,22 @@ namespace {
             const unsigned tick = tickOf(computer);
             for (auto &entry : keeper->failedObjectives) {
                 if (!entry.used) continue;
-                if (tick < entry.tick || tick - entry.tick >= (entry.hold ? entry.hold : retryTicks)) {
-                    entry = {};
+                if (tick < entry.tick) entry = {};
+                if (!entry.used || tick - entry.tick >= (entry.hold ? entry.hold : recon::objectiveRetryHold(retryTicks, entry.failures)))
                     continue;
-                }
                 if (entry.kind == uint8_t(kind) && sameSite(entry.x, entry.y, x, y)) return true;
             }
             return false;
+        }
+
+        void forgetFailuresAt(dk2::MyComputerPlayer &computer, const uint8_t *opened, unsigned width, unsigned height) override {
+            Keeper *const keeper = keeperOf(computer);
+            if (!keeper) return;
+            const auto at = [&](unsigned x, unsigned y) { return x < width && y < height && opened[y * width + x] != 0; };
+            for (auto &entry : keeper->failed)
+                if (entry.used && at(entry.x, entry.y)) entry = {};
+            for (auto &entry : keeper->failedObjectives)
+                if (entry.used && at(entry.x, entry.y)) entry = {};
         }
 
         void objectiveIneligible(dk2::MyComputerPlayer &computer, Objective kind, unsigned x, unsigned y,
@@ -820,16 +842,23 @@ namespace {
                  keeper->objectiveKind == uint8_t(Objective::Reconnect));
             const bool remember = !arrived && end != RouteEnd::EnemyLand && !taken && end != RouteEnd::Yielded;
             const unsigned hold = remember ? holdOf(*keeper, tickOf(computer)) : 0;
-            if (remember) {
-                FailedObjective *slot = nullptr;
-                for (auto &entry : keeper->failedObjectives)
-                    if (!slot || (slot->used && (!entry.used || entry.tick < slot->tick))) slot = &entry;
-                *slot = {true, keeper->objectiveKind, keeper->objectiveX, keeper->objectiveY, tickOf(computer), hold};
+            FailedObjective *slot = nullptr, *known = nullptr;
+            for (auto &entry : keeper->failedObjectives) {
+                if (!slot || (slot->used && (!entry.used || entry.tick < slot->tick))) slot = &entry;
+                if (entry.used && entry.kind == keeper->objectiveKind && sameSite(entry.x, entry.y, keeper->objectiveX, keeper->objectiveY))
+                    known = &entry;
             }
-            char fields[200];
+            // Each further failure of one target doubles the wait (objectiveRetryHold); a hold of its own (an army that is not
+            // ready) is no failure, and a target reached or taken starts afresh.
+            const unsigned failures = remember ? (known ? known->failures : 0) + (hold ? 0 : 1) : 0;
+            if (remember)
+                *(known ? known : slot) = {true, keeper->objectiveKind, keeper->objectiveX, keeper->objectiveY, tickOf(computer), hold,
+                                           failures};
+            else if (known && (arrived || taken)) *known = {};
+            char fields[220];
             std::snprintf(fields, sizeof(fields),
-                "route_end=%s remembered=%u hold_ticks=%u cursor_x=%u cursor_y=%u route_ticks=%u",
-                routeEndName(end), unsigned(remember), hold, unsigned(computer.digRoomAtCurrentX),
+                "route_end=%s remembered=%u hold_ticks=%u failures=%u cursor_x=%u cursor_y=%u route_ticks=%u",
+                routeEndName(end), unsigned(remember), hold, failures, unsigned(computer.digRoomAtCurrentX),
                 unsigned(computer.digRoomAtCurrentY), tickOf(computer) - keeper->objectiveTick);
             objectiveRecord(computer, *keeper,
                 end == RouteEnd::Stalled ? "STALLED" : taken ? "TARGET_TAKEN" : "ROUTE_ENDED", fields);
@@ -893,8 +922,8 @@ namespace {
             unsigned suppressed = 0;
             if (!reportDue(*keeper, ready ? GuardedPortalReady : GuardedPortalWaits, y << 16 | x, tickOf(computer),
                     suppressed)) return;
-            static const char *const failures[] = {"none", "rooms", "creatures", "levels"};
-            const unsigned failed = unsigned(army.failed) < 4 ? unsigned(army.failed) : 0;
+            static const char *const failures[] = {"none", "rooms", "creatures", "levels", "strength"};
+            const unsigned failed = unsigned(army.failed) < 5 ? unsigned(army.failed) : 0;
             char fields[800];
             std::snprintf(fields, sizeof(fields),
                 "reason=%s policy=guarded_objectives objective=%s target_x=%u target_y=%u guards=%u devices=%u "
@@ -1387,27 +1416,33 @@ namespace {
             if (limited && !reportDue(*keeper, limited, key, tickOf(computer), suppressed)) return;
             // The removal of a device writes the same records under its own names, and the losses and the retreat of an
             // operation are records of either kind.
-            const bool device = breach.kind == 1;
-            const char *name = device ? "DEVICE_REMOVAL_STARTED" : "DOOR_BREACH_STARTED";
+            // So does the fight with the heroes that guard the land of claim_land.
+            const bool device = breach.kind == 1, guards = breach.kind == 2;
+            const auto named = [&](const char *door, const char *ofDevice, const char *ofGuards) {
+                return guards ? ofGuards : device ? ofDevice : door;
+            };
+            const char *name = named("DOOR_BREACH_STARTED", "DEVICE_REMOVAL_STARTED", "GUARD_FIGHT_STARTED");
             char deviceText[64];
             // A door breach names the door when it is a device itself (a Magic Door, with attacking_doors).
             const bool attackingDoor =
                 !device && breach.deviceKind == unsigned(Memory::DeviceKind::Door) && breach.deviceType;
             std::snprintf(deviceText, sizeof(deviceText), "device=%s device_type=%u",
                 device || attackingDoor ? deviceKindName(breach.deviceKind) : "none", unsigned(breach.deviceType));
-            const char *policy = device ? "devices" : "door_breach";
+            const char *policy = named("door_breach", "devices", "guarded_objectives");
             char more[160] = "";
             switch (what) {
                 case Breach::Started: // the devices and the party before its caps
                     std::snprintf(more, sizeof(more),
-                        "defence_threat=%u devices=%u device_defended=%u fighters_configured=%u available=%u fear_threat=%d",
+                        "defence_threat=%u devices=%u device_defended=%u fighters_configured=%u available=%u fear_threat=%d "
+                        "drop=%s",
                         second, unsigned(breach.devices), unsigned(breach.deviceDefended), unsigned(breach.configured),
-                        unsigned(breach.available), int(breach.fearThreat));
+                        unsigned(breach.available), int(breach.fearThreat),
+                        breach.resort == Memory::ResortSeen ? "seen" : breach.resort == Memory::ResortCalled ? "called" : "rule");
                     break;
-                case Breach::WaitsForClaim: name = device ? "DEVICE_WAITS_FOR_CLAIM" : "DOOR_WAITS_FOR_CLAIM"; break;
+                case Breach::WaitsForClaim: name = named("DOOR_WAITS_FOR_CLAIM", "DEVICE_WAITS_FOR_CLAIM", "GUARD_FIGHT_WAITS_FOR_CLAIM"); break;
                 case Breach::Approached: { // out_of_sight, the keeper's nearest tile, the next tile's work
                     static const char *const works[] = {"claim", "dig", "bridge", "step"};
-                    name = "DEVICE_APPROACHED";
+                    name = guards ? "GUARDS_APPROACHED" : "DEVICE_APPROACHED";
                     std::snprintf(more, sizeof(more), "access=%s from_x=%u from_y=%u own_x=%u own_y=%u next_work=%s",
                         breach.access == unsigned(Memory::DeviceAccess::OutOfSight) ? "out_of_sight" : "closed", first,
                         second, unsigned(breach.ownX), unsigned(breach.ownY),
@@ -1415,39 +1450,39 @@ namespace {
                     break;
                 }
                 case Breach::WaitsForFighters:
-                    name = device ? "DEVICE_WAITS_FOR_FIGHTERS" : "DOOR_WAITS_FOR_FIGHTERS";
+                    name = named("DOOR_WAITS_FOR_FIGHTERS", "DEVICE_WAITS_FOR_FIGHTERS", "GUARD_FIGHT_WAITS_FOR_FIGHTERS");
                     break;
                 case Breach::WaitsForMilitary:
-                    name = device ? "DEVICE_WAITS_FOR_MILITARY" : "DOOR_WAITS_FOR_MILITARY";
+                    name = named("DOOR_WAITS_FOR_MILITARY", "DEVICE_WAITS_FOR_MILITARY", "GUARD_FIGHT_WAITS_FOR_MILITARY");
                     break;
                 case Breach::FighterDropped:
-                    name = device ? "DEVICE_FIGHTER_DROPPED" : "DOOR_FIGHTER_DROPPED";
+                    name = named("DOOR_FIGHTER_DROPPED", "DEVICE_FIGHTER_DROPPED", "GUARD_FIGHTER_DROPPED");
                     // The drop tile and its squared distance from the target, in tiles.
                     std::snprintf(more, sizeof(more), "creature=%u dropped=%u drop_x=%u drop_y=%u drop_distance2=%d", first,
                         second, unsigned(breach.dropX), unsigned(breach.dropY),
                         (int(breach.dropX) - int(breach.x)) * (int(breach.dropX) - int(breach.x)) +
                             (int(breach.dropY) - int(breach.y)) * (int(breach.dropY) - int(breach.y)));
                     break;
-                case Breach::Damaged: name = device ? "DEVICE_DAMAGED" : "DOOR_DAMAGED"; break;
-                case Breach::Escalated: name = device ? "DEVICE_REMOVAL_ESCALATED" : "DOOR_BREACH_ESCALATED"; break;
+                case Breach::Damaged: name = named("DOOR_DAMAGED", "DEVICE_DAMAGED", "GUARDS_WEAKENED"); break;
+                case Breach::Escalated: name = named("DOOR_BREACH_ESCALATED", "DEVICE_REMOVAL_ESCALATED", "GUARD_FIGHT_ESCALATED"); break;
                 case Breach::CallToArms:
-                    name = device ? "DEVICE_CALL_TO_ARMS" : "DOOR_CALL_TO_ARMS";
+                    name = named("DOOR_CALL_TO_ARMS", "DEVICE_CALL_TO_ARMS", "GUARD_CALL_TO_ARMS");
                     std::snprintf(more, sizeof(more), "cast=%u call_tag=%u", first, second);
                     break;
                 case Breach::CallRemoved:
-                    name = device ? "DEVICE_CALL_TO_ARMS_REMOVED" : "DOOR_CALL_TO_ARMS_REMOVED";
+                    name = named("DOOR_CALL_TO_ARMS_REMOVED", "DEVICE_CALL_TO_ARMS_REMOVED", "GUARD_CALL_TO_ARMS_REMOVED");
                     std::snprintf(more, sizeof(more), "call_tag=%u answer=%u", first, second);
                     break;
                 case Breach::Destroyed:
-                    name = device ? "DEVICE_DESTROYED" : "DOOR_DESTROYED";
+                    name = named("DOOR_DESTROYED", "DEVICE_DESTROYED", "GUARDS_CLEARED");
                     std::snprintf(more, sizeof(more), "breach_ticks=%u", first);
                     break;
                 case Breach::NotEngaged:
-                    name = device ? "DEVICE_REMOVAL_FAILED" : "DOOR_BREACH_FAILED";
+                    name = named("DOOR_BREACH_FAILED", "DEVICE_REMOVAL_FAILED", "GUARD_FIGHT_FAILED");
                     std::snprintf(more, sizeof(more), "breach_ticks=%u", first);
                     break;
                 case Breach::TimedOut:
-                    name = device ? "DEVICE_REMOVAL_TIMED_OUT" : "DOOR_BREACH_TIMED_OUT";
+                    name = named("DOOR_BREACH_TIMED_OUT", "DEVICE_REMOVAL_TIMED_OUT", "GUARD_FIGHT_TIMED_OUT");
                     std::snprintf(more, sizeof(more), "breach_ticks=%u", first);
                     break;
                 case Breach::FighterLost:
@@ -1492,7 +1527,7 @@ namespace {
                 "call_to_arms=%u repeats=%u %s",
                 name, policy, routes[routeKind], objectiveName(objectiveKind),
                 known ? unsigned(breach.routeX) : unsigned(keeper->objectiveX),
-                known ? unsigned(breach.routeY) : unsigned(keeper->objectiveY), device ? "device" : "door", deviceText,
+                known ? unsigned(breach.routeY) : unsigned(keeper->objectiveY), named("door", "device", "guards"), deviceText,
                 unsigned(breach.x), unsigned(breach.y), int(breach.health), unsigned(breach.wanted),
                 unsigned(breach.dropped), unsigned(breach.losses), unsigned(breach.escalations), unsigned(breach.callCast),
                 suppressed, more);
@@ -1546,7 +1581,8 @@ namespace {
         }
     };
 
-    KeeperMemory keeperMemory;
+    // One for each profile: a keeper's rules read the settings of its own profile, whoever else plays in the match.
+    std::array<KeeperMemory, 8> keeperMemories;
 
     // ---------------------------------------------------------------------------------------------------------------
     // The memory file of a saved game (memory_file.h): which parts of a keeper's memory it holds, field by field.
@@ -1575,6 +1611,7 @@ namespace {
     }
     void describeFailedObjective(Archive &a, FailedObjective &f) {
         a.value(1, f.used); a.value(2, f.kind); a.value(3, f.x); a.value(4, f.y); a.value(5, f.tick); a.value(6, f.hold);
+        a.value(7, f.failures);
     }
     void describeRing(Archive &a, recon::SacrificeRing &ring) {
         a.groups(1, ring.slots, [](Archive &in, recon::SacrificeItem &item) { in.value(1, item.kind); in.value(2, item.id); });
@@ -1621,6 +1658,30 @@ namespace {
         a.value(15, d.joining); a.value(16, d.joinX); a.value(17, d.joinY); a.value(18, d.joinHeartRing);
         a.value(19, d.joinHeroLand); a.value(20, d.watching); a.value(21, d.watchX); a.value(22, d.watchY);
         a.value(23, d.watchOpen); a.value(24, d.watchTick);
+        // [scheduler] park_rooms: the room built beside the task slot.
+        a.group(25, d.parkedRoom, [](Archive &in, Dev::ParkedRoom &p) {
+            Memory::Plot &r = p.room;
+            in.value(1, r.held); in.value(2, r.token); in.value(3, r.startX); in.value(4, r.startY); in.value(5, r.cursorX);
+            in.value(6, r.cursorY); in.value(7, r.stepX); in.value(8, r.stepY); in.value(9, r.rowFirst);
+            in.value(10, r.extentX); in.value(11, r.extentY); in.value(12, p.sinceTick); in.value(13, p.placed);
+        });
+        // [rooms.narrow]: the lines of the rooms one tile wide.
+        a.groups(27, d.narrow, [](Archive &in, Dev::NarrowRoom &n) {
+            in.value(1, n.type); in.value(2, n.count); in.value(3, n.given); in.values(4, n.x); in.values(5, n.y);
+            in.values(6, n.wall); in.value(7, n.heart); in.value(8, n.asked); in.value(9, n.steps); in.value(10, n.startTick);
+            in.value(11, n.waitTick); in.value(12, n.lossTick); in.value(13, n.goneTick);
+        });
+        a.groups(28, d.narrowSearch, [](Archive &in, Dev::NarrowSearch &n) { in.value(1, n.none); in.value(2, n.tick); });
+        // [scheduler] prepare_room: the ground of the next room.
+        a.group(26, d.prepared, [](Archive &in, Dev::PreparedRoom &p) {
+            Memory::Plot &r = p.room;
+            in.value(1, r.held); in.value(2, r.token); in.value(3, r.startX); in.value(4, r.startY); in.value(5, r.cursorX);
+            in.value(6, r.cursorY); in.value(7, r.stepX); in.value(8, r.stepY); in.value(9, r.rowFirst);
+            in.value(10, r.extentX); in.value(11, r.extentY); in.values(12, p.passageX); in.values(13, p.passageY);
+            in.value(14, p.passage); in.value(15, p.withdrawn); in.value(16, p.ready); in.value(17, p.left);
+            in.value(18, p.sinceTick); in.value(19, p.lookTick); in.value(20, p.progressTick); in.value(21, p.calmTick);
+            in.value(22, p.otherTick);
+        });
     }
 
     void expansionSection(Archive &a, Keeper &k) {
@@ -1641,7 +1702,12 @@ namespace {
         a.value(27, d.treasuryTick);
         a.group(28, k.attackOrder, [](Archive &in, Memory::AttackOrder &o) {
             in.value(1, o.held); in.value(2, o.again); in.value(3, o.assessed); in.value(4, o.checked);
-            in.value(5, o.forced); in.value(6, o.checkTick);
+            in.value(5, o.forced); in.value(6, o.checkTick); in.value(7, o.owed);
+        });
+        // [creatures.imp_logistics] claim_objectives.
+        a.groups(29, d.claims, [](Archive &in, Dev::ObjectiveClaim &c) {
+            in.value(1, c.active); in.value(2, c.kind); in.value(3, c.x); in.value(4, c.y); in.value(5, c.frontX);
+            in.value(6, c.frontY); in.value(7, c.tick); in.value(8, c.progressTick);
         });
     }
 
@@ -1677,6 +1743,7 @@ namespace {
             in.value(1, p.set); in.value(2, p.number); in.value(3, p.since); in.value(4, p.progressTick);
             in.value(5, p.idleTick); in.value(6, p.avoid); in.value(7, p.avoidNumber); in.value(8, p.avoidUntil);
         });
+        a.group(12, d.failedMusters, [](Archive &in, Dev::FailedMusters &f) { in.values(1, f.count); in.value(2, f.until); });
     }
 
     // `tiles`: the tile words of the captured rooms' ownership memory (capturedTiles).
@@ -1718,6 +1785,14 @@ namespace {
             in.value(8, c.pendingCount);
             in.words(9, tiles, size_t(0xFFFF) * 4);
         });
+        // The running pattern of an elite creature: without it the rooms it turned over would stay as they are.
+        a.group(5, d.elite, [](Archive &in, Dev::Elite &e) {
+            in.value(1, e.phase); in.value(2, e.id); in.value(3, e.outcome); in.value(4, e.x); in.value(5, e.y);
+            in.values(6, e.original); in.values(7, e.skipped); in.value(8, e.known); in.value(9, e.tick);
+            in.value(10, e.startTick); in.value(11, e.phaseTick); in.value(12, e.progressTick); in.value(13, e.goldBefore);
+            in.value(14, e.sold); in.value(15, e.built); in.value(16, e.creature); in.values(17, e.attempts);
+            in.values(18, e.retryTick); in.value(19, e.repairs); in.value(20, e.digs);
+        });
     }
 
     void creaturesSection(Archive &a, Keeper &k) {
@@ -1732,7 +1807,7 @@ namespace {
         });
         a.group(2, d.removal, [](Archive &in, Dev::Removal &r) {
             in.value(1, r.looked); in.value(2, r.temple); in.value(3, r.removed); in.value(4, r.lookTick); in.value(5, r.tick);
-            in.value(6, r.offered); in.value(7, r.populationBefore);
+            in.value(6, r.offered); in.value(7, r.populationBefore); in.value(8, r.creature); in.value(9, r.type);
         });
         a.group(3, d.research, [](Archive &in, Dev::Research &r) {
             in.value(1, r.known); in.value(2, r.wanted); in.value(3, r.stalled); in.value(4, r.spells); in.value(5, r.upgrades);
@@ -1769,11 +1844,13 @@ namespace {
     // the memory starts empty.
     void sanitize(Keeper &k, std::vector<uint16_t> &tiles) {
         Dev &d = k.development;
-        if (k.objectiveKind > Memory::objectiveKinds) {
+        using Objective = Memory::Objective;
+        if (k.objectiveKind > Memory::objectiveKinds && k.objectiveKind != uint8_t(Objective::Land) &&
+            k.objectiveKind != uint8_t(Objective::Trap)) {
             k.objectiveActive = false;
             k.objectiveKind = 0;
         }
-        if (d.resume.kind > Memory::objectiveKinds) d.resume = {};
+        if (d.resume.kind > Memory::objectiveKinds && d.resume.kind != uint8_t(Objective::Trap)) d.resume = {};
         if (k.attackRoute.number >= k.attackFailures.size()) k.attackRoute = {};
         if (d.primary.number >= 16 || d.primary.avoidNumber >= 16) d.primary = {};
         if (d.attackWork.number >= 16) d.attackWork = {};
@@ -1786,6 +1863,15 @@ namespace {
             if (room.type >= 32) room = {};
         if (d.storage.room >= 32) d.storage = {};
         if (d.bridges.count > Dev::Bridges::saleSlots) d.bridges.count = 0;
+        if (d.elite.phase > Dev::Elite::Restoring || (d.elite.phase != Dev::Elite::Idle &&
+            (d.elite.id < Dev::Elite::firstId || d.elite.id >= Dev::Elite::firstId + Dev::Elite::patterns ||
+             d.elite.x == 0 || d.elite.y == 0 || d.elite.x > 255 || d.elite.y > 255)))
+            d.elite = {};
+        for (auto &line : d.narrow)
+            if (line.count > Dev::NarrowRoom::limit || line.given > line.count || (line.type && line.type != 10 && line.type != 12))
+                line = {};
+        for (auto &cell : d.elite.original)
+            if (cell > 16 && cell != 0xFE) d.elite = {};
         const auto ring = [](recon::SacrificeRing &r) {
             if (r.newest < -1 || r.newest > 2 || r.next < 0 || r.next > 2 || r.count > 3) r = {};
         };
@@ -2051,9 +2137,10 @@ uint32_t aao::economy::restoreKeeper(dk2::MyComputerPlayer &computer) {
     return sections;
 }
 
-recon::Memory *aao::economy::memory(const Settings &settings) {
-    keeperMemory.settings = settings;
-    return &keeperMemory;
+recon::Memory *aao::economy::memory(const Settings &settings, unsigned profile) {
+    KeeperMemory &own = keeperMemories[profile % keeperMemories.size()];
+    own.settings = settings;
+    return &own;
 }
 
 bool aao::economy::plotHeld(const dk2::MyComputerPlayer &computer) {
@@ -2072,7 +2159,7 @@ void aao::economy::strategyView(const dk2::MyComputerPlayer &computer, const rec
     // The objectives in the words of the launcher's Expansion page, short enough for a panel cell (Memory::Objective).
     const auto objectiveText = [](unsigned kind) {
         static const char *const names[] = {"gold route", "portal", "gems", "gold", "mana vault", "creature",
-            "magic item", "reconnect"};
+            "magic item", "reconnect", "land", "trap"};
         return kind < std::size(names) ? names[kind] : "other";
     };
     const auto age = [tick](unsigned then) { return tick >= then ? tick - then : 0u; };
@@ -2136,7 +2223,8 @@ void aao::economy::strategyView(const dk2::MyComputerPlayer &computer, const rec
     view.losses = uint16_t(std::min(army.losses, 0xFFFFu));
     const Memory::DoorBreach &breach = keeper->route.breach;
     if (breach.active)
-        std::snprintf(view.operation, sizeof(view.operation), "%s %u,%u", breach.kind ? "device removal" : "door breach",
+        std::snprintf(view.operation, sizeof(view.operation), "%s %u,%u",
+            breach.kind == 2 ? "objective guards" : breach.kind ? "device removal" : "door breach",
             unsigned(breach.x), unsigned(breach.y));
     else if (development.sacrifice.active) copy(view.operation, "temple offering");
 
@@ -2236,6 +2324,33 @@ void aao::economy::strategyView(const dk2::MyComputerPlayer &computer, const rec
         blocker("store small: %s", roomName(development.storage.room));
     if (view.roomWaitsForGold && *view.nextRoom) blocker("%s waits for gold", view.nextRoom);
     if (computer.flags2 & MCPF2_NeverAttack) blocker("%s", "profile never attacks");
+}
+
+void aao::economy::workView(const dk2::MyComputerPlayer &computer, const recon::Use &use, unsigned tick,
+                             work::KeeperFacts &facts) {
+    const Keeper *const keeper = keeperOf(computer);
+    if (!keeper) return;
+    if (facts.slot.phase == 7) { // the tags the routes' own tests read, as in the strategy view
+        const Memory::AttackRoute &attack = keeper->attackRoute;
+        facts.slot.objective = keeper->objectiveActive && computer.digRoomAtX == keeper->objectiveX &&
+            computer.digRoomAtY == keeper->objectiveY;
+        facts.slot.reconnect = facts.slot.objective && keeper->objectiveKind == uint8_t(Memory::Objective::Reconnect);
+        facts.slot.attack = !facts.slot.objective && attack.active && computer.digRoomAtX == attack.targetX &&
+            computer.digRoomAtY == attack.targetY;
+    }
+    facts.slot.priceBlocked = keeper->priceBlocked && keeper->priceBlockTick == tick;
+    facts.slot.plotHeld = keeper->plot.held;
+    facts.slot.breaking = keeper->route.breach.active;
+    using Phase = Memory::ArmyOperation::Phase;
+    facts.army = keeper->army.phase == Phase::Mustering || keeper->army.phase == Phase::Returning;
+    if (!use.expansion) return;
+    // The step checks the objectives when it has the turn and expansionCheckTicks have passed; an interrupted objective
+    // is judged at the next turn whatever the interval.
+    const unsigned since = std::max(keeper->checked ? keeper->checkTick : 0u, unsigned(keeper->attackOrder.checkTick));
+    const unsigned age = tick >= since ? tick - since : 0u;
+    facts.overdue = age > use.expansionCheckTicks ? age - use.expansionCheckTicks : 0u;
+    facts.decisionDue = facts.slot.phase != 0 && facts.slot.phase != 4 &&
+        ((facts.overdue && !facts.slot.objective) || keeper->development.resume.active);
 }
 
 void aao::economy::untagStalledGold(dk2::MyComputerPlayer &computer, const Settings &settings, const recon::Use &use) {

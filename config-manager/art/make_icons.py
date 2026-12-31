@@ -731,6 +731,34 @@ def draw_mykeeper_icon(S):
     return draw_chip_icon(S, "gears")
 
 
+def draw_hard_icon(S):
+    return draw_chip_icon(S, "swords")
+
+
+def draw_swords(cv, S, cx, cy, size, tiny):
+    """Two crossed swords filling a square of side size centred on (cx, cy): steel blades up and outwards, golden guards, grips
+    and pommels below the crossing."""
+    half = 0.5 * size
+    if S >= 48:
+        cv.glow(Circle(cx, cy, 0.8 * half), rgb(0xE03A2A), 0.09 * S, 0.3)
+    width = max(0.9, 0.052 * size)
+    for side in (-1.0, 1.0):
+        tip = (cx + side * half * 0.94, cy - half * 0.94)
+        end = (cx - side * half * 0.86, cy + half * 0.86)
+        at = lambda t: (tip[0] + (end[0] - tip[0]) * t, tip[1] + (end[1] - tip[1]) * t)
+        guard, pommel = at(0.72), at(1.0)
+        cv.fill(Capsule(tip[0], tip[1], guard[0], guard[1], width + max(0.5, 0.014 * S)), rgb(0x0E1012))
+        cv.fill(Capsule(tip[0], tip[1], guard[0], guard[1], width), rgb(0xC9CED4))
+        if S >= 32:
+            shift = 0.38 * width
+            cv.fill(Capsule(tip[0] - shift, tip[1] - shift * side, guard[0] - shift, guard[1] - shift * side, 0.32 * width), rgb(0xF4F6F8))
+        cv.fill(Capsule(guard[0], guard[1], pommel[0], pommel[1], 0.72 * width), GOLD_DIM)
+        reach = 0.2 * size
+        cv.fill(Capsule(guard[0] - 0.7071 * reach * side, guard[1] - 0.7071 * reach, guard[0] + 0.7071 * reach * side,
+                        guard[1] + 0.7071 * reach, 0.62 * width), GOLD if tiny else GOLD_LIGHT)
+        cv.fill(Circle(pommel[0], pommel[1], 1.05 * width), GOLD)
+
+
 def draw_app_icon(S):
     return draw_chip_icon(S, "heart")
 
@@ -825,6 +853,8 @@ def draw_chip_icon(S, emblem):
     hy = S / 2.0 + (0.012 * S if not tiny else 0.0)
     if emblem == "heart":
         draw_heart(cv, S, hx, hy, hs, tiny)
+    elif emblem == "swords":
+        draw_swords(cv, S, S / 2.0, S / 2.0, 1.02 * hs, tiny)
     elif emblem == "gears":
         draw_gears(cv, S, S / 2.0, S / 2.0, 1.16 * hs, tiny)
     else:
@@ -976,7 +1006,7 @@ def main(argv):
     # The icons of the same family: Launch game, the AAO - Easy profile and My Keeper.
     family = {}
     for stem, draw in (("aao_launch", draw_launch_icon), ("aao_easy", draw_easy_icon),
-                       ("aao_mykeeper", draw_mykeeper_icon)):
+                       ("aao_hard", draw_hard_icon), ("aao_mykeeper", draw_mykeeper_icon)):
         for size in (256, 64):
             family[(stem, size)] = draw(size)
             written.append(write_file("%s_%d.png" % (stem, size),

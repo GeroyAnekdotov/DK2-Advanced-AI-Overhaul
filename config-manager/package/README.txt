@@ -26,14 +26,17 @@ English texts built into the program.
 
 Keeper profiles
 ---------------
-Three profiles, each with its own file and supplied default, chosen at the top of the window:
+Four profiles, each with its own file and supplied default, chosen at the top of the window:
 - AAO - Normal: AAO_Behavior_Normal.toml (AAO_Behavior_Normal.default.toml).
 - AAO - Easy: AAO_Behavior_Easy.toml (AAO_Behavior_Easy.default.toml). Its own defaults, with the original room
   construction order (the Guard Room last), standard rooms of 25 tiles, and no creature expelled but Flies.
+- AAO - Hard: AAO_Behavior_Hard.toml (AAO_Behavior_Hard.default.toml). The competitive opponent, with a strategy of its own
+  that is tuned as a whole: the program shows an overview of it and changes none of its settings. A file changed
+  outside the program is marked as modified, and the official one can be restored; a backup is kept.
 - My Keeper: AAO_Behavior_MyKeeper.toml (AAO_Behavior_MyKeeper.default.toml). Your own computer opponent: every
-  setting starts at its Original value, so it plays as the original Master Keeper until you change it, and its reset
-  restores the original Master Keeper's behaviour.
-All three are offered for every computer keeper in the game's Skirmish lobby, beside the original personalities. When a
+  setting starts at its Original value, so it plays as the original Master Keeper until you change it. It can also
+  start from a copy of AAO - Easy or AAO - Normal. Its reset returns to that starting point.
+All four are offered for every computer keeper in the game's Skirmish lobby, beside the original personalities. When a
 profile's own file is missing (the release archive holds only the defaults), the program makes it from its supplied
 default when the profile is opened, and every missing one before it starts the game; the game reads the default
 until then.
@@ -52,7 +55,7 @@ Launch game
 - Testing mode shows the test options:
   - AI vs AI: the computer plays your keeper and you watch;
   - Local Keeper profile, immediately below it: who plays your keeper in AI vs AI - AAO - Easy, AAO - Normal,
-    My Keeper or the original Master Keeper. Only with AI vs AI; remembered; independent of the profile being edited. The other
+    AAO - Hard, My Keeper or the original Master Keeper. Only with AI vs AI; remembered; independent of the profile being edited. The other
     computer keepers keep the personalities chosen in the lobby;
   - Observer mode (F9 switches the view), the random state, the diagnostic logs (OFF, STANDARD, FULL) with detailed
     logging of chosen AI systems, running in the background and the process priority.
@@ -87,7 +90,7 @@ Values
 ------
 - Original: the value of the original Master Keeper of Dungeon Keeper II 1.7. A file of Original values is the
   original computer player. Some maps give the computer player their own values instead.
-- AAO default: the value this version of AAO ships with for the profile (for My Keeper, the Original value).
+- AAO default: the value this version of AAO ships with for the profile (for My Keeper, its starting point).
 - A gold dot marks a setting that differs from the AAO default, an orange dot an unsaved change; a marker of its own
   colour, with its own counts, a setting that differs from Original. The two are independent: an approved AAO default
   may differ from Original, and a reset to the AAO defaults keeps that marker. The sidebar's filter shows all

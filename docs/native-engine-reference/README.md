@@ -234,7 +234,7 @@ What the licence does not cover:
   its configuration files and every other material of the repository keep their existing terms, stated in the
   [repository README](../../README.md#licence).
 - **Third-party material.** Flame's names and C++ (DiaLight), Netherhold's research records, OpenKeeper and the tools
-  named in [Credits](#credits) remain their authors' and keep their own licences; the reference links to them and does
+  named in [Credits](#credits-and-acknowledgements) remain their authors' and keep their own licences; the reference links to them and does
   not relicense them. Their attributions above stay as they are.
 - **The game.** Dungeon Keeper II, its executable, data and names are the property of their rights holders. The
   reference describes the game's behaviour and contains none of its code, data or assets.

@@ -40,7 +40,7 @@ namespace aaocm {
         // The Local Keeper profile: who plays the local keeper in AI vs AI. NORMAL and EASY: that AAO
         // profile (DK2_AAO_PROFILE); ORIGINAL: the original Master Keeper (the STOCK_LOCAL arrangement, in which the
         // lobby's computer keeper 4 is the launcher's AAO keeper until its personality is changed in the lobby).
-        std::string localProfile = "NORMAL"; // NORMAL, EASY, MYKEEPER, ORIGINAL
+        std::string localProfile = "NORMAL"; // NORMAL, EASY, HARD, MYKEEPER, ORIGINAL
         std::string observer = "FULL_MAP"; // OFF, PLAYER, FULL_MAP
         std::string seed = "RANDOM";       // RANDOM, NATIVE
         std::string diagnostics = "STANDARD"; // OFF, STANDARD, FULL

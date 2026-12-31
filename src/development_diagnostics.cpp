@@ -5,6 +5,7 @@
 #include "diagnostic_scene_objects.h"
 #include "diagnostic_room_names.h"
 #include "aao_core.h"
+#include "native_ai_model.h"
 
 #include "dk2/MyComputerPlayer.h"
 #include "dk2/CWorld.h"
@@ -318,6 +319,9 @@ void aao::sampleDevelopment(const dk2::CPlayer &player, const dk2::CWorld &world
     unsigned nonWorkerLevelSum = 0;
     unsigned nonWorkerMaxLevel = 0;
     unsigned nonWorkerBaseThreat = 0;
+    unsigned captives = 0, unconscious = 0; // of the living: neither fights for the keeper now
+    unsigned availableFighters = 0, availableLevels = 0;
+    uint64_t availableStrength = 0; // the threat at the level by the share of health, as the army's rules weigh it
     unsigned warlocks = 0;
     unsigned pitAssigned = 0;
     unsigned pitKills = 0;
@@ -343,6 +347,18 @@ void aao::sampleDevelopment(const dk2::CPlayer &player, const dk2::CWorld &world
             nonWorkerLevelSum += creature->level;
             nonWorkerMaxLevel = std::max(nonWorkerMaxLevel, unsigned(creature->level));
             nonWorkerBaseThreat += creature->creatureData->_threatLevel;
+            namespace model = aao::model;
+            if (model::heldByCaptor(*creature)) ++captives;
+            else if (model::stateFlags(*creature) & model::flagNeverPicked) ++unconscious;
+            else {
+                ++availableFighters;
+                availableLevels += creature->level;
+                if (dk2::g_pObj6F2550) { // the level tables
+                    const int64_t threat = model::threatAtLevel(*model::definition(*creature), uint8_t(creature->level));
+                    const int64_t full = model::fullHealth(*creature), health = std::min<int64_t>(creature->f3C_health, full);
+                    if (threat > 0 && full > 0) availableStrength += uint64_t(threat * health / full);
+                }
+            }
         }
     }
     std::sort(typeLevels.begin(), typeLevels.begin() + creatureCount);
@@ -353,11 +369,13 @@ void aao::sampleDevelopment(const dk2::CPlayer &player, const dk2::CWorld &world
     FieldBuffer army;
     army.add("visibility=owner creature_list_complete=%u owned_count=%zu engine_owned_count=%d living_nonworkers=%u "
         "nonworker_level_sum=%u nonworker_level_avg_x100=%u nonworker_level_max=%u "
-        "nonworker_base_threat_sum=%u training_state_count=%u "
+        "nonworker_base_threat_sum=%u captives=%u unconscious=%u available_fighters=%u available_level_sum=%u "
+        "available_strength=%llu training_state_count=%u "
         "combat_pit_state_count=%u combat_pit_fighter_flag_count=%u creatures_with_attack_id=%u "
         "unknown_state_count=%u training_stat=%d training_level_cap=%u combat_pit_kills_sum=%u type_levels=",
         unsigned(tag == 0), creatureCount, player.totalNumberOfOwnedThings[0], livingNonWorkerCount,
-        nonWorkerLevelSum, averageLevel, nonWorkerMaxLevel, nonWorkerBaseThreat, states[trainState], pitActive, pitAssigned,
+        nonWorkerLevelSum, averageLevel, nonWorkerMaxLevel, nonWorkerBaseThreat, captives, unconscious, availableFighters,
+        availableLevels, static_cast<unsigned long long>(availableStrength), states[trainState], pitActive, pitAssigned,
         attackingCreatures, unknownStateCount, statistics.creatureTraining,
         unsigned(static_cast<uint8_t>(dk2::Obj6F2550_instance.f3AC)), pitKills);
     if (!creatureCount) army.add("-");

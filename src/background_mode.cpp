@@ -11,6 +11,7 @@
 #include "ai_diagnostics.h"
 #include "diagnostic_scene_objects.h"
 #include "match_log.h"
+#include "instrumentation.h"
 
 #include <cstdio>
 #include <iterator>
@@ -45,6 +46,8 @@ namespace {
         wchar_t value[32]{};
         auto length = GetEnvironmentVariableW(L"DK2_AAO_BACKGROUND", value, DWORD(std::size(value)));
         config = aao::background::parseConfig(length && length < std::size(value) ? value : nullptr);
+        // A development run (instrumentation.h) plays without the keyboard focus by design.
+        config.enabled = config.enabled || aao::runnerActive();
         wchar_t silent[32]{};
         length = GetEnvironmentVariableW(L"DK2_AAO_SILENT", silent, DWORD(std::size(silent)));
         silentRequested = length && length < std::size(silent) &&
@@ -165,6 +168,8 @@ bool aao::backgroundPresentInactive(bool active) {
 }
 
 bool aao::backgroundPresentFrame(bool active) {
+    // A development run that draws no frame: nothing was drawn, so nothing is presented.
+    if (aao::runnerSkipsFrame()) return false;
     const auto &mainWindow = dk2::MyWindow_instance;
     const HWND live = mainWindow.isWindowed ? mainWindow.c_window_test.hWnd : nullptr;
     const bool minimized = live && IsIconic(live);
@@ -176,7 +181,9 @@ bool aao::backgroundPresentFrame(bool active) {
 int aao::backgroundInactiveEngine() {
     if (!matchActive) return 0;
     const HWND current = currentWindow();
-    const auto decision = aao::background::inactiveEngine(continues, false, current && IsIconic(current));
+    // A development run that draws no frame keeps the engine and draws nothing, as a minimized window does.
+    const auto decision = aao::background::inactiveEngine(continues, false,
+        (current && IsIconic(current)) || aao::runnerSkipsFrame());
     if (decision == aao::background::InactiveEngine::KeepAndDraw) ++engineKeptDrawn;
     else if (decision == aao::background::InactiveEngine::KeepWithoutDraw) ++engineKeptMinimized;
     return int(decision);

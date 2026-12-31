@@ -26,6 +26,9 @@
     NotInModule = @{
         'background'     = 'Background Execution changes decisions of Flame''s own loop and window; the module interface has only notifications there'
         'guards::'       = 'the guard at the map''s edge is part of the loader (map_edge_guard)'
+        'noteHandDrop'   = 'development instrumentation of the standalone build (src\instrumentation.h); the module has none'
+        'RunStart'       = 'development instrumentation of the standalone build, as runner below: how its program goes on after the set-up'
+        'runner'         = 'development instrumentation of the standalone build (src\instrumentation.h): it would drive Flame''s own loop (further ticks, frames, the end of a match), and the module interface has only notifications there. The module has none'
         'toml_tables::'  = 'the format of flame\config.toml is Flame''s own'
         'window_size'    = 'the size of the window is an option of the loader (flame:window-size)'
     }
