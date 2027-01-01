@@ -21,7 +21,8 @@ Steps:
   2. The developer kit is unpacked from the checked archive.
   3. builds\work-mod-loader\stage gets what the module takes of AAO's version of Flame (mod-loader\MODULE_SOURCES.psd1).
      AAO's own sources are compiled where they are.
-  4. aao.dll and the equivalence test with the module's own object code are built (x86, Release).
+  4. aao.dll and the equivalence test with the module's own object code are built (x86, Release), and the exports of
+     aao.dll are checked: every claimed function has to be code of the module (tests\check_mod_loader_package.py --module).
   5. The equivalence test: the reconstructed functions as the module runs them against the original machine code.
      -ReuseEquivalence takes the result of an earlier run of this script when the test program is the same file.
   6. The package: the module, the supplied configurations, and as the configurator the launcher and the
@@ -181,6 +182,12 @@ try {
     $built = $true
     $warnings = @(Select-String -LiteralPath $buildLog -Pattern ': warning ').Count
     Add-Check 'the module builds' 'passed' "aao.dll, $((Get-Item -LiteralPath $dll).Length) bytes, SHA-256 $(Get-Sha $dll), $warnings warnings"
+    # A claimed function without code of the module behind it hangs the game at its first call; also with -BuildOnly.
+    $output = @(& $python -I -B (Join-Path $root 'tests\check_mod_loader_package.py') --module $dll 2>&1 | ForEach-Object { "$_" })
+    $code = $LASTEXITCODE
+    $output | Set-Content -Encoding utf8 -LiteralPath (Join-Path $record 'module-check.log')
+    if ($code) { throw "The module failed its checks: $(@($output | Where-Object { $_ -notmatch '^ok ' } | ForEach-Object Trim) -join ' ')" }
+    Add-Check 'the exports of the module' 'passed' "$($output | Select-Object -Last 1)"
 
     if (-not $BuildOnly) {
         # 5. The equivalence test on the module's object code.

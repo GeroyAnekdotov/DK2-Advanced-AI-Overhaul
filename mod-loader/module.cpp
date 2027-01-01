@@ -84,7 +84,10 @@ FLAME_MODULE_WITH_OPTIONS("aao", AAO_VERSION, init, kOptions, 1);
 #pragma comment(linker, "/EXPORT:?sub_4CFFD0@dk2@@YAHPAHHHHH@Z")
 #pragma comment(linker, "/EXPORT:?resetSceneObjectCount@dk2@@YGHXZ")
 #pragma comment(linker, "/EXPORT:?leavingDungeon_195_45A000@CState@dk2@@QAEHXZ")
-#pragma comment(linker, "/EXPORT:?StateGroup_cpp_47B590@dk2@@YEHPAUCState@1@@Z")
+// AAO's function is named here itself. The name of the game is only an /ALTERNATENAME of it (engine_guards.cpp), and the
+// linker finds that name in DKII.lib first: the export would be a jump through the import, which the loader points back
+// to the export. The game then hangs as soon as a creature is tortured.
+#pragma comment(linker, "/EXPORT:?StateGroup_cpp_47B590@dk2@@YEHPAUCState@1@@Z=?tortureTick@guards@aao@@YIHPAUCState@dk2@@@Z")
 #pragma comment(linker, "/EXPORT:?getTaskByListHeadIdx@MyTaskStack@dk2@@QAEHEPAD@Z")
 #pragma comment(linker, "/EXPORT:?fun_507BB0@MyTaskStack@dk2@@QAEHDPAG0@Z")
 #pragma comment(linker, "/EXPORT:?sub_4539B0@MyMapElement@dk2@@QAEHDGH@Z")

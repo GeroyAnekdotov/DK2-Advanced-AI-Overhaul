@@ -1,6 +1,6 @@
 # Building Advanced AI Overhaul from source
 
-This snapshot holds the source of Advanced AI Overhaul 0.9.9: the AI code that is compiled into Flame's
+This snapshot holds the source of Advanced AI Overhaul 0.9.9.1: the AI code that is compiled into Flame's
 `Flame.dll`, the Configuration & Launcher (`Advanced_AI_Overhaul.exe`) with its pictures and language file, the four
 keeper profiles and the scripts that build them. Flame itself is not included: it is fetched from its author's repository and patched.
 

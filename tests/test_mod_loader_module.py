@@ -4,8 +4,10 @@ AAO's standalone build calls AAO from files of Flame; the module makes the same 
 that is added to Flame and forgotten in the module would leave the module package without a part of AAO, silently.
 """
 
+import importlib.util
 import json
 import re
+import struct
 import subprocess
 import unittest
 from pathlib import Path
@@ -79,6 +81,25 @@ class ModuleKeepsUp(unittest.TestCase):
         tops = [int(top) for top in re.findall(r"548, (\d+), 408, 75, 0, 0, 408, 75", window)]
         self.assertEqual(tops, [536 + 75 * item for item in range(5)])
         self.assertIn("548, int16_t(536 + 75 * item), 408, 75", self.module)
+
+    def test_an_export_that_only_jumps_to_an_import_is_found(self):
+        """The check of the built module (0047B590 hung the game in the module of 0.9.9), on code made here."""
+        spec = importlib.util.spec_from_file_location("check_mod_loader_package", ROOT / "tests/check_mod_loader_package.py")
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        image = check.Image.__new__(check.Image)
+        own, jump, behind, value = 0x1000, 0x1010, 0x1020, 0x2000
+        code = bytearray(b"\xCC" * 0x40)
+        code[0x00:0x04] = b"\x55\x8B\xEC\xC3"
+        code[0x10:0x16] = b"\xFF\x25" + struct.pack("<I", 0x10002000)
+        code[0x20:0x25] = b"\xE9" + struct.pack("<i", jump - behind - 5)
+        image.data = bytes(code) + b"\xFF\x25" + bytes(14)  # the last section is data: these bytes are no code there
+        image.sections = [(0x40, 0x1000, 0x40, 0), (0x10, 0x2000, 0x10, 0x40)]
+        image.section_flags = [0x60000020, 0x40000040]
+        image.exported = lambda: {"own": own, "jump": jump, "behind": behind, "value": value}
+        self.assertEqual(image.import_jumps(), ["jump", "behind"])
+        build = read(ROOT / "tools/Build-ModLoaderPackage.ps1")
+        self.assertIn("check_mod_loader_package.py') --module $dll", build)
 
     def test_the_loader_is_pinned(self):
         loader = json.loads(read(MODULE / "loader.json"))

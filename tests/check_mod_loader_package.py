@@ -2,14 +2,15 @@
 
     python -I -B tests/check_mod_loader_package.py --tree <package folder> --package <archive> --standalone <build>
                                                    --project <project> --work <folder made anew>
+    python -I -B tests/check_mod_loader_package.py --module <aao.dll>     the checks of point 2 alone, writes nothing
 
-tools/Build-ModLoaderPackage.ps1 runs it. With --tree the archive is made of that folder first; every check reads the
+tools/Build-ModLoaderPackage.ps1 runs both. With --tree the archive is made of that folder first; every check reads the
 finished archive. Writes only the archive and below --work. Exit code 1 when a check fails.
 
 1. The files: exactly those the package is made of; the launcher, the configuration checker, the supplied
    configurations and the texts are those of the standalone build, byte for byte; no file of the game or of the DK2
    World Editor.
-2. The module: 32-bit, exports its descriptor and the functions it claims, needs Flame and the game's DLL and no
+2. The module: 32-bit, exports its descriptor and the functions it claims, each with code of its own, needs Flame and the game's DLL and no
    runtime library, holds the version of AAO and no folder of this computer.
 3. The mod as the Mod Manager lays it out in a game folder of stand-in files, with the program started as its
    configurator: which files it reads and writes, what it leaves for the start of the game.
@@ -75,6 +76,7 @@ class Image:
         size = struct.unpack_from('<H', data, pe + 20)[0]
         self.directories = pe + 24 + 96
         self.sections = [struct.unpack_from('<IIII', data, pe + 24 + size + 40 * n + 8) for n in range(count)]
+        self.section_flags = [struct.unpack_from('<I', data, pe + 24 + size + 40 * n + 36)[0] for n in range(count)]
 
     def at(self, rva):
         for virtual, address, raw, offset in self.sections:
@@ -86,11 +88,40 @@ class Image:
         start = self.at(rva)
         return self.data[start:self.data.index(b'\0', start)].decode('latin-1')
 
-    def exports(self):
+    def exported(self):
+        """Name -> address of every named export."""
         table = self.at(struct.unpack_from('<I', self.data, self.directories)[0])
-        count = struct.unpack_from('<I', self.data, table + 24)[0]
-        names = self.at(struct.unpack_from('<I', self.data, table + 32)[0])
-        return [self.text(rva) for rva in struct.unpack_from(f'<{count}I', self.data, names)]
+        slots, count, functions, names, ordinals = struct.unpack_from('<IIIII', self.data, table + 20)
+        addresses = struct.unpack_from(f'<{slots}I', self.data, self.at(functions))
+        return {self.text(name): addresses[slot] for name, slot in
+                zip(struct.unpack_from(f'<{count}I', self.data, self.at(names)),
+                    struct.unpack_from(f'<{count}H', self.data, self.at(ordinals)))}
+
+    def exports(self):
+        return list(self.exported())
+
+    def is_code(self, rva):
+        return any(address <= rva < address + max(virtual, raw) and flags & 0x20000000
+                   for (virtual, address, raw, _), flags in zip(self.sections, self.section_flags))
+
+    def import_jumps(self):
+        """The exported functions that are only a jump through an import (FF 25), also behind direct jumps (E9).
+
+        The loader points the game's function, and this import with it, to the export of the module. Such an export then
+        jumps to itself for ever: the game hangs at the first call (0047B590 in the module of 0.9.9)."""
+        found = []
+        for name, rva in self.exported().items():
+            for _ in range(8):
+                if not self.is_code(rva):
+                    break
+                code = self.data[self.at(rva):][:6]
+                if code[:2] == b'\xFF\x25':
+                    found.append(name)
+                    break
+                if code[:1] != b'\xE9':
+                    break
+                rva += 5 + struct.unpack_from('<i', code, 1)[0]
+        return found
 
     def imports(self):
         entry, found = self.at(struct.unpack_from('<I', self.data, self.directories + 8)[0]), []
@@ -145,6 +176,8 @@ def check_module(data, version):
     check('it exports its descriptor', 'flame_module' in [name.lstrip('_') for name in exports], exports)
     missing = [claim for claim in CLAIMS if not any(claim in name for name in exports)]
     check('it exports the functions of the game it claims', not missing, f'missing {missing}; exports {exports}')
+    jumps = image.import_jumps()
+    check('every function it exports is its own code, none a jump to an import', not jumps, ', '.join(jumps))
     needed = {name.lower() for name in imports}
     check('it runs on Flame and the game', {'flame.dll', 'dkii.dll'} <= needed, sorted(needed))
     runtime = [name for name in needed if re.match(r'(msvcp|vcruntime|ucrtbase|api-ms-win-crt)', name)]
@@ -216,9 +249,14 @@ def check_configurator(archive, work, version):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--tree', type=Path)
+    parser.add_argument('--module', type=Path)
     for name in ('--package', '--standalone', '--project', '--work'):
-        parser.add_argument(name, type=Path, required=True)
+        parser.add_argument(name, type=Path, required='--module' not in sys.argv)
     args = parser.parse_args()
+    if args.module:
+        check_module(args.module.read_bytes(), (Path(__file__).resolve().parents[1] / 'VERSION').read_text(encoding='utf-8').strip())
+        print(f'{len(results)} checks, {results.count(False)} failed')
+        return 1 if False in results else 0
     archive, standalone, project, work = (path.resolve() for path in (args.package, args.standalone, args.project, args.work))
     version = (project / 'VERSION').read_text(encoding='utf-8').strip()
     loader = json.loads((project / 'mod-loader/loader.json').read_text(encoding='utf-8'))['version']
